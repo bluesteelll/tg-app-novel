@@ -59,6 +59,9 @@ The recorded command line, verbatim from the run's `cmd.txt`:
 set "PATH=C:\Program Files\nodejs;%PATH%" && set "PG_BIN=C:\Program Files\PostgreSQL\18\bin" && set "DEV_PG_PORT=5487" && set "DEV_PG_ROOT=D:\tmp\novel-orch\pg" && cd /d C:\projects\novel && npm --prefix client run e2e
 ```
 
+Machine-bound: this line names this machine's checkout, its Node and its PostgreSQL - see "Another checkout, another
+machine" before you run it anywhere else.
+
 It holds double quotes, so it goes through a file and not through `-Cmd` (`kit/README.md:30`). Write it to a file -
 one line, no `@echo off` - and launch the gate with it, from any directory:
 
@@ -92,6 +95,9 @@ its own PostgreSQL cluster. The recorded command line, verbatim from the sharded
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\tmp\novel-orch\kit\shards.ps1 -Out D:\tmp\novel-orch\e2e-shards -Shards 4 -BudgetSec 3600
 ```
+
+Machine-bound: this line names this machine's checkout, the kit's own path and its shard ports - see "Another
+checkout, another machine" before you run it anywhere else.
 
 It is a gate of its own, so it is launched through `launch.ps1` like any other (`kit/README.md:90-92`):
 
@@ -152,15 +158,19 @@ at 10:27:57, after the run).
 | Single-run suite time | 10.7 min | `D:/tmp/novel-orch/e2e/log` | `  117 passed (10.7m)` | the same |
 | Tests passed | 117 | `D:/tmp/novel-orch/e2e/log` | `  117 passed (10.7m)` | the same |
 | Single-run exit code | 0 | `D:/tmp/novel-orch/e2e/exit_code` | `0` | the same |
-| Single-run owner | `blues / e2e-fast / 2026-12-04T09:24:44` | `D:/tmp/novel-orch/e2e/owner.txt` | the whole line | the same |
+| Single-run owner | `blues / e2e-fast / 2026-12-04T09:24:44` | `D:/tmp/novel-orch/e2e/owner.txt` | the whole line, decoded: the file is 43 bytes - the UTF-8 BOM `ef bb bf`, this text and the closing `0d 0a` | the same |
 | Sharded gate time | 3 min 30 s | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | `=== gate started 2026-12-04T09:56:57 ===` and `=== gate finished 2026-12-04T10:00:27 exit=0 ===` | `c38e05a` |
 | Sharded verdict | `shards=4 passed=117 failed=0 skipped=0 exit=0,0,0,0` | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the `VERDICT` line | `c38e05a` |
 | Shard estimates | 175 s, 170 s, 175 s, 170 s | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the four `=== shard N (est Xs): ...` lines | `c38e05a` |
 | Shard ports | api 8800..8803, web 4200..4203 | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the four `=== shard N started, pid ..., api ..., web ...` lines | `c38e05a` |
-| Per-shard passed | 23, 35, 29, 30 (117 in all) | `D:/tmp/novel-orch/e2e-shards/shard-0.log` .. `shard-3.log` | `  23 passed`, `  35 passed`, `  29 passed`, `  30 passed` | `c38e05a` |
+| Per-shard passed | 23, 35, 29, 30 (117 in all) | `D:/tmp/novel-orch/e2e-shards/shard-0.log` .. `shard-3.log` | `  23 passed`, `  35 passed`, `  29 passed`, `  30 passed` | the newest run (10:23:41), on the tree that became `745a2e4`; the same split on `c38e05a` (09:56:57) |
 | Shards and budget | `-Shards 4`, `-BudgetSec 3600` | `D:/tmp/novel-orch/e2e-shards-gate/cmd.txt` | the one line | `c38e05a` |
 | Red sharded run | `shards=4 passed=97 failed=20 skipped=0 exit=0,1,1,1`, gate `exit=1` | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-095045` | the `VERDICT` line and the `=== gate finished ... exit=1 ===` line | `c38e05a` |
 | Killed run's remnant | 45 bytes, one line | `D:/tmp/novel-orch/e2e/log-20261204-092444` | `=== gate started 2026-12-04T09:09:41 ===` | not recorded: the run predates the commit |
+
+The kit writes its records with a UTF-8 BOM: `owner.txt` (43 bytes), the single run's `log` and the killed run's
+remnant (45 bytes) start with `ef bb bf`, so the table quotes decoded lines and a byte-exact comparison has to skip
+the mark.
 
 The sharded run's record is an archived copy: a later launch into `D:/tmp/novel-orch/e2e-shards-gate/` replaced
 the `log` of that run and archived it under the new launch's timestamp (failure mode 6), so the frozen copy
@@ -300,13 +310,13 @@ Run from the repository root. "Found" means what the last column says.
 | V3 | `git ls-files 'client/e2e/*.spec.ts'` | 19 paths, and the shard table above names exactly these 19 |
 | V4 | `git ls-files` for each in-repo path this runbook names | every path printed |
 | V5 | read `client/package.json:17` | the line is exactly `"e2e": "npm run story && npm run assets && vite build --mode e2e --outDir dist-e2e && playwright test -c e2e/playwright.config.ts"` |
-| V6 | `Select-String -Path client/package.json -Pattern '"(story|assets|e2e)":'` | 3 matches; this runbook names no npm script outside them |
+| V6 | `Select-String -Path client/package.json -Pattern '"(story|assets|e2e)":'` | 3 matches; the npm scripts this runbook names are `e2e`, `story`, `assets`, `check`, `test` and `build`, and every one of them is a script of `client/package.json` - a script that is not in that file fails the item |
 | V7 | `Test-Path` for `D:/tmp/novel-orch/kit/{launch.ps1,wait.ps1,summary.ps1,shards.ps1,shard-costs.txt,README.md}` | all True |
 | V8 | `Test-Path` for the recorded runs of "Paths outside the repository" | all True |
 | V9 | each number of "Measured numbers" | a quoted number appears verbatim in the record the table names; a derived number is the subtraction of the two stamps that record carries |
 | V10 | each `file:line` citation | the line of that file reads that way |
 | V11 | every relative link of this runbook, resolved against `docs/runbooks/` with `..` normalised, plus the map's link at `docs/FEATURE_MAP.md:163` | every target exists |
-| V12 | `git diff --stat $(git merge-base main HEAD)` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) |
+| V12 | `git diff --stat c38e05a..HEAD` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) - the base is pinned to `c38e05a`, so the item reads the same on the branch and after the merge into `main` |
 | V13 | `Select-String -Path docs/runbooks/e2e.md -Pattern '[\u0400-\u04FF]'` | no match: the runbook is English |
 | V14 | `Select-String -Path README.md -Pattern '^\| \[e2e\.md\]\(docs/runbooks/e2e\.md\) \|'` | exactly 1 match, in the runbook table, right after the local-dev row, and its target resolves |
 
