@@ -120,10 +120,19 @@ The four rows are the four `=== shard N (est Xs): ...` lines of the recorded gat
 `=== shard N started, pid ..., api ..., web ...` lines; the cluster ports and roots are what each `shard-N.cmd` sets
 (`DEV_PG_PORT`, `DEV_PG_ROOT`); the passed counts are the four shard logs' summary lines (23 + 35 + 29 + 30 = 117).
 
-**Every shard needs its own PostgreSQL cluster.** `server-dev` starts the dev cluster on demand and stops it when it
-exits, so shards that share one cluster kill each other's connections: the first shard to finish closes the cluster
-under the others, and they fail with "An existing connection was forcibly closed by the remote host" and then "pool
-timed out" (`kit/README.md:98-102`). That was 20 lost tests before the clusters were split.
+**Every shard needs its own PostgreSQL cluster.** `server-dev` brings the cluster its environment names up on demand
+and recreates its own database empty on every launch
+([server/dev/src/main.rs:103-107](../../server/dev/src/main.rs#L103),
+[server/dev/src/lib.rs:66-70](../../server/dev/src/lib.rs#L66), whose `DROP ... WITH (FORCE)` ends a previous
+instance's connections on that one database); no `server-dev` path stops a cluster - `DevCluster::down` is reachable
+only from `pgdev down` and `pgdev reset` ([server/pgdev/src/main.rs:43](../../server/pgdev/src/main.rs#L43),
+[server/pgdev/src/cluster.rs:213](../../server/pgdev/src/cluster.rs#L213) and
+[server/pgdev/src/cluster.rs:234](../../server/pgdev/src/cluster.rs#L234)) - and the postmaster outlives the process
+that started it ([server/pgdev/src/cluster.rs:679-681](../../server/pgdev/src/cluster.rs#L679)). The mechanism
+behind a shared cluster is not established; what is recorded is the rule and the loss: "An existing connection was
+forcibly closed by the remote host" and then "pool timed out" (`kit/README.md:98-102`), 20 lost tests before the
+clusters were split (the run itself is failure mode 2). Each `shard-N.cmd` sets its own `DEV_PG_PORT` and
+`DEV_PG_ROOT`.
 
 Two budgets, both 3600 s, and they are not the same budget: the kit's table gives the e2e gate 3600 s
 (`kit/README.md:118`), and the `-BudgetSec 3600` on the command line is `shards.ps1`'s own budget, which covers all
@@ -316,7 +325,7 @@ Run from the repository root. "Found" means what the last column says.
 | V9 | each number of "Measured numbers" | a quoted number appears verbatim in the record the table names; a derived number is the subtraction of the two stamps that record carries |
 | V10 | each `file:line` citation | the line of that file reads that way |
 | V11 | every relative link of this runbook, resolved against `docs/runbooks/` with `..` normalised, plus the map's link at `docs/FEATURE_MAP.md:163` | every target exists |
-| V12 | `git diff --stat c38e05a..HEAD` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) - the base is pinned to `c38e05a`, so the item reads the same on the branch and after the merge into `main` |
+| V12 | `git diff --stat c38e05a..HEAD` on the lane branch, `git diff --stat c38e05a..HEAD -- README.md docs/FEATURE_MAP.md docs/runbooks/e2e.md` on `main` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) - unscoped proves the lane touched only these three paths; scoped reads the same on `main`, where the unscoped diff also carries the files of the lanes merged after `c38e05a` |
 | V13 | `Select-String -Path docs/runbooks/e2e.md -Pattern '[\u0400-\u04FF]'` | no match: the runbook is English |
 | V14 | `Select-String -Path README.md -Pattern '^\| \[e2e\.md\]\(docs/runbooks/e2e\.md\) \|'` | exactly 1 match, in the runbook table, right after the local-dev row, and its target resolves |
 
