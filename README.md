@@ -105,6 +105,7 @@ Runbooks:
 | Runbook | When |
 |---|---|
 | [local-dev.md](docs/runbooks/local-dev.md) | daily work on this machine; the dev database; the e2e |
+| [e2e.md](docs/runbooks/e2e.md) | the e2e gate: commands, timings, sharding, failure modes; local-dev.md keeps the short version |
 | [bot-setup.md](docs/runbooks/bot-setup.md) | creating and configuring a bot |
 | [webhook.md](docs/runbooks/webhook.md) | registering, rotating, exposing, checking the webhook |
 | [payments-ops.md](docs/runbooks/payments-ops.md) | prices, finding a purchase, refunds, `/paysupport` |

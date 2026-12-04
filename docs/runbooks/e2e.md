@@ -142,6 +142,10 @@ the main checkout carries the merge at 09:38:32, after the run - while the shard
 run (09:41:33) both ran on `c38e05a`. The single run's speed shows the fast-walk change was in the working tree; no
 record of that run names a commit, so the run is pinned to its timestamps and its log.
 
+A third run, on a third tree, confirms the sharded timing: the run of 10:23:41 - 10:26:57 (3 min 16 s) ended with
+the same folded verdict, on the working tree that became `745a2e4` (the main checkout's reflog: that commit was created
+at 10:27:57, after the run).
+
 | Number | Value | Record | The line it comes from | Tree |
 |---|---|---|---|---|
 | Single-run gate time | 11 min 0 s | `D:/tmp/novel-orch/e2e/log` | `=== gate started 2026-12-04T09:24:45 ===` and `=== gate finished 2026-12-04T09:35:45 exit=0 ===` | the tree that became `9fdba28` / `c38e05a` |
@@ -149,14 +153,20 @@ record of that run names a commit, so the run is pinned to its timestamps and it
 | Tests passed | 117 | `D:/tmp/novel-orch/e2e/log` | `  117 passed (10.7m)` | the same |
 | Single-run exit code | 0 | `D:/tmp/novel-orch/e2e/exit_code` | `0` | the same |
 | Single-run owner | `blues / e2e-fast / 2026-12-04T09:24:44` | `D:/tmp/novel-orch/e2e/owner.txt` | the whole line | the same |
-| Sharded gate time | 3 min 30 s | `D:/tmp/novel-orch/e2e-shards-gate/log` | `=== gate started 2026-12-04T09:56:57 ===` and `=== gate finished 2026-12-04T10:00:27 exit=0 ===` | `c38e05a` |
-| Sharded verdict | `shards=4 passed=117 failed=0 skipped=0 exit=0,0,0,0` | `D:/tmp/novel-orch/e2e-shards-gate/log` | the `VERDICT` line | `c38e05a` |
-| Shard estimates | 175 s, 170 s, 175 s, 170 s | `D:/tmp/novel-orch/e2e-shards-gate/log` | the four `=== shard N (est Xs): ...` lines | `c38e05a` |
-| Shard ports | api 8800..8803, web 4200..4203 | `D:/tmp/novel-orch/e2e-shards-gate/log` | the four `=== shard N started, pid ..., api ..., web ...` lines | `c38e05a` |
-| Per-shard passed | 23, 35, 29, 30 (117 in all) | `D:/tmp/novel-orch/e2e-shards/shard-0.log` .. `shard-3.log` | `  23 passed (3.1m)`, `  35 passed (2.9m)`, `  29 passed (2.8m)`, `  30 passed (2.9m)` | `c38e05a` |
+| Sharded gate time | 3 min 30 s | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | `=== gate started 2026-12-04T09:56:57 ===` and `=== gate finished 2026-12-04T10:00:27 exit=0 ===` | `c38e05a` |
+| Sharded verdict | `shards=4 passed=117 failed=0 skipped=0 exit=0,0,0,0` | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the `VERDICT` line | `c38e05a` |
+| Shard estimates | 175 s, 170 s, 175 s, 170 s | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the four `=== shard N (est Xs): ...` lines | `c38e05a` |
+| Shard ports | api 8800..8803, web 4200..4203 | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-102340` | the four `=== shard N started, pid ..., api ..., web ...` lines | `c38e05a` |
+| Per-shard passed | 23, 35, 29, 30 (117 in all) | `D:/tmp/novel-orch/e2e-shards/shard-0.log` .. `shard-3.log` | `  23 passed`, `  35 passed`, `  29 passed`, `  30 passed` | `c38e05a` |
 | Shards and budget | `-Shards 4`, `-BudgetSec 3600` | `D:/tmp/novel-orch/e2e-shards-gate/cmd.txt` | the one line | `c38e05a` |
 | Red sharded run | `shards=4 passed=97 failed=20 skipped=0 exit=0,1,1,1`, gate `exit=1` | `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-095045` | the `VERDICT` line and the `=== gate finished ... exit=1 ===` line | `c38e05a` |
 | Killed run's remnant | 45 bytes, one line | `D:/tmp/novel-orch/e2e/log-20261204-092444` | `=== gate started 2026-12-04T09:09:41 ===` | not recorded: the run predates the commit |
+
+The sharded run's record is an archived copy: a later launch into `D:/tmp/novel-orch/e2e-shards-gate/` replaced
+the `log` of that run and archived it under the new launch's timestamp (failure mode 6), so the frozen copy
+`log-20261204-102340` carries the run of 09:56:57. The shard logs are rewritten by every sharded run, so the per-shard
+counts are read from the newest ones; they are a property of the tree - the run of 09:56:57 and the run of 10:23:41
+both ended 23 / 35 / 29 / 30.
 
 The two wall times are derived, not quoted: 09:24:45 to 09:35:45 is 11 min 0 s, and 09:56:57 to 10:00:27 is 3 min 30 s.
 The port ranges are the four `api` and the four `web` values of the four "shard N started" lines.
@@ -296,7 +306,7 @@ Run from the repository root. "Found" means what the last column says.
 | V9 | each number of "Measured numbers" | a quoted number appears verbatim in the record the table names; a derived number is the subtraction of the two stamps that record carries |
 | V10 | each `file:line` citation | the line of that file reads that way |
 | V11 | every relative link of this runbook, resolved against `docs/runbooks/` with `..` normalised, plus the map's link at `docs/FEATURE_MAP.md:163` | every target exists |
-| V12 | `git diff --stat HEAD` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) |
+| V12 | `git diff --stat $(git merge-base main HEAD)` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) |
 | V13 | `Select-String -Path docs/runbooks/e2e.md -Pattern '[\u0400-\u04FF]'` | no match: the runbook is English |
 | V14 | `Select-String -Path README.md -Pattern '^\| \[e2e\.md\]\(docs/runbooks/e2e\.md\) \|'` | exactly 1 match, in the runbook table, right after the local-dev row, and its target resolves |
 
