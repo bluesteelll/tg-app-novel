@@ -83,7 +83,7 @@ Exit 0 from the wait means the gate FINISHED, which is not "passed": the gate's 
 `VERDICT` line of `log` (`kit/README.md:51-52` and `kit/README.md:70-72`). The budget the kit's table gives the e2e
 gate is 3600 s (`kit/README.md:118`); the lane checkpoint asks for 14400 s for the next full run
 (`RESUME.md`, section "Next, in order"), because the gate is the only gate that needs the whole machine
-(`RULINGS.md`, RULING 18 - the e2e gate must not share the machine with other heavy work).
+(`RULINGS.md`, RULING 23), and it must not share the machine with other heavy work (`RULINGS.md`, RULING 18).
 
 The measured result of the recorded single run: 11 min 0 s of gate time, `  117 passed (10.7m)` of suite time,
 `exit_code` 0 (see "Measured numbers").
@@ -121,8 +121,8 @@ The four rows are the four `=== shard N (est Xs): ...` lines of the recorded gat
 `=== shard N started, pid ..., api ..., web ...` lines; the cluster ports and roots are what each `shard-N.cmd` sets
 (`DEV_PG_PORT`, `DEV_PG_ROOT`); the passed counts are the four shard logs' summary lines (23 + 35 + 29 + 30 = 117).
 
-**Every shard needs its own PostgreSQL cluster.** `server-dev` brings the cluster its environment names up on demand
-and recreates its own database empty on every launch
+**Every shard needs its own PostgreSQL cluster** (`RULINGS.md`, RULING 16). `server-dev` brings the cluster its
+environment names up on demand and recreates its own database empty on every launch
 ([server/dev/src/main.rs:103-107](../../server/dev/src/main.rs#L103),
 [server/dev/src/lib.rs:66-70](../../server/dev/src/lib.rs#L66), whose `DROP ... WITH (FORCE)` ends a previous
 instance's connections on that one database); no `server-dev` path stops a cluster - `DevCluster::down` is reachable
@@ -220,8 +220,9 @@ graphemes a second ([client/src/ui/typewriter.ts:10](../../client/src/ui/typewri
    `shard-*.log` at the start of a run (`kit/shards.ps1:24-28`) and the green rerun overwrote them.
 3. **The gate must not share the machine with other heavy work.** The 09:15 run lost the layout spec while
    `npm run check` and vitest ran on the same machine; it passed in the next run (15.9 s). The e2e gate is the only
-   gate that needs the whole machine (`RULINGS.md`, RULING 18); the kit's own rule is "One gate at a time, detached,
-   under a time budget, with a verdict you can read from a log" (`kit/README.md:3`).
+   gate that needs the whole machine (`RULINGS.md`, RULING 23); the not-sharing rule behind it is `RULINGS.md`,
+   RULING 18, and the kit's own rule is "One gate at a time, detached, under a time budget, with a verdict you
+   can read from a log" (`kit/README.md:3`).
 4. **A sharded run that dies before "shard 0 started" is a kit-script bug, not a tree bug.**
    `D:/tmp/novel-orch/e2e-shards-gate/log-20261204-093951`: `Join-Path : Cannot bind argument to parameter 'Path'
    because it is an empty string.` - the parameter default was evaluated while `$PSScriptRoot` was still empty. The
@@ -293,7 +294,8 @@ this machine. Everywhere else in this runbook, a path under `D:/tmp/novel-orch/`
 <n> of the rulings file listed below, and a citation `RESUME.md`, section "<name>" means the section of that name in
 the checkpoint listed below. The rulings file is append-only ("Append; never renumber"), so a ruling number is
 stable. The checkpoint is rewritten at every stop, so its line numbers move: it is cited by section name and never by
-line, and a citation whose section is gone is stale - re-point it or state the fact plainly.
+line. A citation is stale when its source no longer carries the fragment this runbook quotes from it - a section
+that is gone, or one whose content changed - re-point it or state the fact plainly.
 
 | Path | What it is |
 |---|---|
@@ -324,17 +326,17 @@ Run from the repository root. "Found" means what the last column says.
 | V2 | `git ls-files docs/runbooks` | 7 paths: the 6 old runbooks and `docs/runbooks/e2e.md` |
 | V3 | `git ls-files 'client/e2e/*.spec.ts'` | 19 paths, and the shard table above names exactly these 19 |
 | V4 | `git ls-files` for each in-repo path this runbook names | every path printed |
-| V5 | read `client/package.json:17` | the line is exactly `"e2e": "npm run story && npm run assets && vite build --mode e2e --outDir dist-e2e && playwright test -c e2e/playwright.config.ts"` |
+| V5 | read `client/package.json:17` | the line, trimmed, is exactly `"e2e": "npm run story && npm run assets && vite build --mode e2e --outDir dist-e2e && playwright test -c e2e/playwright.config.ts"` (line 17 carries four leading spaces, so a byte comparison of the whole line is not this check) |
 | V6 | `Select-String -Path client/package.json -Pattern '"(story|assets|e2e)":'` | 3 matches; the npm scripts this runbook names are `e2e`, `story`, `assets`, `check`, `test` and `build`, and every one of them is a script of `client/package.json` - a script that is not in that file fails the item |
 | V7 | `Test-Path` for `D:/tmp/novel-orch/kit/{launch.ps1,wait.ps1,summary.ps1,shards.ps1,shard-costs.txt,README.md}` | all True |
 | V8 | `Test-Path` for the recorded runs of "Paths outside the repository" | all True |
 | V9 | each number of "Measured numbers" | a quoted number appears verbatim in the record the table names; a derived number is the subtraction of the two stamps that record carries |
 | V10 | each `file:line` citation | the line of that file reads that way |
 | V11 | every relative link of this runbook, resolved against `docs/runbooks/` with `..` normalised, plus the map's link at `docs/FEATURE_MAP.md:163` | every target exists |
-| V12 | `git diff --stat c38e05a..HEAD` on the lane branch, `git diff --stat c38e05a..HEAD -- README.md docs/FEATURE_MAP.md docs/runbooks/e2e.md` on `main` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) - unscoped proves the lane touched only these three paths; scoped reads the same on `main`, where the unscoped diff also carries the files of the lanes merged after `c38e05a` |
+| V12 | `git diff --stat c38e05a..HEAD` on the lane branch; `git diff --stat c38e05a..HEAD -- README.md docs/FEATURE_MAP.md docs/runbooks/e2e.md` on `main`; and, once the lane branch is gone, `$m = git log --first-parent --format=%H c38e05a..main; if ($m) { git diff --stat c38e05a..$m[-1] }` | exactly three files: `docs/runbooks/e2e.md` (new), `docs/FEATURE_MAP.md` (1 insertion, 1 deletion, at line 163), `README.md` (1 insertion) - unscoped proves the lane touched only these three paths, and it stays checkable after the merge because the third command's target is then the lane's merge commit, the commit on `main` whose first parent is `c38e05a` (the last line of that `git log`; before the merge the command prints nothing); scoped reads the same on `main`, where the unscoped diff against `main`'s `HEAD` also carries the files of the lanes merged after `c38e05a`, and it keeps reading the same while no later lane has edited the three paths - a lane that edits one of them re-pins this row or states the fact plainly |
 | V13 | `Select-String -Path docs/runbooks/e2e.md -Pattern '[\u0400-\u04FF]'` | no match: the runbook is English |
 | V14 | `Select-String -Path README.md -Pattern '^\| \[e2e\.md\]\(docs/runbooks/e2e\.md\) \|'` | exactly 1 match, in the runbook table, right after the local-dev row, and its target resolves |
-| V15 | `Select-String -Path D:/tmp/novel-orch/RULINGS.md -Pattern '^\d+\. '` for each cited ruling number, and `Select-String -Path D:/tmp/novel-orch/RESUME.md -Pattern '^#*\s*<section>'` for each cited checkpoint section | each cited ruling number is a numbered item of `RULINGS.md` and each cited checkpoint section is a heading or label line of `RESUME.md`; the checkpoint is rewritten at every stop, so a section that is gone makes its citation stale - re-point it or state the fact plainly |
+| V15 | `Select-String -Path D:/tmp/novel-orch/RULINGS.md -Pattern '^\d+\. '` for each cited ruling number, and `Select-String -Path D:/tmp/novel-orch/RESUME.md -Pattern '^#*\s*<section>'` for each cited checkpoint section | each cited ruling number is a numbered item of `RULINGS.md` and each cited checkpoint section is a heading or label line of `RESUME.md`, and each still carries the fragment this runbook quotes from it: RULING 16 "needs its OWN PostgreSQL cluster", RULING 17 "left no log at all, which is how the run of 09:15 was lost", RULING 18 "must not share the machine with other heavy work", RULING 23 "the only gate that needs the whole machine", section "Next, in order" "14400", section "E2E SLOWNESS ANALYSIS" "8 min 16 s", section "FINAL VERDICTS" "about 35 minutes", section "E2E GATE: SPEED WORK" "The shard logs are truncated at the start of a run"; a source that no longer carries its fragment makes the citation stale - re-point it or state the fact plainly |
 
 V11's link check, with the normalisation the raw join lacks:
 
