@@ -80,7 +80,8 @@ npm --prefix client run e2e          # from lane L7 on: Playwright smoke against
 ```
 
 The server gates need PostgreSQL 18 binaries (`PG_BIN` or `pg_ctl` on PATH; on this machine
-`D:/tools/pgsql/18.6/bin`). The first database test starts the slot's cluster itself; lanes set `DEV_PG_PORT` /
+`C:/Program Files/PostgreSQL/18/bin`, set at the user level together with `DEV_PG_PORT=5487` and
+`DEV_PG_ROOT=D:/tmp/novel-orch/pg`). The first database test starts the slot's cluster itself; lanes set `DEV_PG_PORT` /
 `DEV_PG_ROOT` like `DEV_API_PORT`.
 
 ⚠️ **`--workspace` and `--no-fail-fast` are load-bearing**, and no runner may stop at its first failure (no

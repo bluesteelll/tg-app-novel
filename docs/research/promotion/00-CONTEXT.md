@@ -21,10 +21,10 @@ area agent reads this file, then writes ONE report to the path its brief names. 
   data localization; possible 2026 Telegram restrictions in Russia — news, unverified). Placeholder demo stories
   (`manor`, `tide`) exist; real story writing and art direction are open (Q1, Q2).
 
-## 2. Planned social / growth features (design draft `docs/META-PLAN.md` on branch `design/choices`, NOT merged)
+## 2. Planned social / growth features (design draft `docs/META-PLAN.md`)
 
-Read-only reference: `D:/claude/tg-app-novel/.claude/worktrees/design-choices/docs/META-PLAN.md` §D (lines ~335-455),
-§E M22-M23 (lines ~563-612), "Open questions" (lines ~1596-1645). Summary:
+Read-only reference: `docs/META-PLAN.md` §D (lines ~335-560),
+§E M22-M23 (lines ~690-740), "Open questions" (from line ~2204). Summary:
 
 - **Invite link** (M10): one active 128-bit code per user, `https://t.me/<bot>?startapp=f<code>` (main Mini App link,
   no named app). A launch through it creates a friend request; the invitee accepts → a mutual friendship (both-sides
