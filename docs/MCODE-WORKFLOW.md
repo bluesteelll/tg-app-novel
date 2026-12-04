@@ -69,10 +69,13 @@ Every agent body points at `AGENTS.md` (the project rules) and at its canonical
   `.claude/settings.json` have no MiniMax Code equivalent; permissions follow the runtime's own
   permission mode.
 - **Model names.** See the table above.
-- **The gate kit is missing.** `D:/tmp/novel-orch/kit` was copied from another project and does
-  not exist here. Long gates run detached in their own console under a time budget and the
-  orchestrator waits in bounded slices. Reading the verdict line, not the wait's exit code, is
-  what decides a gate.
+- **The gate kit is local.** `D:/tmp/novel-orch/kit` holds a PowerShell kit written for this machine:
+  `launch.ps1` starts a gate detached and returns immediately, `runner.ps1` runs it and enforces the
+  time budget (it kills the PID tree when the budget expires and writes `KILLED`), `wait.ps1` waits
+  one bounded slice (exit 0 = finished, which is not passed; exit 1 = still running; exit 2 = killed)
+  and `summary.ps1` folds several gates into one verdict. Its README is the contract and lists this
+  project's gate lines and budgets. Reading the verdict line, not the wait's exit code, is what decides
+  a gate.
 
 ## The hook
 
@@ -87,8 +90,9 @@ with this project picked.
 
 ## Environment on this machine
 
-- Node.js 26.14.0 LTS and npm 11.21.3 (call `npm.cmd`; the `npm.ps1` shim is blocked by the
-  PowerShell execution policy).
+- Node.js 26.14.0 LTS and npm 11.21.3. The PowerShell execution policy is `RemoteSigned`
+  (CurrentUser), so the documented `npm --prefix client ...` commands run as written; `npm.cmd` is
+  the fallback when a policy blocks the `npm.ps1` shim.
 - PostgreSQL 18.7 at `C:/Program Files/PostgreSQL/18/bin` - set `PG_BIN` to it. The project runs
   its own trust-auth cluster on `DEV_PG_PORT` 5487 via `cargo run -p pgdev -- up`; the Windows
   service on 5432 is not used by the project.

@@ -328,4 +328,4 @@ is sender-weighted (5 vs 2).
 [25] https://publishersweekly.com/pw/by-topic/international/Frankfurt-Book-Fair/article/93471-frankfurt-book-fair-2023-tracking-trends-in-international-book-sales.html — Publishers Weekly 2023-10-19, NielsenIQ statement. Vendor panel.
 [M2] D:/tmp/novel-orch/design/choices/research_M2.md — prior research (sharing, 2026-10-31), re-used; Bot API facts re-verified above.
 [M4] D:/tmp/novel-orch/design/choices/research_M4.md §2c, §3 — prior research (affiliate, referral practice, signals), re-used.
-[META-PLAN] D:/claude/tg-app-novel/.claude/worktrees/design-choices/docs/META-PLAN.md §D M10-M16, §E M22-M23 — planned features (read-only).
+[META-PLAN] docs/META-PLAN.md §D M10-M16, §E M22-M23 — planned features (read-only).

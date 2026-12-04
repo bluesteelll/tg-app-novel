@@ -38,13 +38,14 @@ it lives in `D:/tmp/novel-orch/RESUME.md`.
 
 ### Gate kit (installed 2026-10-30)
 
-`D:/tmp/novel-orch/kit/` — boyko-engine's proven kit copied byte-for-byte (kit_hash `d7401a58b1ae`), self-tested
-on this machine (10/10 cases). Its `README.md` is the contract: `launch.ps1` runs one gate detached in its own
-minimized console inside a Job object under a time budget (`-CmdFile` for any line with a double quote), writing
-`PID`, `owner.txt`, `log`, `exit_code`, `DONE` or `KILLED`; `wait.sh <out> [slice]` waits one bounded slice (exit 0
-= finished, which is not passed: read the `VERDICT` line); `summary.sh` folds several gates into one verdict.
-Never `run_in_background`/`&` for a multi-minute gate (measured on boyko-engine: the harness reaps background
-shells after ~30 min and their children die with 0xC0000142); never stop a gate by image name.
+`D:/tmp/novel-orch/kit/` — the gate kit, and its `README.md` is the contract: `launch.ps1` runs one gate
+detached in its own minimized console inside a Job object under a time budget (`-CmdFile` for any line with a
+double quote), writing `PID`, `owner.txt`, `log`, `exit_code`, `DONE` or `KILLED`; `wait.ps1 <out> [slice]` waits one
+bounded slice (exit 0 = finished, which is not passed: read the `VERDICT` line); `summary.ps1` folds several gates
+into one verdict. Never `run_in_background`/`&` for a multi-minute gate (measured on boyko-engine: the harness
+reaps background shells after ~30 min and their children die with 0xC0000142); never stop a gate by image name.
+The scripts are PowerShell on this machine (Windows); the kit is outside the repository, so its README is where
+its exact contract lives.
 
 **What goes through it:** every gate that can run past ~3 minutes — cargo `build`/`clippy`/`test` on a cold target
 (about 5 min alone on this laptop, more with a second lane building), the Playwright e2e, a cold `npm ci`. The
@@ -192,7 +193,7 @@ prompts and an `embed/` script cannot be launched. Lane worktrees live under the
   new gate shown failing for the predicted reason without the change, then passing. **mutation**: a deliberate bug
   a named gate must catch. **pin**: a committed expected value (snapshot, compiled-story hash, budget file, SQL
   schema). **delta-scoped**: only what the last fix touched.
-- Worktrees: `D:/claude/tg-app-novel/.claude/worktrees/<lane>` (git-ignored), each with its own `client/node_modules`
+- Worktrees: `C:/projects/novel/.claude/worktrees/<lane>` (git-ignored), each with its own `client/node_modules`
   (`npm ci`) and its own `target/`. Two agents in one checkout corrupt each other's state. Scratch worktrees for
   red-firsts and mutations live under `ORCH/<lane>/wt-<role>` with their own `npm ci` / `target/`.
 - **Lock sets that will collide here**: `client/package.json` + `package-lock.json`, `Cargo.toml` + `Cargo.lock`,
@@ -220,7 +221,7 @@ prompts and an `embed/` script cannot be launched. Lane worktrees live under the
      (a dev-mock URL, a Playwright test), out of scope, cited RULINGS numbers, the CLAUDE.md principles at stake.
   2. Estimate the lock set from the spec; the cut STOPs if its touch set leaves it or hits another lane's set — rule
      and relaunch.
-  3. `git worktree add D:/claude/tg-app-novel/.claude/worktrees/<lane> -b <branch> <trunk-sha>`; `npm ci` in its
+  3. `git worktree add C:/projects/novel/.claude/worktrees/<lane> -b <branch> <trunk-sha>`; `npm ci` in its
      `client/` once the client exists. A lane that runs cargo starts its slot's PostgreSQL cluster with
      `cargo run -p pgdev --locked -- up` and the slot env (`PG_BIN`, `DEV_PG_PORT`, `DEV_PG_ROOT`) from a plain Bash
      call before its first kit gate and after a reboot, so no kit job owns the postmaster.

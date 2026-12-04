@@ -88,9 +88,10 @@ touched, the tester runs the full suites and the budgets. A gate that can run pa
 minutes (a cold cargo build, clippy, the full cargo test, the e2e) runs detached in its own
 console under a time budget, and you wait on it in bounded slices - never as a foreground call.
 
-The PostgreSQL 18 binaries live in `C:/Program Files/PostgreSQL/18/bin`. Export `PG_BIN` to that
-path, `DEV_PG_PORT=5487` and an absolute `DEV_PG_ROOT` before any server gate, and bring the
-cluster up with `cargo run -p pgdev -- up`.
+The PostgreSQL 18 binaries live in `C:/Program Files/PostgreSQL/18/bin`. `PG_BIN`, `DEV_PG_PORT=5487`
+and an absolute `DEV_PG_ROOT` are set at the user level on this machine, so a server gate finds the cluster
+without an inline export; bring it up with `cargo run -p pgdev -- up` and release it with
+`cargo run -p pgdev -- down`.
 
 ## Token economy
 
