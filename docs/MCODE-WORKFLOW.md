@@ -79,14 +79,41 @@ Every agent body points at `AGENTS.md` (the project rules) and at its canonical
 
 ## The hook
 
-`.minimax/hooks.json` registers the project's clarify gate on `UserPromptSubmit`: an imperative
-prompt with no file, path or symbol in it reminds the orchestrator to confirm the scope before
-any write. It reminds, it never blocks. The detection logic is imported from
-`.claude/hooks/clarify_gate.py`; only the output format differs, because MiniMax Code adds plain
-stdout to the context where Claude Code expects a JSON envelope.
+There is exactly one project hook, and it is the clarify gate:
 
-A project hook has to be switched on once in the desktop client: Settings -> Hooks -> Project,
-with this project picked.
+| Field | Value |
+|---|---|
+| Event | `UserPromptSubmit` (after you send a message) |
+| Matcher | none - the event has no matcher |
+| Command | `python .minimax/clarify_gate.py` |
+| Timeout | 5 s |
+| Label in Settings | `Clarify gate (tg-app-novel)` |
+
+What it does: an imperative prompt with no file, path or symbol in it reminds the orchestrator to
+confirm the scope before any write. It reminds, it never blocks. The detection logic is imported
+from the project's existing hook script; only the output format differs, because MiniMax Code adds
+plain stdout to the context where a JSON envelope would be expected.
+
+The command is a relative path on purpose. The hook runs with the conversation's workspace - the
+project root - as the working directory, and the script resolves its own repository root from its
+own location. A path built from a runtime variable was tried first and dropped: a `||` fallback on
+Windows is not a safety net, because the pipe has already consumed the hook's stdin by the time
+the fallback runs, so the fallback reads nothing. The script exits 0 on every path, so a broken
+hook can never block what you typed.
+
+### Turning it on
+
+A project hook is off until you switch it on in the desktop client: **Settings -> Hooks -> Project**,
+pick this project (`C:/projects/novel`), and enable the handler. It takes effect from the next turn,
+not the current one. Changing the event, the matcher, the command or the timeout switches it off
+again; renaming the label does not.
+
+### Verifying it
+
+Send an imperative prompt that names no file - "сделай штуку" - and the turn's context must contain
+the `REMINDER (project rule -- clarify before acting)` line. A question, or a prompt that names a
+file or a path, must stay silent. Both were checked against the script directly: the reminder path
+and the silent path both exit 0.
 
 ## Environment on this machine
 

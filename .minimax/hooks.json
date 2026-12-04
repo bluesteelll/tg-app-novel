@@ -6,8 +6,8 @@
           {
             "type": "command",
             "name": "Clarify gate (tg-app-novel)",
-            "command": "python \"${MINIMAX_HOOKS_DIR}/clarify_gate.py\"",
-            "commandWindows": "python \"${MINIMAX_HOOKS_DIR}/clarify_gate.py\"",
+            "command": "python .minimax/clarify_gate.py",
+            "commandWindows": "python .minimax/clarify_gate.py",
             "timeout": 5
           }
         ]
