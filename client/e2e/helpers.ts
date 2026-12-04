@@ -303,8 +303,19 @@ const STEP_MS = 20_000;
 const REACH_MAX_STEPS = 150;
 
 /**
+ * The waits' poll intervals: the first rounds are short, so a state that is already true is seen at once. The last
+ * one repeats (Playwright's poll takes the last interval as the steady one).
+ */
+const POLL_INTERVALS: number[] = [25, 50, 100];
+
+/**
  * Waits for a step at rest: a line fully revealed or a choice set, with no transition running. A tap during a
  * transition only completes it, and a pick during one is ignored (app/game.ts F2), so neither would advance.
+ *
+ * A line that is still revealing is completed with one tap instead of being waited out: the typewriter runs at 45
+ * graphemes a second (ui/typewriter.ts), so a line costs over a second, and a walk over a chapter crosses dozens of
+ * lines. The tap shows the rest of the line and leaves it on screen (ui/DialogueBox.svelte), so the step still
+ * advances one line per tap, and it only happens with no transition running: a scene motion is never cut short.
  */
 async function atRestStep(page: Page): Promise<PlayState> {
   let last: PlayState = { line: null, revealing: false, choices: [] };
@@ -312,10 +323,15 @@ async function atRestStep(page: Page): Promise<PlayState> {
     .poll(
       async () => {
         last = await page.evaluate(readPlay);
+        const timelines = (await debugStats(page)).scene.activeTimelines;
+        if (last.choices.length === 0 && last.revealing && timelines === 0) {
+          await page.locator('.dialogue .tap').tap(); // the reveal ends, the line stays
+          return false;
+        }
         const shown = last.choices.length > 0 || (last.line !== null && !last.revealing);
-        return shown && (await debugStats(page)).scene.activeTimelines === 0;
+        return shown && timelines === 0;
       },
-      { timeout: STEP_MS, message: 'a line or a choice set at rest' },
+      { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'a line or a choice set at rest' },
     )
     .toBe(true);
   return last;
@@ -333,7 +349,11 @@ export async function reachLine(page: Page, target: string, picks: Readonly<Reco
     if (first !== undefined) {
       await page.locator('.choices button').nth(picks[first] ?? 0).tap();
       await expect
-        .poll(async () => (await page.evaluate(readPlay)).choices.join(' '), { timeout: STEP_MS, message: `the pick in ${first}` })
+        .poll(async () => (await page.evaluate(readPlay)).choices.join(' '), {
+          timeout: STEP_MS,
+          intervals: POLL_INTERVALS,
+          message: `the pick in ${first}`,
+        })
         .not.toBe(now.choices.join(' '));
       continue;
     }
@@ -347,7 +367,11 @@ export async function reachLine(page: Page, target: string, picks: Readonly<Reco
           const s = await page.evaluate(readPlay);
           return s.line !== now.line || s.choices.length > 0;
         },
-        { timeout: STEP_MS, message: `the step after ${now.line ?? 'nothing'} (on the way to ${target})` },
+        {
+          timeout: STEP_MS,
+          intervals: POLL_INTERVALS,
+          message: `the step after ${now.line ?? 'nothing'} (on the way to ${target})`,
+        },
       )
       .toBe(true);
   }
@@ -449,7 +473,7 @@ export async function atRest(page: Page): Promise<void> {
         await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
         return still();
       },
-      { timeout: STEP_MS, message: 'the scene at rest (no load, no transition)' },
+      { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'the scene at rest (no load, no transition)' },
     )
     .toBe(true);
 }
