@@ -309,31 +309,67 @@ const REACH_MAX_STEPS = 150;
 const POLL_INTERVALS: number[] = [25, 50, 100];
 
 /**
+ * What the page looked like when a wait gave up. A walk that times out with `visibility=hidden`, or with a
+ * `visibility_changed is_visible=false` in the mock's events, was DEACTIVATED: the app pauses its scene and its
+ * typewriter (app/game.ts lifecycle), so nothing moves until it is activated again. That is the app's own designed
+ * state (docs/plans/shots/05b-preload-memory-download.md), not a stall in the story - the diagnostics say which
+ * one it was, so the next occurrence costs a glance instead of an investigation.
+ */
+async function restDiagnostics(page: Page): Promise<string> {
+  try {
+    const s = await page.evaluate(() => {
+      const w = window as unknown as E2eWindow;
+      const rest = document.querySelector('.dialogue [data-reveal="rest"]')?.textContent ?? '';
+      const lastVisibility = [...(w.__tgMock?.events ?? [])].reverse().find((e) => e.type === 'visibility_changed');
+      return {
+        visibility: document.visibilityState,
+        line: document.querySelector('.dialogue[data-line-id]')?.getAttribute('data-line-id') ?? 'none',
+        unrevealed: rest.length,
+        visibilityEvent: lastVisibility === undefined ? 'none' : JSON.stringify(lastVisibility.data),
+      };
+    });
+    const st = await debugStats(page);
+    return (
+      `visibility=${s.visibility} line=${s.line} unrevealed=${s.unrevealed} ` +
+      `activeTimelines=${st.scene.activeTimelines} pendingLoads=${st.scene.pendingLoads} ` +
+      `audio=${st.audio?.state ?? 'none'} lastVisibilityEvent=${s.visibilityEvent}`
+    );
+  } catch (e) {
+    return `diagnostics unavailable: ${String((e as Error).message).slice(0, 120)}`;
+  }
+}
+
+/**
  * Waits for a step at rest: a line fully revealed or a choice set, with no transition running. A tap during a
  * transition only completes it, and a pick during one is ignored (app/game.ts F2), so neither would advance.
  *
  * A line that is still revealing is completed with one tap instead of being waited out: the typewriter runs at 45
  * graphemes a second (ui/typewriter.ts), so a line costs over a second, and a walk over a chapter crosses dozens of
- * lines. The tap shows the rest of the line and leaves it on screen (ui/DialogueBox.svelte), so the step still
- * advances one line per tap, and it only happens with no transition running: a scene motion is never cut short.
+ * lines. The tap shows the rest of the line and leaves it on screen (ui/DialogueBox.svelte): it completes the
+ * reveal and does NOT advance the story, so it cannot cut a scene motion short - no transition guard is needed.
  */
 async function atRestStep(page: Page): Promise<PlayState> {
   let last: PlayState = { line: null, revealing: false, choices: [] };
-  await expect
-    .poll(
-      async () => {
-        last = await page.evaluate(readPlay);
-        const timelines = (await debugStats(page)).scene.activeTimelines;
-        if (last.choices.length === 0 && last.revealing && timelines === 0) {
-          await page.locator('.dialogue .tap').tap(); // the reveal ends, the line stays
-          return false;
-        }
-        const shown = last.choices.length > 0 || (last.line !== null && !last.revealing);
-        return shown && timelines === 0;
-      },
-      { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'a line or a choice set at rest' },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await page.evaluate(readPlay);
+          if (last.choices.length === 0 && last.revealing) {
+            await page.locator('.dialogue .tap').tap(); // the reveal ends, the line stays
+            return false;
+          }
+          const timelines = (await debugStats(page)).scene.activeTimelines;
+          const shown = last.choices.length > 0 || (last.line !== null && !last.revealing);
+          return shown && timelines === 0;
+        },
+        { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'a line or a choice set at rest' },
+      )
+      .toBe(true);
+  } catch (e) {
+    const original = String((e as Error).message).slice(0, 600);
+    throw new Error(`a line or a choice set at rest: ${await restDiagnostics(page)}\n${original}`);
+  }
   return last;
 }
 
@@ -464,18 +500,23 @@ export async function atRest(page: Page): Promise<void> {
     const s = (await debugStats(page)).scene;
     return s.pendingLoads === 0 && s.activeTimelines === 0;
   };
-  await expect
-    .poll(
-      async () => {
-        if (!(await still())) {
-          return false;
-        }
-        await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
-        return still();
-      },
-      { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'the scene at rest (no load, no transition)' },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          if (!(await still())) {
+            return false;
+          }
+          await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+          return still();
+        },
+        { timeout: STEP_MS, intervals: POLL_INTERVALS, message: 'the scene at rest (no load, no transition)' },
+      )
+      .toBe(true);
+  } catch (err) {
+    const original = String((err as Error).message).slice(0, 600);
+    throw new Error(`the scene at rest: ${await restDiagnostics(page)}\n${original}`);
+  }
 }
 
 /** Taps a hotspot of the current room once the scene is at rest; a room change, a take or a lock answers on screen. */
