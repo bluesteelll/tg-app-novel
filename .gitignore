@@ -15,6 +15,10 @@ target/
 *.db-wal
 *.db-shm
 
+# python bytecode
+__pycache__/
+*.pyc
+
 # editors / OS
 .DS_Store
 Thumbs.db

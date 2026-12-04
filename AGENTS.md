@@ -110,11 +110,23 @@ The main Claude in the chat is the **orchestrator**: it picks agents per task an
 Agent files are registered at session start: in a session that created or changed them, launch lanes with
 `inlineRoles: true` (the agent reads its role file instead of `agentType`).
 
-**Model routing:** every role runs on **Opus**; one exception — the `tester` runs on Sonnet through the lane
-script's per-call `model`. **Effort:** `xhigh` for architect / critic / developer / code-reviewer /
-results-analyst / project-analyst, `high` for tester / researcher / doc-writer / narrative-designer (frontmatter +
-the lane script's `EFFORT` map); nothing below `high`. Never downgrade a role because it looks "mechanical";
-optimise effort, batch size and redundant arms instead. (rationale: docs/WORKFLOW.md#model-routing)
+**Model routing** (owner, 2026-11-16: less Opus, more Sonnet). Every thinking and checking role runs on **Opus**:
+architect, architecture-critic, developer, code-reviewer (triage included), results-analyst, project-analyst
+(audits, lenses), every verifier and refuter, the spec drafter and fixer, and the launch-pack scouts (both moved
+back after escapes: RULINGS 388 W, 395 W). The gathering and writing roles run on **Sonnet**: tester, the lane's
+per-round context-pack scout, researcher, doc-writer (its trial passed, RULINGS 406), and narrative-designer. The
+lane script passes the model per call (its `MODEL` map,
+`testerModel`, `scoutModel`), since an `inlineRoles` run never reads the frontmatter. **Effort:** `xhigh` for
+architect / critic / developer / code-reviewer / results-analyst / project-analyst, `high` for tester / researcher /
+doc-writer / narrative-designer (frontmatter + the lane script's `EFFORT` map); nothing below `high`. Never move a
+role to a cheaper model or effort without the owner because it looks "mechanical"; optimise batch size and
+redundant arms instead. (rationale: docs/WORKFLOW.md#model-routing)
+
+**MiniMax Code port:** the same ten roles are installed as MiniMax Code agents
+(`novel-architect`, `novel-critic`, `novel-developer`, `novel-reviewer`, `novel-results-analyst`, `novel-analyst`,
+`novel-tester`, `novel-researcher`, `novel-doc-writer`, `novel-narrative-designer`) and the lane driver is the
+project skill `.minimax/skills/novel-lane/`. The `.claude/agents/` files stay the canonical role contracts.
+(rationale: docs/MCODE-WORKFLOW.md)
 
 ## Orchestration discipline
 
