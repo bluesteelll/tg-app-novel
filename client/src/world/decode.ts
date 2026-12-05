@@ -591,12 +591,18 @@ const solution: Decoder<number[]> = (v, path, report) => {
   return undefined;
 };
 
-/** An integer, as a position bound or an excluded entry's value; the ranges are the lint's. */
-const integer: Decoder<number> = (v, path, report) => {
-  if (typeof v === 'number' && Number.isInteger(v)) {
+/** The largest value a `DomainFile` entry holds (server/src/puzzles/values.rs:41-48: `Vec<(u16, u16)>`). */
+const U16_MAX = 65_535;
+
+/**
+ * A domain value, as a position bound or an excluded entry's value: an integer `serde` reads as a `u16`, so a world
+ * whose domain the server could not load never decodes. Whether the value fits the answer shape is the lint's.
+ */
+const u16: Decoder<number> = (v, path, report) => {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= U16_MAX) {
     return v;
   }
-  report(path, 'shape', `${show(v)} is not an integer`);
+  report(path, 'shape', `${show(v)} is not an integer in 0..${U16_MAX}`);
   return undefined;
 };
 
@@ -606,8 +612,8 @@ const position: Decoder<readonly [number, number]> = (v, path, report) => {
     report(path, 'shape', `${show(v)} is not [lo, hi]`);
     return undefined;
   }
-  const lo = integer(v[0], at(path, 0), report);
-  const hi = integer(v[1], at(path, 1), report);
+  const lo = u16(v[0], at(path, 0), report);
+  const hi = u16(v[1], at(path, 1), report);
   return lo === undefined || hi === undefined ? undefined : [lo, hi];
 };
 
@@ -623,7 +629,7 @@ const perPlayerSource: Decoder<PerPlayerSource> = (v, path, report) => {
   const keysOk = exactKeys(v, [], path, report, ['positions', 'distinct', 'exclude']);
   const positions = Object.hasOwn(v, 'positions') && v['positions'] !== null ? field(v, 'positions', path, report, list(position)) : null;
   const distinct = Object.hasOwn(v, 'distinct') ? field(v, 'distinct', path, report, boolean) : false;
-  const exclude = Object.hasOwn(v, 'exclude') ? field(v, 'exclude', path, report, list(list(integer))) : [];
+  const exclude = Object.hasOwn(v, 'exclude') ? field(v, 'exclude', path, report, list(list(u16))) : [];
   return keysOk && positions !== undefined && distinct !== undefined && exclude !== undefined ? { positions, distinct, exclude } : undefined;
 };
 

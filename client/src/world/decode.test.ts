@@ -415,6 +415,32 @@ test('world: a per-player source decodes its domain', () => {
   expect(issues(decodeWorldSource(neither))).toEqual(['puzzles.drawer shape']);
 });
 
+test('world: a per-player domain value outside a u16 is refused', () => {
+  // `DomainFile` holds `Vec<(u16, u16)>` and `Vec<Vec<u16>>` (server/src/puzzles/values.rs:41-48): serde refuses a value
+  // it cannot hold, so the decoder refuses it before the lint or the emitter can pass one on. The upper bound is
+  // unreachable through the lint (the only `domainFits` type is `code` with `shape.max = 9`), so the named red is a
+  // negative `lo` and a negative exclude entry; 0 and 65535 are the edges a u16 holds.
+  const marked = (mark: Record<string, unknown>): Record<string, unknown> => {
+    const raw = manorSource();
+    delete node(raw, 'puzzles.drawer')['solution'];
+    node(raw, 'puzzles.drawer')['perPlayer'] = mark;
+    return raw;
+  };
+  const four = (first: readonly [number, number]): ReadonlyArray<readonly [number, number]> => [first, [0, 9], [0, 9], [0, 9]];
+  expect(issues(decodeWorldSource(marked({ positions: four([-1, 9]), distinct: false, exclude: [] })))).toEqual([
+    'puzzles.drawer.perPlayer.positions.0.0 shape',
+  ]);
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 9]), distinct: false, exclude: [[0, 0, 0, -1]] })))).toEqual([
+    'puzzles.drawer.perPlayer.exclude.0.3 shape',
+  ]);
+  expect(issues(decodeWorldSource(marked({ positions: [[0, 9], [0, 9], [0, 9], [0, 65536]], distinct: false, exclude: [] })))).toEqual([
+    'puzzles.drawer.perPlayer.positions.3.1 shape',
+  ]);
+  // The edges a u16 holds decode, and so does every value between them.
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 65535]), distinct: false, exclude: [[0, 0, 0, 65535]] })))).toEqual([]);
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 9]), distinct: false, exclude: [[0, 0, 0, 0]] })))).toEqual([]);
+});
+
 /** A fixture commit type beside the real ones (engine plan §7.1 round 5): its params pass through, its answer is 2 x 0..5. */
 const CHIME: PuzzleTypeData<string, unknown> = Object.freeze({
   type: 'chime',
