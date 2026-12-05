@@ -347,11 +347,16 @@ function sameMembers(a: readonly string[], b: readonly string[]): boolean {
 
 /** Whether `s` is the puzzle's initial state, and else why `validateSolution` refuses it (null: valid). */
 function solutionCheck(p: SourcePuzzle): { initial: boolean; problem: string | null } {
-  const same = (a: readonly number[]): boolean => a.length === p.solution.length && a.every((v, i) => v === p.solution[i]);
+  const sol = p.solution;
+  if (sol === null) {
+    // A per-player puzzle has no solution of its own: both `world/solution*` rules are about a solution it lacks.
+    return { initial: false, problem: null };
+  }
+  const same = (a: readonly number[]): boolean => a.length === sol.length && a.every((v, i) => v === sol[i]);
   // Both halves of the puzzle's own type read `p.params`, which that type's `decodeParams` returned.
   const data: PuzzleTypeData<string, unknown> = PUZZLE_RULES[p.type];
   const lint: PuzzleTypeLint<unknown> = PUZZLE_LINTS[p.type];
-  return { initial: same(data.initial(p.params)), problem: lint.validateSolution?.(p.params, p.solution) ?? null };
+  return { initial: same(data.initial(p.params)), problem: lint.validateSolution?.(p.params, sol) ?? null };
 }
 
 function overlaps(a: Rect, b: Rect): boolean {
@@ -674,11 +679,13 @@ export function lintWorld(
   }
   for (const [pid, pz] of entriesOf(w.puzzles)) {
     const path = `puzzles.${pid}`;
-    const sol = solutionCheck(pz);
-    if (sol.initial) {
-      report('world/solution-initial', `${path}.solution`, `puzzle '${pid}': the solution [${pz.solution.join(', ')}] is the initial state (X17)`);
-    } else if (sol.problem !== null) {
-      report('world/solution', `${path}.solution`, `puzzle '${pid}': ${sol.problem}`);
+    if (pz.solution !== null) {
+      const sol = solutionCheck(pz);
+      if (sol.initial) {
+        report('world/solution-initial', `${path}.solution`, `puzzle '${pid}': the solution [${pz.solution.join(', ')}] is the initial state (X17)`);
+      } else if (sol.problem !== null) {
+        report('world/solution', `${path}.solution`, `puzzle '${pid}': ${sol.problem}`);
+      }
     }
     const graphemes = [...GRAPHEMES.segment(pz.title.ru)].length;
     if (graphemes > TITLE_GRAPHEMES) {

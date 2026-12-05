@@ -197,10 +197,10 @@ test("grid: the posted answer has the instance's shape and the server's length",
   if (!params.ok) {
     throw new Error(`expected the chart params to decode: ${params.error}`);
   }
-  expect(server.answerLen).toBe(server.solution.length);
+  expect(server.answerLen).toBe('solution' in server ? server.solution.length : -1);
   expect(server.answerMax).toBe(3);
-  expect(server.solution).toEqual(GRID_LINT.solve(params.value));
-  expect(GRID_LINT.validateSolution(params.value, decoded.solution)).toBeNull();
+  expect('solution' in server ? server.solution : null).toEqual(GRID_LINT.solve(params.value));
+  expect(GRID_LINT.validateSolution(params.value, decoded.solution ?? [])).toBeNull();
 });
 
 // ---------------------------------------------------------------------------------------------------------------

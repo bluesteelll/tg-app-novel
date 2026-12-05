@@ -155,9 +155,9 @@ test("path: the posted answer has the instance's shape and the server's length",
   if (!params.ok) {
     throw new Error(`expected the fuse params to decode: ${params.error}`);
   }
-  expect(server.answerLen).toBe(server.solution.length);
-  expect(server.solution).toEqual(PATH_LINT.solve(params.value));
-  expect(PATH_LINT.validateSolution(params.value, decoded.solution)).toBeNull();
+  expect(server.answerLen).toBe('solution' in server ? server.solution.length : -1);
+  expect('solution' in server ? server.solution : null).toEqual(PATH_LINT.solve(params.value));
+  expect(PATH_LINT.validateSolution(params.value, decoded.solution ?? [])).toBeNull();
 });
 
 test('path: every drawn answer that reaches the end posts the solve', () => {
