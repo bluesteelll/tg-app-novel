@@ -23,7 +23,7 @@ export type PerPlayerSource = { readonly positions: ReadonlyArray<readonly [numb
   readonly distinct: boolean; readonly exclude: ReadonlyArray<readonly number[]> };
 export type SourcePuzzle = PuzzleBody & { readonly hints: readonly WorldText[] } &
   ({ readonly solution: readonly number[]; readonly perPlayer: null } | { readonly solution: null; readonly perPlayer: PerPlayerSource });
-export type PublicPuzzle = PuzzleBody & { readonly hintTiers: HintTiers; readonly perPlayer: boolean };   // absent in JSON = false
+export type PublicPuzzle = PuzzleBody & { readonly hintTiers: HintTiers; readonly perPlayer?: boolean };   // absent in JSON = false
 export type ServerDomain = { readonly positions: ReadonlyArray<readonly [number, number]>; readonly distinct: boolean;
   readonly exclude: ReadonlyArray<readonly number[]> };                                // startShown included when non-null
 export type ServerPuzzle = { readonly key?: PuzzleId /* GM6c1b: absent = the puzzle's own id */ } & (
@@ -44,15 +44,15 @@ stage 5, r5 W1):
 
 | Lint | Rule | Seen red on (named mutation) |
 |---|---|---|
-| `world/answer-source` | exactly one of `solution` / `perPlayer` | both keys on `drawer` |
+| the mark's source key (unregistered: `VALUES_CODES` no longer holds it) | exactly one of `solution` / `perPlayer`, refused as a **decode** finding by `sourcePuzzle` (`client/src/world/decode.ts:605-629`; `exactKeys` `:610`, `:612`, `:628`) — a world refused there never reaches `lintWorld` (`world.ts:231-236`; `story.ts:805-807`), so this lint had no reachable input | both keys on `drawer` |
 | `world/per-player-type` | the type has a build-only `domainFits` (today `code` only); `order` and every `check: 'reach'` type are refused | `perPlayer` on `gate` (order) |
 | `world/per-player-domain` | `domainFits`: positions inside `answerShape`, len = `answerLen`, lo <= hi, excludes well formed; acceptance >= 1/16 | a position `[0, 10]` on a code (max 9) |
-| `world/entropy-floor` | size with `startShown` excluded (when non-null; E-P9) >= 1,000; and `maxAttempts / size <= 1 %` | `dials: 3` with `perPlayer` (999); must pass: a stub type with `startShown = null` and 4^5 = 1,024 tuples (nothing excluded) |
+| `world/entropy-floor` | size with `startShown` excluded (when non-null; E-P9) >= 1,000; the `maxAttempts / size <= 1 %` half is declared not implemented (no reachable input) | `dials: 3` with `perPlayer` (999); must pass: a 5-dial `code` with `positions [[0,3]]` x 5 holds 1,024 tuples minus the excluded `startShown` `[0,0,0,0,0]` = 1,023, so `world/entropy-floor` does not fire; the exclude-free 1,024 stays pinned by `vectors.json:26` |
 | `world/placeholder` | over **every world line of the walk**, kernel and module alike (R-E25): grammar (§5.1); names a per-player puzzle of this chapter; index 1..len; the same placeholder multiset in ru and en; a hint names only its own puzzle. **The surface rule is by role, never by field (round 6, r5 W1):** allowed only on a line of role `read` (today: doc body paragraphs, item descriptions; from GM6d2 every label) and on a `hint` line of the puzzle's own hints; **refused** on `toast` lines (look and lock texts: a toast lives seconds, and "scratched on the back" is a view room with a label, O5; engine.md's `use` `say` / `refuse` and a recipe's `say`) and on `name` lines (every title and name of rooms, docs, items, puzzles; prompts; hotspot labels). A role is required on every module text by the type, so there is no "unknown = allowed" | `$code(drawr)` in the diary; en without the placeholder; a placeholder in a look text; a placeholder in a fixture module text of role `toast` |
 | `story/placeholder` | the same rules for ink lines and choice texts (ru in the ink, en in the locale table), against the chapter's per-player set | `$code(drawr)` in a line of `ch1.ink` |
 | `world/clue-shows-value` | among the clues the per-player puzzle declares (engine.md's `clues: Cond[]`, GM1d, §7.3), >= 1 **shows the value**: a world line of role `read` holding the puzzle's placeholder (any index) has in its `reach` a condition `s` that the clue **contains** (`contains(c, s)`: every conjunct of `s`, i.e. `s` itself or the members of its `all`, is structurally equal to a conjunct of `c`; so when `c` holds, `s` holds and the text is readable). `reach` is R-E9's surface -> atom map as data on each line (round 6, R-E25): doc body `[{doc}]`, item desc `[{has}]`, a bg label `[{visited: room}]`, a prop label the conditions under which its anchor is drawn in a listed state (§6.2 "Texts and reach"); a module's `read` text brings its own. Ink lines as before (its knot); hints never count (a code reachable only by paying is a dark pattern); `toast` / `name` lines never count. A refusal names the accepted forms (each `s` of each `read` line holding the placeholder), so the author copies one. **Linear** per-player puzzles (no section holds them, `yields.ts:327-329`): >= 1 placeholder line is a plain top-level line of the knot holding the `# puzzle:` yield, before the yield, with no choice, gather label or conditional between them (conservative: it is on every path; R-E13 for the later `mustPass` form) (m7). **Its input (round 6, r5 m1):** the knot that yields the puzzle comes from the graph's facts (`GraphFacts.yields`, `graph.ts:57-59`), its header from `graph.knots` (`file`, `line`, `:21-33`); the lines from the header to the yield are read from the chapter's sources through the shared `classify` (`classify.ts:444`), the tag found with `tagsOf` / `tagKind` and parsed by `parseTags`, exactly as `stories.ts:196-211`'s `yieldIn` does; a clue line is a `text` line (`classify.ts:29`) whose text holds the placeholder and no `{`; any `choice`, `gather`, `stitch` or `block-*` line between the header and the yield fails it. No second tag parser, no edit of `graph.ts` | `drawer` with the placeholder only in the tier-3 hint; a linear per-player puzzle whose clue line sits behind a choice; a declared clue `{ "visited": "study" }` for a label shown only while the drawer is open (§6.2) |
 | `world/clue-reachable` | engine.md's GM1d lint, unchanged: each declared clue atom reachable from the section entry without the puzzle's solved edge. Changed by RULINGS 183, 196 (as of `837b1ed`; docs lane `docs-errata-12`, group A, fix round 1): as merged (GM1d `794181b`, critique W1; GM3c `837b1ed`), each declared clue (a clue is a condition, `client/src/world/types.ts:115`) holds in some state the section's search reaches with **every** `puzzle-ended` step of the puzzle excluded, solved and failed (`client/scripts/story/mechanics/clues.ts:132`); `closed` stays ([engine §7.3](../engine/07-puzzle-types.md#73-i4-secret-goals-never-ship)) | engine.md (a diary inside its own drawer) |
-| `world/per-player-runtime` | a `perPlayer` mark in a chapter listed in `story/chapters.json` is refused until GM6c4 lifts it (the runtime and every surface of GM6c2-GM6c4 exist then); test worlds are not listed | a mark on ch1 `drawer` before GM6c4 |
+| `world/per-player-runtime` | a `perPlayer` mark in a chapter listed in `story/chapters.json` is refused until GM6c4 lifts it (the runtime and every surface of GM6c2-GM6c4 exist then); test worlds are not listed; the rule lives in the per-world registry and refuses every mark it sees, so it is stricter for a test that calls `VALUES_LINT.lint` / `lintWorld` directly than for the tool, which lints only listed chapters (`story.ts:774`, `:781`, `:801-818`); the placement is the per-world registry because a stage-5 finding also reaches the tool's exit code (`story.ts:1066-1068` counts `errors` over all findings) — only the per-world rule gates play | a mark on ch1 `drawer` before GM6c4 |
 | `puzzle-key/*` | §3.8 (GM6c1b) | §3.8 table |
 | `world/label-size`, `world/label-anchor`, `world/label-id` | §6.5 (GM6d2; round 6: `world/label-anchor` also refuses a label on a `take` hotspot's anchor, which leaves the room with its prop, and a listed state that draws nothing); the size bound applies to the **rendered** text: the template with each placeholder at its longest rendering (`answerLen` x digits of `answerMax`, plus `-` joins) <= 64 characters, so a generated record id never needs a hash (m9); `id` unique per room | 5 labels in a room; a label of eight `$code` placeholders over 64 characters |
 | scan-dist | **no change**: a mis-routed template ships verbatim, and the existing hint-text and paid-world needles take whole texts of >= 12 code points (`client/scripts/scan-dist.ts:402-460`), placeholders included; a rendered value can never be in a build output. The synthesis's "fixed parts" fingerprints add nothing (refuted) | - |
@@ -60,7 +60,7 @@ stage 5, r5 W1):
 **Entropy, ARITHMETIC:** 4 dials 10^4 - 1 = 9,999; 4 distinct digits 10·9·8·7 = 5,040 (`0000` is not distinct, nothing
 to subtract); 3 dials 10^3 - 1 = 999 < 1,000 (refused); `order` <= 5! = 120 (`order.ts:9-10`; refused by type anyway);
 a year 1700-1899 = 200 (refused). With `maxAttempts` <= 9 the 1 % rule needs >= 900, below the floor, so the floor
-binds; the rule stays for any later cap above 10.
+binds; the rule stays for any later cap above 10. The ratio half is **not implemented** and is owed by the lane that raises `MAX_ATTEMPTS_CAP` / `MAX_ATTEMPTS`
 
 **Where the codes live (round 5; r4 W1, E-P13, RULINGS 134).** Every finding of the story tool is typed by
 `Finding.code` and takes a severity (`client/scripts/story/lint.ts:11`, `:107`). This file adopts engine.md §3.2's
@@ -72,7 +72,7 @@ every lane below runs after GM1d (GM6c1a's After names it; GM6c1b, GM6c4 and GM6
 ```ts
 // client/scripts/story/values.ts (GM6c1a), build-only, node-free (round 6, r5 m5)
 export const VALUES_CODES = {
-  'world/answer-source': 'E', 'world/per-player-type': 'E', 'world/per-player-domain': 'E', 'world/entropy-floor': 'E',
+  'world/per-player-type': 'E', 'world/per-player-domain': 'E', 'world/entropy-floor': 'E',
   'world/per-player-runtime': 'E',                       // removed with its rule by GM6c4 (the lift)
 } as const satisfies Readonly<Record<string, Severity>>;
 export const VALUE_TEXT_CODES = {
@@ -81,7 +81,7 @@ export const VALUE_TEXT_CODES = {
 export type ValuesCode = keyof typeof VALUES_CODES;
 export type ValueTextCode = keyof typeof VALUE_TEXT_CODES;
 /** One line of MECHANIC_LINTS (`{ id: 'values', codes: VALUES_CODES, lint }`), per world: the rules on the mark:
- *  answer-source, per-player-type, per-player-domain (the message `domainFits` returns, reported under this file's
+ *  per-player-type, per-player-domain (the message `domainFits` returns, reported under this file's
  *  code), entropy-floor, per-player-runtime. */
 export const VALUES_LINT: WorldLint<ValuesCode>;
 /** One line of MECHANIC_LINTS (`{ id: 'value-texts', codes: VALUE_TEXT_CODES, runsFrom: 'story' }`, engine.md §3.2's
@@ -95,15 +95,15 @@ export const VALUE_TEXTS_LINT: WorldLint<ValueTextCode>;
 export function lintValueTexts(input: ValueTextsInput): readonly Finding[];
 export type ValueTextsInput = {
   readonly chapter: SourceChapter; readonly worldFile: string; readonly world: WorldSource;
-  /** The chapter's world lines from the one walk (`worldLines`, R-E25), kept by `readWorlds` (`story.ts:319`). */
-  readonly lines: readonly WorldTextLine[];
-  readonly graph: ChapterGraph;
-  /** The knot -> yields map of the graph stage (`GraphFacts.yields`, `graph.ts:57-59`; `story.ts:626`). */
-  readonly yields: ReadonlyMap<KnotName, readonly YieldCommand[]>;
+  /** The chapter's world lines from the one walk (`worldLines`, R-E25), kept by `readWorlds` (`story.ts:319`); `ValueLine` is structural and matches `WorldTextLine` (`world.ts:51`, `:57`). */
+  readonly lines: readonly ValueLine[];
+  readonly graph: ValueGraph | null;   // null when the chapter's ink did not compile, so the text rules still run
+  /** The knot -> yields map of the graph stage (`GraphFacts.yields`, `graph.ts:57-59`; `story.ts:626`); null when the chapter's ink did not compile. */
+  readonly yields: ReadonlyMap<KnotName, readonly YieldCommand[]> | null;
   /** story.ts's story-relative, BOM-stripped sources (the map `checkEndings` gets, `story.ts:664`), read through the
    *  shared `classify` for the linear rule (r5 m1). */
   readonly sources: ReadonlyMap<string, string>;
-  readonly en: EnTable | null };
+  readonly en: ValueEnTable | null };
 
 // client/scripts/story/keys.ts (GM6c1b), build-only, node-free (r5 m5)
 export const KEY_CODES = {
@@ -194,8 +194,8 @@ export function lintPuzzleKeys(input: { readonly record: string | null; readonly
   whole of `world/placeholder` runs at stage 5 (its world-text half included), because it reads the walk's lines,
   which `story.ts` already holds per chapter (`story.ts:319`, `:691`), and because a value import of `world.ts` from
   `values.ts` could close a cycle (GM1b's world runner of `MECHANIC_LINTS` sits in or beside `lintWorld`,
-  `world.ts`, and the registry imports `values.ts`; verify at GM6c1a's cut); `values.ts` imports only types from
-  `world.ts`.
+  `world.ts`, and the registry imports `values.ts`; verify at GM6c1a's cut); `values.ts` imports nothing that reaches
+  `world.ts`, `graph.ts`, `emit.ts` or `locales.ts`, and declares its own structural input types.
 - **Node-free registered files (round 6, r5 m5).** `lint.ts` stays node-free because the app program compiles it
   through `dsl-doc.test.ts` (`lint.ts:2-3`), and after GM1d's hunk the app program reaches `mechanics/index.ts`'s types
   and through them every registered file (`tsconfig.json:7`, `:21`: `types: ["vite/client"]` only). Whether a
@@ -219,7 +219,7 @@ export function lintPuzzleKeys(input: { readonly record: string | null; readonly
   lane, and `lint.ts` back beside A(`lint.ts`) (rev. 3: MA1b -> MD3). (c) `WorldLintInput` carrying the graph and the
   en table: a change to GM1b's contract for one consumer, and the en tables are read after the world stage anyway.
 - **For the adoption docs lane's module-code table** (engine.md §15 Q10), this file's codes: `values.ts`
-  (`VALUES_CODES`: `world/answer-source`, `world/per-player-type`, `world/per-player-domain`, `world/entropy-floor`,
+  (`VALUES_CODES`: `world/per-player-type`, `world/per-player-domain`, `world/entropy-floor`,
   `world/per-player-runtime` until GM6c4; `VALUE_TEXT_CODES`: `world/placeholder`, `story/placeholder`,
   `world/clue-shows-value`),
   `keys.ts` (the six `puzzle-key/*` of §3.8), `mechanics/labels.ts` (`world/label-size`, `world/label-anchor`,

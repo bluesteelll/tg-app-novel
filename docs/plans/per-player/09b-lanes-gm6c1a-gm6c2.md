@@ -13,17 +13,17 @@
   `scripts/story/mechanics/index.ts`, `client/scripts/story.ts` (engine.md GM9p, GM6c1b; [engine §12 Order and conflicts](../engine/12f-order-and-conflicts.md#order-and-conflicts)) or
   `client/scripts/story/build.test.ts` (GM1d -> GM2b -> GM3b -> GM4g -> GM8a -> GM8b, A(`build.test.ts`), GM6c1b;
   [engine §12 Order and conflicts](../engine/12f-order-and-conflicts.md#order-and-conflicts)) (round 6, r5 m4). Changed by RULINGS 388, 401 (as of `ec3500a`; docs lane `docs-errata-22a`, group B): the `build.test.ts` chain reads GM1d -> GM2b -> GM3b -> GM4g -> GM4 (`d695053`) -> GM8b (`3e248eb`); GM8a never held it (RULINGS 388's lock: `build.test.ts` leaves; `gm8a-rulings.md` D13); the line's text stays.
-- **Lock (12):** `client/src/world/values.ts` (new), `client/src/world/values.test.ts` (new),
+- **Lock (17):** `client/src/world/values.ts` (new), `client/src/world/values.test.ts` (new),
   `client/src/world/types.ts`, `client/src/world/decode.ts`, `client/src/world/decode.test.ts`,
   `client/scripts/story/values.ts` (new), `client/scripts/story/values.test.ts` (new),
   `client/scripts/story/mechanics/index.ts` (two lines: `VALUES_LINT` and `VALUE_TEXTS_LINT` in `MECHANIC_LINTS`,
-  engine.md §3.2; r4 W1, E-P13; GM1b's registry exists before this lane by the order, and `scripts/story/world.ts` is
-  not edited: the roles come from R-E25), `client/scripts/story/puzzles/code.ts`, `client/scripts/story/emit.ts`,
+  engine.md §3.2; r4 W1, E-P13; GM1b's registry exists before this lane by the order; `scripts/story/world.ts` and
+  `scripts/story/world.test.ts` are in this lane's lock for the hunks RULINGS 34-35 (live file, C:/tmp/novel-orch/RULINGS.md) name; `graph.ts` stays out), `client/scripts/story/puzzles/code.ts`, `client/scripts/story/emit.ts`,
   `client/scripts/story.ts` (one stage-5 call of `lintValueTexts` after `localeStage`, `story.ts:696-697` at `525dd68`,
-  given the world's lines, the graph's `yields` and the sources map, `:319`, `:626`, `:664`; `ChapterWorld.lines`
-  typed `readonly WorldTextLine[]`, `:302`; re-located at the cut), `client/scripts/story/build.test.ts` (the format-2
-  emit case). No `lint.ts`, STAGING-DSL §11, `dsl-doc.test.ts`, `world.ts` or `graph.ts`.
-  **Ruled since: RULINGS 178** — Q7' option B: the lock gains `client/scripts/story/puzzles/index.ts` (13) for one hunk,
+  given the world's lines, the graph's `yields` and the sources map, `:319`, `:626`, `:664`; `ChapterWorld.lines` typed `readonly WorldTextLine[]`, `:302`; re-located at the cut),
+  `client/scripts/story/world.ts` (two regions: `:349-355` `solutionCheck` and `:675-682` the puzzle loop), `client/scripts/story/puzzles/grid.test.ts` (`:200`, `:202`, `:203`), `client/scripts/story/puzzles/path.test.ts` (`:158`, `:159`, `:160`), `client/scripts/story/world.test.ts` (one hunk: 7 entries appended after `'world/carry-tier E',` at `world.test.ts:1039`, in the registry's own order `VALUES_LINT` then `VALUE_TEXTS_LINT`; the list holds 48 entries and gains 7, not 8),
+  `client/scripts/story/build.test.ts` (the format-2 emit case). No `lint.ts`, STAGING-DSL §11, `dsl-doc.test.ts` or `graph.ts`; `world.ts` and `world.test.ts` by the hunks the rulings name.
+  **Ruled since: RULINGS 178** — Q7' option B: the lock gains `client/scripts/story/puzzles/index.ts` (17) for one hunk,
   `PuzzleTypeLint.domainFits?(p: P, d: Domain): string | null` beside the TypeScript `Domain` type this lane defines (§4,
   the mark / `ServerDomain` shape; engine §7.1); GM1c shipped `PuzzleTypeLint` without it. Never beside GM7p / GM7g /
   GM8a / GM8b on that file ([engine §12 Order and conflicts](../engine/12f-order-and-conflicts.md#order-and-conflicts)).
@@ -54,7 +54,7 @@
   value is refused`, `story: a linear per-player puzzle without a clue line before its yield is refused` (m7; round 6,
   r5 m1: through `sources` and `classify`; a fixture with the clue line behind a `* [..]` choice and one behind a
   `{flag:` block, both refused, and the plain line accepted), `story: a per-player mark in a listed chapter is refused
-  until the runtime`; (6) ink: `story: an ink placeholder of an unknown puzzle is refused`
+  until the runtime`; the rule refuses every mark, so an unlisted fixture chapter is refused too (the declared deviation), the driver is `VALUES_LINT.lint(input)` over a `WorldLintInput` fixture (a `VALUES_CODES` finding cannot come out of `lintValueTexts`, `04:87-89`), and assertions filter by `code`, never by position (the runner sorts by `(line, code, message)` at `world.ts:855`, comparator `order` `:854`); (6) ink: `story: an ink placeholder of an unknown puzzle is refused`
   (red) and the R4 verification `story: an ink line with a placeholder compiles and plays verbatim` (green on arrival,
   labelled so).
 - **Gates:** check, test, story (0 errors: the real story has no mark), build (engine unchanged: nothing in the runtime

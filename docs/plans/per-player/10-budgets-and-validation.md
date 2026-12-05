@@ -30,8 +30,8 @@ the same table; merged as main `cec347c`, whose merge build shows the same rows 
 `C:/tmp/novel-orch/lfl-first-line/merge/build.log:92-100`: 39.0, 215.1, 254.0, 5.1, 271.9): entry **38,952** (+265),
 engine **215,052** (+37), first line **254,004** (-4,819; the row's definition becomes "entry + engine closures": the
 meta controller chunk leaves it), meta controller 5,109, all JS **271,939** (+301). (Round 1's figures, 39,012 /
-254,036 / 271,949 at `58c2226`, `test_r1.md:54-58`, are superseded by round 2's.) The LIMITs are
-`client/scripts/budget.ts:106` (`entryJsBr` 40,000), `:108` (`firstLineJsBr` 270,000), `:114` (`allJsBr` 305,000). **Adoption (main `3c62a86`, docs-adopt):** these bases stay as the record; the adoption base's exact bytes (MEASURED, RULINGS 158) are the "Reconcile r4" paragraph's below.
+254,036 / 271,949 at `58c2226`, `test_r1.md:54-58`, are superseded by round 2's.) The LIMITs at that base are `client/scripts/budget.ts:106` (`entryJsBr` 40,000), `:108` (`firstLineJsBr` 270,000), `:114` (`allJsBr` 305,000); today's LIMITs are `budget.ts:160` / `:162` / `:172` (`allJsBr` 365,000, re-set by RULINGS 201 / lever X `597dded`).
+**Adoption (main `3c62a86`, docs-adopt):** these bases stay as the record; the adoption base's exact bytes (MEASURED, RULINGS 158) are the "Reconcile r4" paragraph's below.
 
 **This file's terms in engine.md §11.1 (ARITHMETIC at 4.3 B br per line, CLAIM-based estimates until each lane's
 build measures; reconcile r2).** The other designs' terms (EN, shots) are §11.1's rows and are not restated here.
