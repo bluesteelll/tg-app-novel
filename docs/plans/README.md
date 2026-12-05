@@ -79,6 +79,19 @@ GM6c2, GM6c3 and GM6d1 to GM9r is now as long as the mechanics chain from GM8h2 
 status block), while RULINGS 241's order stands; two lanes at most (RULINGS 255, 276, 338); the rest is planned, in the
 one order below.
 
+Changed by RULINGS 39-48 (live file, C:/tmp/novel-orch/RULINGS.md) (as of `79a3e37`; docs lane `docs-errata-23`, group B): built since `172e47e` — docs-errata-22a `3801994`,
+engine GM8h2 `c0bd001`, GM8a `121f856`, GM8a2 `27c6cd5`, GM8b `3e248eb`, shots SH7 `70c125c`, GM9p `80f014c`, the e2e runbook `536c611`, the two e2e fixes `c38e05a` and
+`a1b195e`, the hook `53177ef`, the environment and doc paths `86866e7`, the MiniMax Code port `fca2365`, the rules commit `83fa117` and the orchestrator root move `79a3e37`. The lane
+count is not stated here: it lives in `docs/PROTOTYPE-PLAN.md` and is corrected there. Running: this docs lane only; no code lane is on main's plan status at `79a3e37`; next, by the
+rows: engine GM9d (no lock recorded) and GM8d, shots SH8, per-player GM6c1a (implementing on its own branch from `79a3e37`, not on main);
+the rest is planned, in the one order below.
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` inside `docs/plans/**` refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the same
+number means a different thing there, so a plan citation must never be resolved against it. The numbers are kept as the historical
+record and are never re-pointed and never renumbered. This note covers every file under `docs/plans/**`, including
+`per-player/00-decision-table.md` and `engine/11-budgets-and-validation.md`, whose unqualified citations this lane leaves in place. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).
+
 - [engine](engine/README.md) — the mechanics engine: module contract, world data, puzzle types, the cue union and bus, lanes GM1a-GM9r.
 - [per-player](per-player/README.md) — per-player codes and labels on the art: the server half, the values store, labels, lanes GM6a-GM6d2.
 - [shots](shots/README.md) — drawn-shot staging: the shot model, story DSL, asset pipeline, runtime, lanes SH1-SH12b.

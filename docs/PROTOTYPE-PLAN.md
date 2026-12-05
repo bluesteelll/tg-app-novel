@@ -9,7 +9,7 @@ of each free, saves per story, the player-statistics foundation). Every item tha
 "changed by STORIES-PLAN" here, and the lane cut below is re-cut for it (revision 11).
 Inputs:
 - spec `C:/tmp/novel-orch/design/spec.md`;
-- RULINGS 1–5 (`C:/tmp/novel-orch/RULINGS.md`);
+- RULINGS 1–5 (of the retired rulings file, which no longer exists; historical — never resolved against the live rulings file);
 - `C:/tmp/novel-orch/inventory.md`;
 - research R1–R4 (`C:/tmp/novel-orch/design/research_R*.md`);
 - the owner's stack research (repo root).
@@ -3523,12 +3523,12 @@ merged (GM7p `8be35a0`, GM7g `9dc5765` and GM8i `6e459a3` since `f6487fc`), 0 ru
 7, shots 8); plus, outside the 57, the engine-closure lever program (RULINGS 201): X, P and O5 merged (`597dded`,
 `3d120bc`, `9a0ae2d`), Y an approved design on the shelf, run only on the trigger (RULINGS 361); and the same seven new
 lanes, all merged (no new lane since `a064399`).
-Changed by RULINGS 363-376 (as of `172e47e`; docs lane `docs-errata-21`, group B): 64 lanes in the table — 64 merged, 0
-running, 0 to go; plus the planned block of the three plans (57 lanes + GM5q, which P2-b triggered, RULINGS 309, + GM8h2,
-which GM8h's split made, RULINGS 363 S1) — 39 merged (GM8h `4471fbf` and SH6 `b0ef547` since `b0b1b41`), 0 running, 20
-to go (engine 6 with GM8h2, per-player 7, shots 7); plus, outside the 57, the engine-closure lever program (RULINGS 201):
-X, P and O5 merged (`597dded`, `3d120bc`, `9a0ae2d`), Y an approved design on the shelf, run only on the trigger
-(RULINGS 374); and the same seven new lanes, all merged (no new lane since `a064399`).
+Changed by RULINGS 363-376 (as of `172e47e`; docs lane `docs-errata-21`, group B), count corrected in place by the docs lane that wrote the State mark at the end of this file: the merged figure is git-derived and verified — 46 GM/GM6/SH lane merges at
+`79a3e37` and 40 at `172e47e`, counted over `git log --first-parent --merges main` subjects matching `^Merge lane (gm|sh)`. The plans' inventory is a different count and is not reconciled here: at `172e47e` it read 39 of the 59
+planned-block lanes as merged (57 lanes + GM5q, which P2-b triggered, RULINGS 309, + GM8h2, which GM8h's split made, RULINGS 363 S1) with 20 to go (engine 6 with GM8h2, per-player 7, shots 7), against 40 by git at `172e47e`;
+that to-go figure is NOT git-derived — it comes from this file's own lane-state marks, and this lane does not re-derive it at `79a3e37`. The plan's own table is unchanged at 64 lanes — 64 merged, 0 running, 0 to go;
+outside the 57, the engine-closure lever program (RULINGS 201) has X, P and O5 merged (`597dded`, `3d120bc`, `9a0ae2d`), Y an approved design on the shelf, run only on the trigger (RULINGS 374); and the same seven new
+lanes, all merged (no new lane since `a064399`).
 
 **Launch preference** when several lanes are ready (critical path first; changed by STORIES-PLAN):
 - client (two slots): L3c (running), L5, L11, LS1, L7, L12, LW3, L14a, L10, L13, L14b, LP2 ∥ LX, LS4, D1, N1, N2, L15,
@@ -7639,3 +7639,23 @@ each has a default there; the policy's operator facts are placeholders until the
     PUZZLES-PLAN").
   - Collision locks rewritten.
   - L1, L2, L3a, L4a keep their scope.
+
+Changed by RULINGS 39-48 (live file, C:/tmp/novel-orch/RULINGS.md) (as of `79a3e37`; docs lane `docs-errata-23`, group C):
+the State column of the lanes table at `PP:3369` is the state as of `79a3e37`; the earlier lane-state marks live at `PP:3367` and stop at `172e47e`. Built since `172e47e`:
+docs-errata-22a `3801994` (which never touched this file), engine GM8h2 `c0bd001`, GM8a `121f856`, GM8a2 `27c6cd5`, GM8b
+`3e248eb`, shots SH7 `70c125c`, GM9p `80f014c`, the e2e runbook `536c611`, the e2e fixes `c38e05a` and `a1b195e`, the project
+hook `53177ef`, the environment and doc paths `86866e7`, the MiniMax Code port `fca2365`, the rules commit `83fa117` and
+the orchestrator root move `79a3e37`. Running: this docs lane only; no code lane of this plan runs on `main`; per-player
+GM6c1a implements on its own branch from `79a3e37` (never described as merged or green) and shots SH8 is in cut on its own
+branch. The lane cap no longer binds: RULINGS 30 (live file, C:/tmp/novel-orch/RULINGS.md) permits parallel lanes, and what
+stays serialized is the e2e gate having the machine to itself, RULINGS 18 (live file, C:/tmp/novel-orch/RULINGS.md), one
+cargo test / clippy gate at a time, and the shared dev cluster on `DEV_PG_PORT` 5487. Next, by the rows of engine §12: GM9d
+(no row and no lock is recorded in any plan - an open gap, recorded, not resolved), GM8d and GM9r; shots SH8. This mark is
+appended at the END of this file, after the table it qualifies: from this lane on the `PP` marks are appended at the end of the
+file, so no existing line number of this file moves and the citations in `docs/MEMORY-PLAN.md:1652-1653`, `:1679` and `:1691`
+stay valid; the next docs lane may relocate this mark together with re-pointing those sites, never one without the other.
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).

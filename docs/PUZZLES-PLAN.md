@@ -1568,10 +1568,10 @@ Changed by the per-player plan (adopted 2026-11-09, RULINGS 158; planned, not bu
 [per-player §3.3 Content format 2](plans/per-player/03-server-half.md#33-content-format-2).
 Changed by RULINGS 163 (as of `9a83251`; docs lane `docs-errata-10`, group A): as merged (GM6k `fd62933`), the server
 loads format 1 or 2 (any other is refused: `format <n>, expected 1 or 2`,
-[server/src/content.rs:836-841](../server/src/content.rs#L836)); format 2 adds the optional `key`, the puzzle's
-storage key (a puzzle id; absent = the puzzle's own id; in a format-1 file it is refused, `:849-862`), and no two
-puzzles share a key (`check_keys` :809); `type` is an opaque label checked against `^[a-z][a-z0-9_]{0,31}$`
-(`is_type_label` :425), no longer the closed `code | order` set. A format-1 file still loads unchanged. `perPlayer` and
+[server/src/content.rs:1008-1013](../server/src/content.rs#L1008)); format 2 adds the optional `key`, the puzzle's
+storage key (a puzzle id; absent = the puzzle's own id; in a format-1 file it is refused, `:1021-1035`), and no two
+puzzles share a key (`check_keys` :980); `type` is an opaque label checked against `^[a-z][a-z0-9_]{0,31}$`
+(`is_type_label` :596-598), no longer the closed `code | order` set. A format-1 file still loads unchanged. `perPlayer` and
 `maxAttempts` stay GM6s2's (planned).
 Changed by RULINGS 176 (as of `9b4fd25`; docs lane `docs-errata-11`, group A): as merged (GM6s2 `2815340`), format 2's per-player half: an entry holds exactly one of `solution` and
 `perPlayer` (the domain, `Domain::parse`); `maxAttempts` is present exactly with `perPlayer`, `null` (no cap) or 1..9;
@@ -2611,3 +2611,8 @@ its control; the lock is unchanged, `world.ts` and `world.test.ts` are already i
 PROTOTYPE-PLAN.md sections changed in this revision (each body edit marked "changed by PUZZLES-PLAN revision 6";
 PP revision 10): the status line; the seen-red "puzzle extension" row (LW3); the lane LW3 (commit 1: the new red and
 its control; the lock is unchanged, `world.ts` and `world.test.ts` are already in it); the revision log (row 10).
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).
