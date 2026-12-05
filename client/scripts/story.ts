@@ -50,8 +50,9 @@ import { SHOT_USAGE_FILE, encodeShotUsage, shotUsage } from './story/shots/usage
 import { checkSection } from './story/softlock.ts';
 import { STORIES_FILE, checkEndings, checkInvoiceTitles, decodeStories, endingKnots } from './story/stories.ts';
 import type { StoryPlan } from './story/stories.ts';
+import { lintValueTexts } from './story/values.ts';
 import { WORLD_FILE, decodeWorldFile, lintWorld, worldFingerprints, worldLines } from './story/world.ts';
-import type { SectionReport, WorldLine } from './story/world.ts';
+import type { SectionReport, WorldLine, WorldTextLine } from './story/world.ts';
 
 const USAGE = 'usage: node scripts/story.ts [--strict] [--fix-ids] [--sync-locales] [--art-list] [--root <repo>]';
 /** The en tables (STAGING-DSL §4): `<ch>.json` per chapter, beside the names and titles of `story.json`. */
@@ -368,7 +369,7 @@ function fixPass(root: string, files: Map<string, string>, input: Omit<SourceLin
 type ChapterWorld =
   | { kind: 'none' }
   | { kind: 'invalid' }
-  | { kind: 'ok'; source: WorldSource; text: string; lines: readonly WorldLine[] };
+  | { kind: 'ok'; source: WorldSource; text: string; lines: readonly WorldTextLine[] };
 
 /**
  * Each listed chapter's story/<ch>/world.json decoded (`world/schema` and the line-ID codes of its texts go to `out`,
@@ -885,6 +886,29 @@ export function main(argv: readonly string[], repoRoot: string): number {
   const stories = plans?.map((p) => p.id) ?? [];
   const localized =
     cast === null ? null : localeStage(root, { chapters: decoded?.ok === true ? decoded.value : null, graphs, cast, texts: enTexts, stories, worlds: worldTexts }, found);
+  // The per-player text rules (per-player §4, the `VALUE_TEXTS_LINT` entry): one call per chapter whose world decoded,
+  // over the world lines of the one walk, its ink sources and its en table. A chapter that did not compile passes no
+  // graph and no yields, so the linear rule is skipped there and the world half judges alone (fail closed).
+  for (const ch of sources) {
+    const w = worlds.get(ch.id);
+    if (w?.kind !== 'ok') {
+      continue;
+    }
+    found.push(
+      ...inStory(
+        lintValueTexts({
+          chapter: ch,
+          worldFile: `${ch.id}/${WORLD_FILE}`,
+          world: w.source,
+          lines: w.lines,
+          graph: graphs.get(ch.id) ?? null,
+          yields: facts.get(ch.id)?.yields ?? null,
+          sources: files,
+          en: localized?.en.get(ch.id) ?? null,
+        }),
+      ),
+    );
+  }
   // A paid chapter's title is its invoice title (`catalog/stories` rule 9), judged once every title is known.
   if (plans !== null && localized !== null && localized.names !== null) {
     found.push(...checkInvoiceTitles(plans, chapters, localized.names));

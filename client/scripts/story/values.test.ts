@@ -4,20 +4,22 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test } from 'vitest';
 
+import type { Cond } from '../../src/mechanics/data/conditions.ts';
 import { CODE_RULES } from '../../src/puzzles/rules/code.ts';
 import type { CodeParams } from '../../src/puzzles/rules/code.ts';
 import { PUZZLE_TYPES } from '../../src/puzzles/rules/index.ts';
 import type { PuzzleTypeData, PuzzleTypes } from '../../src/puzzles/rules/index.ts';
 import { decodeAssetCatalog } from '../../src/story/catalog.ts';
 import type { AssetCatalog } from '../../src/story/catalog.ts';
-import type { ChapterId, PuzzleLocalId } from '../../src/story/staging.ts';
+import type { ChapterId, KnotName, LineId, PuzzleLocalId, YieldCommand } from '../../src/story/staging.ts';
 import { decodeWorldSource, toServer } from '../../src/world/decode.ts';
-import type { ServerDomain } from '../../src/world/types.ts';
-import type { SourceChapter } from './lint.ts';
+import type { DocId, HotspotKey, ItemId, RoomId, ServerDomain, WorldSource } from '../../src/world/types.ts';
+import type { Finding, SourceChapter } from './lint.ts';
 import { MECHANIC_LINTS } from './mechanics/index.ts';
 import type { WorldLintInput } from './mechanics/index.ts';
 import { acceptanceHolds, domainSize } from './puzzles/code.ts';
-import { ENTROPY_FLOOR, VALUES_CODES, VALUES_LINT, VALUE_TEXT_CODES } from './values.ts';
+import { ENTROPY_FLOOR, VALUES_CODES, VALUES_LINT, VALUE_TEXT_CODES, lintValueTexts } from './values.ts';
+import type { ValueEnTable, ValueGraph, ValueLine, ValueTextCode, ValueTextsInput } from './values.ts';
 
 /** A fixture type whose device shows no full-length configuration before input: `startShown` is null. */
 const CHIME: PuzzleTypeData<string, unknown> = Object.freeze({
@@ -211,4 +213,163 @@ test('values: values.ts imports no node module', () => {
       expect(specifiers.filter((s) => FORBIDDEN.includes(s)), path).toEqual([]);
     }
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The text rules (per-player §4): driven through `lintValueTexts(input)` over fixture lines, so no module is needed.
+
+/** One per-player `code` puzzle of a text-rule fixture world; `hints` default to one tier. */
+type Spec = {
+  readonly id: string;
+  readonly dials: number;
+  readonly clues?: readonly Cond[];
+  readonly hints?: readonly { readonly id: string; readonly ru: string }[];
+};
+
+/** A world whose per-player `code` puzzles are `specs`, on no lock: a linear puzzle's place (no section holds it). */
+function textsWorld(specs: readonly Spec[]): WorldSource {
+  const puzzles: Record<string, unknown> = {};
+  for (const s of specs) {
+    puzzles[s.id] = {
+      type: 'code',
+      title: t(`ch1.${s.id}.t001`, 'Ящик стола'),
+      prompt: t(`ch1.${s.id}.p001`, 'Код.'),
+      closeup: null,
+      params: { dials: s.dials },
+      maxAttempts: null,
+      giveUp: false,
+      perPlayer: {},
+      hints: s.hints ?? [{ id: `ch1.${s.id}.h001`, ru: 'Подсказка.' }],
+      ...(s.clues === undefined ? {} : { clues: s.clues }),
+    };
+  }
+  const decoded = decodeWorldSource({ format: 1, items: {}, docs: {}, sections: {}, puzzles });
+  if (!decoded.ok) {
+    throw new Error(`invariant: the fixture decodes: ${JSON.stringify(decoded.error)}`);
+  }
+  return decoded.value;
+}
+
+/** One world line of the walk, as the text rules read it: a doc body paragraph unless `o` says otherwise. */
+function L(id: string, text: string, o: Omit<Partial<ValueLine>, 'id' | 'text'> = {}): ValueLine {
+  return { file: 'story/ch1/world.json', line: 1, hint: false, path: 'docs.diary.body.0', role: 'read', reach: [], ...o, id: id as LineId, text };
+}
+
+/** An en table holding `entries` (line ID -> { ru, en }). */
+function enTable(entries: Readonly<Record<string, { readonly ru: string; readonly en: string }>>): ValueEnTable {
+  return { file: 'story/locales/en/ch1.json', entries: new Map(Object.entries(entries)), keyLine: () => 1 };
+}
+
+/** Stage 5's input for ch1: its world lines `lines`, and `graph` / `yields` / `sources` only when given. */
+function textsInput(o: {
+  readonly world?: WorldSource;
+  readonly lines: readonly ValueLine[];
+  readonly graph?: ValueGraph | null;
+  readonly yields?: ReadonlyMap<KnotName, readonly YieldCommand[]> | null;
+  readonly sources?: ReadonlyMap<string, string>;
+  readonly en?: ValueEnTable | null;
+}): ValueTextsInput {
+  return {
+    chapter: LISTED,
+    worldFile: 'story/ch1/world.json',
+    world: o.world ?? textsWorld([{ id: 'drawer', dials: 4 }]),
+    lines: o.lines,
+    graph: o.graph ?? null,
+    yields: o.yields ?? null,
+    sources: o.sources ?? new Map(),
+    en: o.en ?? null,
+  };
+}
+
+/** The findings of one code, in the order the rule reported them. */
+function said(input: ValueTextsInput, code: ValueTextCode): readonly Finding[] {
+  return lintValueTexts(input).filter((f) => f.code === code);
+}
+
+test('story: a placeholder of an unknown puzzle is refused', () => {
+  const found = said(textsInput({ lines: [L('ch1.diary.b001', 'Код: $code(drawr).')] }), 'world/placeholder');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('$code(drawr) names no per-player puzzle of ch1');
+  // The control: the same line naming the chapter's per-player puzzle is clean.
+  expect(said(textsInput({ lines: [L('ch1.diary.b001', 'Код: $code(drawer).')] }), 'world/placeholder')).toEqual([]);
+});
+
+test('story: ru and en placeholders differ', () => {
+  const line = L('ch1.diary.b001', 'Код: $code(drawer).');
+  const found = said(textsInput({ lines: [line], en: enTable({ 'ch1.diary.b001': { ru: 'Код: $code(drawer).', en: 'Code: $code(drawer.1).' } }) }), 'world/placeholder');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('the ru and en texts hold different placeholders');
+  // The control: the same placeholder in both languages is clean.
+  const same = textsInput({ lines: [line], en: enTable({ 'ch1.diary.b001': { ru: 'Код: $code(drawer).', en: 'Code: $code(drawer).' } }) });
+  expect(said(same, 'world/placeholder')).toEqual([]);
+});
+
+test('story: a hint naming another puzzle is refused', () => {
+  const world = textsWorld([{ id: 'drawer', dials: 4 }, { id: 'dial', dials: 3 }]);
+  const hint = { role: 'hint', hint: true, path: 'puzzles.drawer.hints.0' } as const;
+  const found = said(textsInput({ world, lines: [L('ch1.drawer.h001', 'Наберите $code(dial).', hint)] }), 'world/placeholder');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('a hint of drawer names $code(dial)');
+  // The control: a hint naming its own puzzle is clean.
+  expect(said(textsInput({ world, lines: [L('ch1.drawer.h001', 'Наберите $code(drawer).', hint)] }), 'world/placeholder')).toEqual([]);
+});
+
+test('story: a placeholder in a look text is refused', () => {
+  const look = L('ch1.hall.l001', 'На обороте: $code(drawer).', { role: 'toast', path: 'sections.s1.rooms.hall.hotspots.0.look' });
+  const found = said(textsInput({ lines: [look] }), 'world/placeholder');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('a placeholder in a toast text');
+});
+
+test('story: a placeholder in a toast or name text of a module is refused', () => {
+  const toast = L('ch1.use.s001', 'Слышно: $code(drawer).', { role: 'toast', path: 'mods.use.texts.0' });
+  const name = L('ch1.use.n001', 'Ящик $code(drawer)', { role: 'name', path: 'mods.use.texts.1' });
+  const found = said(textsInput({ lines: [toast, name] }), 'world/placeholder');
+  expect(found).toHaveLength(2);
+  expect(found[0]?.message).toContain('a placeholder in a toast text');
+  expect(found[1]?.message).toContain('a placeholder in a name text');
+  // The control: the same text as a module `read` line is clean (a read text is a clue surface).
+  const read = L('ch1.use.r001', 'Слышно: $code(drawer).', { role: 'read', path: 'mods.use.texts.0' });
+  expect(said(textsInput({ lines: [read] }), 'world/placeholder')).toEqual([]);
+});
+
+test('story: a read text of any module is a clue surface', () => {
+  const reach: readonly Cond[] = [{ all: [{ visited: 'attic' as RoomId }, { open: 'hall.door' as HotspotKey }] }];
+  const read = L('ch1.use.r001', 'Слышно: $code(drawer).', { role: 'read', path: 'mods.use.texts.0', reach });
+  // A clue whose conjuncts cover every conjunct of the reach's `all` shows the value.
+  const shows = textsWorld([{ id: 'drawer', dials: 4, clues: [{ all: [{ open: 'hall.door' as HotspotKey }, { visited: 'attic' as RoomId }, { has: 'key' as ItemId }] }] }]);
+  expect(said(textsInput({ world: shows, lines: [read] }), 'world/clue-shows-value')).toEqual([]);
+  // A clue holding one conjunct of it does not: the refusal names the form the author copies.
+  const hides = textsWorld([{ id: 'drawer', dials: 4, clues: [{ visited: 'attic' as RoomId }] }]);
+  const found = said(textsInput({ world: hides, lines: [read] }), 'world/clue-shows-value');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('{"all":[{"visited":"attic"},{"open":"hall.door"}]}');
+});
+
+test('story: a per-player puzzle whose declared clue shows no value is refused', () => {
+  const read = L('ch1.diary.b001', 'Код: $code(drawer).', { reach: [{ doc: 'diary' as DocId }] });
+  const hides = textsWorld([{ id: 'drawer', dials: 4, clues: [{ visited: 'attic' as RoomId }] }]);
+  const found = said(textsInput({ world: hides, lines: [read] }), 'world/clue-shows-value');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('no declared clue shows its value');
+  // The control: the clue the reach names shows it.
+  const shows = textsWorld([{ id: 'drawer', dials: 4, clues: [{ doc: 'diary' as DocId }] }]);
+  expect(said(textsInput({ world: shows, lines: [read] }), 'world/clue-shows-value')).toEqual([]);
+});
+
+/** The knot that yields `drawer`, its header at line 1 of ch1/main.ink. */
+const STUDY: ValueGraph = { chapter: 'ch1' as ChapterId, knots: new Map([['study' as KnotName, { file: 'ch1/main.ink', line: 1 }]]), lines: [] };
+const STUDY_YIELDS: ReadonlyMap<KnotName, readonly YieldCommand[]> = new Map([['study' as KnotName, [{ kind: 'puzzle', puzzle: 'drawer' as PuzzleLocalId, then: 'after' as KnotName }]]]);
+/** ch1/main.ink with `body` between the knot header and the `# puzzle:` yield. */
+const ink = (body: string): ReadonlyMap<string, string> => new Map([['ch1/main.ink', `=== study ===\n${body}# puzzle: drawer then=after\n`]]);
+
+test('story: a linear per-player puzzle without a clue line before its yield is refused', () => {
+  const world = textsWorld([{ id: 'drawer', dials: 4 }]);
+  const at = (body: string): ValueTextsInput => textsInput({ world, lines: [], graph: STUDY, yields: STUDY_YIELDS, sources: ink(body) });
+  // A pin: a plain top-level line before the yield is on every path, so it shows the value.
+  expect(said(at('Код: $code(drawer). #id:ch1.study.a001\n'), 'world/clue-shows-value')).toEqual([]);
+  // Behind a choice: only the paths that take it read the value.
+  expect(said(at('* [Спросить]\n  Код: $code(drawer). #id:ch1.study.a002\n'), 'world/clue-shows-value')).toHaveLength(1);
+  // Behind a conditional block: it may print nothing.
+  expect(said(at('{flag: seen:\n  Код: $code(drawer). #id:ch1.study.a003\n}\n'), 'world/clue-shows-value')).toHaveLength(1);
 });
