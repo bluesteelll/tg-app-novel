@@ -2,6 +2,8 @@
 // configuration before input, and the rules on the mark. This file's later commits add the text rules' tests beside it.
 import { readFileSync } from 'node:fs';
 
+import { Story as UntypedStory } from 'inkjs';
+import type { Story as InkStory } from 'inkjs/engine/Story';
 import { expect, test } from 'vitest';
 
 import type { Cond } from '../../src/mechanics/data/conditions.ts';
@@ -14,12 +16,17 @@ import type { AssetCatalog } from '../../src/story/catalog.ts';
 import type { ChapterId, KnotName, LineId, PuzzleLocalId, YieldCommand } from '../../src/story/staging.ts';
 import { decodeWorldSource, toServer } from '../../src/world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, ServerDomain, WorldSource } from '../../src/world/types.ts';
+import { compileChapter } from './compile.ts';
 import type { Finding, SourceChapter } from './lint.ts';
 import { MECHANIC_LINTS } from './mechanics/index.ts';
 import type { WorldLintInput } from './mechanics/index.ts';
 import { acceptanceHolds, domainSize } from './puzzles/code.ts';
 import { ENTROPY_FLOOR, VALUES_CODES, VALUES_LINT, VALUE_TEXT_CODES, lintValueTexts } from './values.ts';
 import type { ValueEnTable, ValueGraph, ValueLine, ValueTextCode, ValueTextsInput } from './values.ts';
+
+// inkjs's ink.d.mts re-exports through extensionless paths, which `module: nodenext` does not resolve, so the binding
+// arrives as `any`; the package's CJS typings of the same class give it its real type (as playthrough.ts does).
+const Story: typeof InkStory = UntypedStory;
 
 /** A fixture type whose device shows no full-length configuration before input: `startShown` is null. */
 const CHIME: PuzzleTypeData<string, unknown> = Object.freeze({
@@ -372,4 +379,81 @@ test('story: a linear per-player puzzle without a clue line before its yield is 
   expect(said(at('* [Спросить]\n  Код: $code(drawer). #id:ch1.study.a002\n'), 'world/clue-shows-value')).toHaveLength(1);
   // Behind a conditional block: it may print nothing.
   expect(said(at('{flag: seen:\n  Код: $code(drawer). #id:ch1.study.a003\n}\n'), 'world/clue-shows-value')).toHaveLength(1);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The ink half (per-player §4): `story/placeholder` over the chapter's ink lines and choice texts, and the R4 check
+// that the placeholder grammar is ink-safe.
+
+/** The chapter's ink lines and choice texts as the graph reads them: each written at `line` of ch1/main.ink. */
+function inkGraph(lines: readonly { readonly id: string; readonly text: string; readonly line: number }[]): ValueGraph {
+  return {
+    chapter: 'ch1' as ChapterId,
+    knots: new Map(),
+    lines: lines.map((l) => ({ id: l.id as LineId, text: l.text, file: 'ch1/main.ink', line: l.line })),
+  };
+}
+
+test('story: an ink placeholder of an unknown puzzle is refused', () => {
+  const found = said(textsInput({ lines: [], graph: inkGraph([{ id: 'ch1.study.a001', text: 'Код: $code(drawr).', line: 2 }]) }), 'story/placeholder');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain('$code(drawr) names no per-player puzzle of ch1');
+  // The finding names the ink line it is about.
+  expect(found[0]?.file).toBe('ch1/main.ink');
+  expect(found[0]?.line).toBe(2);
+  // The control: the same ink line naming the chapter's per-player puzzle is clean.
+  const known = inkGraph([{ id: 'ch1.study.a001', text: 'Код: $code(drawer).', line: 2 }]);
+  expect(said(textsInput({ lines: [], graph: known }), 'story/placeholder')).toEqual([]);
+  // The same rules as the world half: an index past the puzzle's entries, and ru / en holding different placeholders.
+  const past = said(textsInput({ lines: [], graph: inkGraph([{ id: 'ch1.study.a001', text: 'Код: $code(drawer.9).', line: 2 }]) }), 'story/placeholder');
+  expect(past).toHaveLength(1);
+  expect(past[0]?.message).toContain("is past the puzzle's 4 entries");
+  const differs = said(
+    textsInput({ lines: [], graph: known, en: enTable({ 'ch1.study.a001': { ru: 'Код: $code(drawer).', en: 'Code: $code(drawer.1).' } }) }),
+    'story/placeholder',
+  );
+  expect(differs).toHaveLength(1);
+  expect(differs[0]?.message).toContain('the ru and en texts hold different placeholders');
+});
+
+test('story: an ink line with a placeholder compiles and plays verbatim', () => {
+  // A pin (R4, green on arrival): the placeholder grammar is ink-safe. The fixture holds a narration line, a speaker
+  // line, a line starting with the placeholder, one holding it in brackets and a choice whose text holds it; every
+  // displayed text and `#id:` tag survives `compileChapter` and the inkjs runtime verbatim.
+  const source = [
+    'Код на бумаге: $code(drawer). #id:ch1.r4.a001',
+    'ally: Набери $code(drawer). #id:ch1.r4.a002',
+    '$code(drawer.1) — первая цифра. #id:ch1.r4.a003',
+    'Вторая цифра ($code(drawer.2)). #id:ch1.r4.a004',
+    '* [Набрать $code(drawer) #id:ch1.r4.a005]',
+    '  Готово. #id:ch1.r4.a006',
+    '-> END',
+    '',
+  ].join('\n');
+  const files = new Map([['ch1/main.ink', source]]);
+  const r = compileChapter(LISTED, (key) => files.get(key) ?? null);
+  expect(r.findings, JSON.stringify(r.findings)).toEqual([]);
+  if (r.compiled === null) {
+    throw new Error('invariant: the fixture compiles');
+  }
+  const story = new Story(r.compiled.json);
+  const steps: { readonly text: string; readonly tags: readonly string[] }[] = [];
+  while (story.canContinue) {
+    steps.push({ text: (story.Continue() ?? '').trim(), tags: [...(story.currentTags ?? [])] });
+  }
+  expect(steps.map((s) => s.text)).toEqual([
+    'Код на бумаге: $code(drawer).',
+    'ally: Набери $code(drawer).',
+    '$code(drawer.1) — первая цифра.',
+    'Вторая цифра ($code(drawer.2)).',
+  ]);
+  expect(steps.map((s) => s.tags)).toEqual([['id:ch1.r4.a001'], ['id:ch1.r4.a002'], ['id:ch1.r4.a003'], ['id:ch1.r4.a004']]);
+  // The choice's own text and tag, then the line its body shows.
+  expect(story.currentChoices).toHaveLength(1);
+  const choice = story.currentChoices[0];
+  expect(choice?.text.trim()).toBe('Набрать $code(drawer)');
+  expect(choice?.tags ?? []).toContain('id:ch1.r4.a005');
+  story.ChooseChoiceIndex(0);
+  expect({ text: (story.Continue() ?? '').trim(), tags: [...(story.currentTags ?? [])] }).toEqual({ text: 'Готово.', tags: ['id:ch1.r4.a006'] });
+  expect(story.canContinue).toBe(false);
 });

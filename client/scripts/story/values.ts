@@ -101,11 +101,17 @@ export type ValueLine = {
   readonly reach: readonly Cond[];
 };
 
-/** The chapter's graph, as the text rules read it: the structural subset of `ChapterGraph` (graph.ts). */
+/** Where a text is written, as a finding names it: a world line of the walk or an ink line of the graph. */
+type TextAt = { readonly id: LineId; readonly file: string; readonly line: number };
+
+/**
+ * The chapter's graph, as the text rules read it: the structural subset of `ChapterGraph` (graph.ts) — where each
+ * knot is written, and every ID'd line and choice text with its place (`StoryLine`).
+ */
 export type ValueGraph = {
   readonly chapter: ChapterId;
   readonly knots: ReadonlyMap<KnotName, { readonly file: string; readonly line: number }>;
-  readonly lines: readonly { readonly id: LineId; readonly text: string }[];
+  readonly lines: readonly { readonly id: LineId; readonly text: string; readonly file: string; readonly line: number }[];
 };
 
 /** The chapter's en table, as the text rules read it: structurally `EnTable` (locales.ts). */
@@ -216,8 +222,10 @@ function linearShows(input: ValueTextsInput, pid: string): { readonly shows: boo
 /**
  * Stage 5's text rules over one chapter: `world/placeholder` over every world line of the walk (the grammar, a
  * per-player puzzle of this chapter, an index in 1..len, the surface by role, a hint naming only its own puzzle, the
- * same multiset in ru and en) and `world/clue-shows-value` per per-player puzzle (a declared clue that contains the
- * reach of a read line holding the placeholder, or, for a linear puzzle, a plain clue line before its yield).
+ * same multiset in ru and en), `story/placeholder` over the chapter's ink lines and choice texts (the same rules
+ * without the surface rule, which a role decides) and `world/clue-shows-value` per per-player puzzle (a declared
+ * clue that contains the reach of a read line holding the placeholder, or, for a linear puzzle, a plain clue line
+ * before its yield).
  */
 export function lintValueTexts(input: ValueTextsInput): readonly Finding[] {
   const out: Finding[] = [];
@@ -249,18 +257,37 @@ export function lintValueTexts(input: ValueTextsInput): readonly Finding[] {
     }
   }
 
-  const read = (text: string, l: ValueLine): readonly Placeholder[] | null => {
+  const read = (code: ValueTextCode, text: string, at: TextAt): readonly Placeholder[] | null => {
     const parsed = placeholders(text);
     if (!parsed.ok) {
-      report('world/placeholder', l.file, l.line, `${l.id}: the placeholder at offset ${parsed.error.at} is not $code(<local>) or $code(<local>.<index>)`);
+      report(code, at.file, at.line, `${at.id}: the placeholder at offset ${parsed.error.at} is not $code(<local>) or $code(<local>.<index>)`);
       return null;
     }
     return parsed.value.map((s) => s.ph);
   };
+  /** Whether `ph` names a per-player puzzle of the chapter with an index in 1..len; the refusal is reported under `code`. */
+  const names = (code: ValueTextCode, at: TextAt, ph: Placeholder): boolean => {
+    const len = marked.get(ph.puzzle)?.len;
+    if (len === undefined) {
+      report(code, at.file, at.line, `${at.id}: $code(${ph.puzzle}) names no per-player puzzle of ${input.chapter.id}`);
+      return false;
+    }
+    if (ph.index !== null && ph.index > len) {
+      report(code, at.file, at.line, `${at.id}: $code(${ph.puzzle}.${ph.index}) is past the puzzle's ${len} entries`);
+      return false;
+    }
+    return true;
+  };
+  /** The en text must hold the same placeholders as the ru text: its own are read through the multiset, never judged twice. */
+  const sameInEn = (code: ValueTextCode, at: TextAt, ru: readonly Placeholder[], en: readonly Placeholder[] | null): void => {
+    if (en !== null && multiset(ru) !== multiset(en)) {
+      report(code, at.file, at.line, `${at.id}: the ru and en texts hold different placeholders (${show(ru)} / ${show(en)})`);
+    }
+  };
   for (const l of input.lines) {
-    const ru = read(l.text, l);
+    const ru = read('world/placeholder', l.text, l);
     const entry = input.en?.entries.get(l.id);
-    const en = entry === undefined ? null : read(entry.en, l);
+    const en = entry === undefined ? null : read('world/placeholder', entry.en, l);
     if (ru === null) {
       continue; // the grammar finding says why; nothing else can be read of it
     }
@@ -268,12 +295,10 @@ export function lintValueTexts(input: ValueTextsInput): readonly Finding[] {
       continue;
     }
     for (const ph of ru) {
-      const len = marked.get(ph.puzzle)?.len;
-      if (len === undefined) {
-        report('world/placeholder', l.file, l.line, `${l.id}: $code(${ph.puzzle}) names no per-player puzzle of ${input.chapter.id}`);
-      } else if (ph.index !== null && ph.index > len) {
-        report('world/placeholder', l.file, l.line, `${l.id}: $code(${ph.puzzle}.${ph.index}) is past the puzzle's ${len} entries`);
-      } else if (l.role === 'hint') {
+      if (!names('world/placeholder', l, ph)) {
+        continue;
+      }
+      if (l.role === 'hint') {
         const owner = hintOwner.get(l.id);
         if (owner !== ph.puzzle) {
           report('world/placeholder', l.file, l.line, `${l.id}: a hint of ${owner ?? 'no puzzle'} names $code(${ph.puzzle}): a hint names only its own puzzle`);
@@ -282,12 +307,28 @@ export function lintValueTexts(input: ValueTextsInput): readonly Finding[] {
         report('world/placeholder', l.file, l.line, `${l.id}: a placeholder in a ${l.role} text: only a read text and a puzzle's own hints may hold one`);
       }
     }
-    // The en text must hold the same placeholders: its own are read through the multiset, never judged twice.
-    if (en !== null && multiset(ru) !== multiset(en)) {
-      report('world/placeholder', l.file, l.line, `${l.id}: the ru and en texts hold different placeholders (${show(ru)} / ${show(en)})`);
-    }
+    sameInEn('world/placeholder', l, ru, en);
   }
 
+  // `story/placeholder`: the same rules over the chapter's ink lines and choice texts (ru from the graph's lines, en
+  // from the en table), against the chapter's per-player set. An ink line has no role, so the surface rule does not
+  // apply: a narration line, a speaker line and a choice text are all surfaces. A chapter whose ink did not compile
+  // passes no graph, and its own findings already fail the run.
+  for (const l of input.graph?.lines ?? []) {
+    const ru = read('story/placeholder', l.text, l);
+    const entry = input.en?.entries.get(l.id);
+    const en = entry === undefined ? null : read('story/placeholder', entry.en, l);
+    if (ru === null) {
+      continue; // the grammar finding says why; nothing else can be read of it
+    }
+    if (ru.length === 0 && (en === null || en.length === 0)) {
+      continue;
+    }
+    for (const ph of ru) {
+      names('story/placeholder', l, ph);
+    }
+    sameInEn('story/placeholder', l, ru, en);
+  }
   // `world/clue-shows-value`, one verdict per per-player puzzle: a declared clue shows the value when a `read` line
   // holding its placeholder has in its `reach` a condition the clue contains, or, for a linear puzzle, when a plain
   // clue line stands between the knot header and its yield. A hint never counts (a value reachable only by paying for
