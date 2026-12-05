@@ -99,6 +99,14 @@ export function domainSize(d: ServerDomain, shape: { len: number; max: number })
   return { size: tuples > out ? tuples - out : 0n, product };
 }
 
+/**
+ * The server's acceptance bound (values.rs `MIN_ACCEPTANCE`, 1/16 of the position product): below it a rejection draw
+ * would take too long. The one place the bound is written, so the type's half and the vectors test share it.
+ */
+export function acceptanceHolds(size: bigint, product: bigint): boolean {
+  return size * 16n >= product;
+}
+
 export const CODE_LINT = Object.freeze({
   /** Null when `s` is a valid solution: shape, range, and different from `initial` (lint `world/solution`). */
   validateSolution(p: CodeParams, s: readonly number[]): string | null {
@@ -107,6 +115,19 @@ export const CODE_LINT = Object.freeze({
       return shape;
     }
     return s.every((d) => d === 0) ? 'the solution equals the initial state (all zeros)' : null;
+  },
+  /**
+   * Per-player: null when the emitted domain `d` fits a `code` of `p` (the server's `check_shape` and its acceptance
+   * bound), else the server's own refusal. The floor of 1,000 values is the values lint's own rule.
+   */
+  domainFits(p: CodeParams, d: ServerDomain): string | null {
+    const shape = CODE_RULES.answerShape(p);
+    const problem = domainShapeProblem(d, shape);
+    if (problem !== null) {
+      return problem;
+    }
+    const { size, product } = domainSize(d, shape);
+    return acceptanceHolds(size, product) ? null : 'too sparse to draw';
   },
   // A commit type's goal is its one source `solution`, which the server compares by equality (X5).
   countSolutions: (): 1 => 1,
