@@ -4,6 +4,7 @@
 // graph is world.ts -> index.ts -> the lint halves with no edge back. Each type lane appends its entry.
 import type { ParamsOf, PuzzleType } from '../../../src/puzzles/rules/index.ts';
 import type { Rect } from '../../../src/story/staging.ts';
+import type { ServerDomain } from '../../../src/world/types.ts';
 import type { Severity } from '../lint.ts';
 import { CODE_LINT } from './code.ts';
 import { GRID_LINT } from './grid.ts';
@@ -36,6 +37,12 @@ export interface PuzzleTypeLint<P> {
    * answer (a finding, never a hang: `world/unique-solution`).
    */
   countSolutions(p: P, cap: 2): 0 | 1 | 2 | null;
+  /**
+   * Per-player types: null when the emitted domain `d` fits `p` (`world/per-player-domain`), else the server's own
+   * refusal. A type without one cannot be per-player (`world/per-player-type`): only a type that draws its answer
+   * from a domain can be.
+   */
+  domainFits?(p: P, d: ServerDomain): string | null;
   /**
    * View types (devices): every part's rect in room source px, in part order, then a commit part's or a control's (such
    * as `sequence`'s `replay`) last (D3); the devices lint's frame check reads it. Optional: an overlay type has no parts

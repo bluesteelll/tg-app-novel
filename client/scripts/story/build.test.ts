@@ -19,6 +19,7 @@ import type { Cast, ChapterListEntry, StoryId } from '../../src/story/catalog.ts
 import type { AssetId, AssetIndex, ChapterId, KnotName, LineId, ProductId } from '../../src/story/staging.ts';
 import { decodeWorldPublic, decodeWorldSource, toPublic } from '../../src/world/decode.ts';
 import type { RoomId, WorldSource } from '../../src/world/types.ts';
+import { placeholders } from '../../src/world/values.ts';
 import { assetUsage } from '../assets/manifest.ts';
 import { compileChapter, resolveInclude } from './compile.ts';
 import type { CompiledChapter, ReadInk } from './compile.ts';
@@ -30,6 +31,7 @@ import { GLOBALS_PATH, lintSources } from './lint.ts';
 import type { Finding, LintCode, SourceChapter } from './lint.ts';
 import { choicePoints } from './meta.ts';
 import type { ChoiceMap, MetaSource } from './meta.ts';
+import { domainShapeProblem, domainSize } from './puzzles/code.ts';
 import { PUZZLE_LINTS } from './puzzles/index.ts';
 import type { PuzzleTypeLint } from './puzzles/index.ts';
 import type { StoryPlan } from './stories.ts';
@@ -1016,6 +1018,18 @@ function worldSource(ch: string, leave: string): WorldJson {
   };
 }
 
+/**
+ * The cafe world with `drawer` marked per-player: no solution, a domain over its four dials (per-player §4). `cabinet`
+ * stays static, so the chapter is format 2 with one per-player puzzle and one static one.
+ */
+function perPlayerWorld(): WorldJson {
+  const raw = worldSource('ch1', 'cafe');
+  const drawer = objectAt(raw, 'puzzles.drawer');
+  delete drawer['solution'];
+  drawer['perPlayer'] = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [] };
+  return raw;
+}
+
 function decodedWorld(raw: WorldJson): WorldSource {
   const r = decodeWorldSource(raw);
   if (!r.ok) {
@@ -1056,33 +1070,145 @@ function objectAt(w: WorldJson, path: string): WorldJson {
   }, w);
 }
 
-/** The rules server/src/content.rs `load_puzzle_file` refuses a puzzle file for (:735-770); [] when it loads. */
+/** `MAX_ANSWER_LEN` (server/src/puzzles/mod.rs:34) and `MAX_ATTEMPTS_CAP` (content.rs), as the mirror reads them. */
+const MAX_ANSWER_LEN = 64;
+const MAX_ATTEMPTS_CAP = 9;
+
+/**
+ * The rules server/src/content.rs `load_puzzle_file` (:1002-1075), `entry_answer` (:483-529), `placeholder_misfit`
+ * (:535-561) and `Domain::parse` (puzzles/values.rs:100-140) refuse a puzzle file for; [] when it loads. The domain
+ * half reads the lane's own `domainShapeProblem` / `domainSize` (puzzles/code.ts) and the placeholder grammar the
+ * lane's own `placeholders` parser, so no second arithmetic and no second grammar live here.
+ */
 function puzzleProblems(raw: unknown, chapter: string): string[] {
   type Text = { ru: string; en: string };
-  type Entry = { type: string; answerLen: number; answerMax: number; solution: number[]; title: Text; hints: Text[] };
+  type DomainFile = { positions: [number, number][]; distinct: boolean; exclude: number[][] };
+  type Entry = {
+    type: string;
+    key?: string;
+    answerLen: number;
+    answerMax: number;
+    solution?: number[];
+    perPlayer?: DomainFile;
+    maxAttempts?: number | null;
+    title: Text;
+    hints: Text[];
+  };
+  /** The largest value of a `u16` field. */
+  const U16_MAX = 65_535;
+  /** A number `serde` reads as a `u16`. */
+  const isU16 = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= U16_MAX;
+  /**
+   * What `serde_json` refuses an entry for before `load_puzzle_file` runs a rule: `answer_len: usize` /
+   * `answer_max: u16` (content.rs:452-453) and `DomainFile`'s u16 domain values (puzzles/values.rs:41-48). Null when
+   * the entry holds no number its fields cannot hold. The reads are `unknown`: this is the emitted file's raw JSON.
+   */
+  const serdeProblem = (p: Entry): string | null => {
+    const len: unknown = p.answerLen;
+    const max: unknown = p.answerMax;
+    if (!(typeof len === 'number' && Number.isInteger(len) && len >= 0)) {
+      return 'answerLen is not a usize';
+    }
+    if (!isU16(max)) {
+      return `answerMax is not a u16 (0..=${U16_MAX})`;
+    }
+    const d = p.perPlayer;
+    if (d !== undefined && ![...d.positions.flat(), ...d.exclude.flat()].every(isU16)) {
+      return `perPlayer: a domain value is not a u16 (0..=${U16_MAX})`;
+    }
+    return null;
+  };
   const file = raw as { format: number; chapterId: string; puzzles: Record<string, Entry> }; // the shape test compares the keys
   const out: string[] = [];
-  if (file.format !== 1) {
-    out.push(`format ${file.format}, expected 1`);
+  if (file.format !== 1 && file.format !== 2) {
+    out.push(`format ${file.format}, expected 1 or 2`);
   }
   if (file.chapterId !== chapter) {
     out.push(`chapterId is not ${chapter}`);
   }
   for (const [local, p] of Object.entries(file.puzzles)) {
+    // serde reads the whole file before any rule below runs: a number its fields cannot hold refuses the file outright.
+    const serde = serdeProblem(p);
+    if (serde !== null) {
+      out.push(`${local}: ${serde}`);
+      continue;
+    }
     if (!/^[a-z][a-z0-9_]*$/.test(local)) {
       out.push(`${local}: not a puzzle id`);
     }
-    if (p.type !== 'code' && p.type !== 'order') {
-      out.push(`${local}: type ${p.type}`);
+    if (p.key !== undefined && file.format === 1) {
+      out.push(`${local}: key needs format 2`);
     }
-    if (p.answerLen === 0 || p.solution.length !== p.answerLen) {
-      out.push(`${local}: the solution's length must be answerLen, at least 1`);
-    } else if (p.solution.some((v) => v > p.answerMax)) {
-      out.push(`${local}: a solution value is above answerMax`);
-    } else if (p.hints.length > 3) {
+    // `is_type_label` (:596-598): the type is an opaque label, not the closed code / order set.
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(p.type)) {
+      out.push(`${local}: the type is outside the label grammar`);
+    }
+    if (p.answerLen > MAX_ANSWER_LEN) {
+      out.push(`${local}: answerLen is above ${MAX_ANSWER_LEN}`);
+    }
+    // entry_answer, in the server's order.
+    const marked = p.perPlayer !== undefined;
+    const solved = p.solution !== undefined;
+    const attempts = Object.hasOwn(p, 'maxAttempts');
+    // serde reads `maxAttempts` as `Option<i32>`: a present null and an absent key are the same None.
+    const maxAttempts: number | null = p.maxAttempts ?? null;
+    const shape = { len: p.answerLen, max: p.answerMax };
+    if (file.format === 1 && marked) {
+      out.push(`${local}: perPlayer needs format 2`);
+    } else if (file.format === 1 && attempts) {
+      out.push(`${local}: maxAttempts needs format 2`);
+    } else if (marked === solved) {
+      out.push(`${local}: exactly one of solution and perPlayer`);
+    } else if (solved) {
+      const solution = p.solution ?? [];
+      if (attempts) {
+        out.push(`${local}: maxAttempts without perPlayer`);
+      } else if (p.answerLen === 0 || solution.length !== p.answerLen) {
+        out.push(`${local}: the solution's length must be answerLen, at least 1`);
+      } else if (solution.some((v) => v > p.answerMax)) {
+        out.push(`${local}: a solution value is above answerMax`);
+      }
+    } else if (!attempts) {
+      out.push(`${local}: perPlayer needs maxAttempts (null or 1..=${MAX_ATTEMPTS_CAP})`);
+    } else if (maxAttempts !== null && !(Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= MAX_ATTEMPTS_CAP)) {
+      out.push(`${local}: maxAttempts is outside 1..=${MAX_ATTEMPTS_CAP}`);
+    } else if (p.perPlayer !== undefined) {
+      // Domain::parse: the structure, then the floor, then the share of the position product.
+      const shapeProblem = domainShapeProblem(p.perPlayer, shape);
+      if (shapeProblem !== null) {
+        out.push(`${local}: perPlayer: ${shapeProblem}`);
+      } else {
+        const { size, product } = domainSize(p.perPlayer, shape);
+        if (size < 1000n) {
+          out.push(`${local}: perPlayer: ${size} values, under 1000`);
+        } else if (size * 16n < product) {
+          out.push(`${local}: perPlayer: too sparse to draw`);
+        }
+      }
+    }
+    // The hints, in the server's order after the answer: the tier count, the empty texts, the placeholders.
+    if (p.hints.length > 3) {
       out.push(`${local}: more than 3 hints`);
     } else if ([p.title, ...p.hints].some((x) => x.ru === '' || x.en === '')) {
       out.push(`${local}: an empty title or hint text`);
+    } else {
+      for (const [i, h] of p.hints.entries()) {
+        for (const lang of ['ru', 'en'] as const) {
+          if (!h[lang].includes('$code(')) {
+            continue;
+          }
+          if (!marked) {
+            out.push(`${local}: hint ${i + 1} (${lang}) holds a placeholder, and only a per-player puzzle's hints may`);
+            continue;
+          }
+          // `placeholders_fit` (:563-582): every placeholder names this puzzle, with an index in 1..=answerLen.
+          const parsed = placeholders(h[lang]);
+          const fits = parsed.ok && parsed.value.every((s) => s.ph.puzzle === local && (s.ph.index === null || s.ph.index <= p.answerLen));
+          if (!fits) {
+            out.push(`${local}: hint ${i + 1} (${lang}) holds a placeholder other than $code(${local}) or $code(${local}.1..=${p.answerLen})`);
+          }
+        }
+      }
     }
   }
   return out;
@@ -1274,6 +1400,34 @@ test('emit: server puzzle content matches the server fixture shape', () => {
     title: { ru: 'Ящик стола (ch1)', en: `en ${source.puzzles['drawer' as keyof WorldSource['puzzles']]?.title.id ?? ''}` },
     hints: [first, second].map((h) => ({ ru: h?.ru, en: `en ${h?.id ?? ''}` })),
   });
+});
+
+test('emit: a per-player puzzle reaches the server content with startShown excluded', () => {
+  const { plan } = emitFixture(LIST, [MANOR], new Map([[CH1_ENTRY.id, decodedWorld(perPlayerWorld())]]));
+  const emitted = JSON.parse(planned(plan, 'server/content/puzzles/ch1.json')) as {
+    format: number;
+    puzzles: Record<string, { perPlayer?: { exclude: number[][] }; maxAttempts?: number | null; solution?: number[] }>;
+  };
+  expect(emitted.format).toBe(2);
+  const entry = emitted.puzzles['drawer'];
+  // E-P9: the code type shows its dials at zero before any input (`code.ts` `startShown: initial`), so the domain
+  // excludes that tuple.
+  expect(entry?.perPlayer?.exclude).toEqual([[0, 0, 0, 0]]);
+  expect(Object.hasOwn(entry ?? {}, 'maxAttempts')).toBe(true);
+  expect(entry?.maxAttempts).toBeNull();
+  expect(Object.hasOwn(entry ?? {}, 'solution')).toBe(false);
+});
+
+test("emit: format 2 matches the server's content-v2 fixture shape", () => {
+  const { plan } = emitFixture(LIST, [MANOR], new Map([[CH1_ENTRY.id, decodedWorld(perPlayerWorld())]]));
+  const emitted: unknown = JSON.parse(planned(plan, 'server/content/puzzles/ch1.json'));
+  const fixture = readRepoJson('server/tests/fixtures/values/content-v2.json') as { puzzles: Record<string, Record<string, unknown>> };
+  // `key` is the next lane's (per-player GM6c1b): this lane emits none, so the fixture's is removed before the shapes
+  // are compared.
+  delete fixture.puzzles['drawer']?.['key'];
+  expect(shapeOf(emitted)).toEqual(shapeOf(fixture));
+  expect(Object.keys((emitted as { puzzles: Record<string, Record<string, unknown>> }).puzzles['drawer'] ?? {})).not.toContain('key');
+  expect(puzzleProblems(emitted, 'ch1')).toEqual([]);
 });
 
 test("emit: a ritual's solution reaches only the server content", () => {
@@ -1585,6 +1739,65 @@ test('emit: a paid world is routed to the server only', () => {
   expect(paidEn.filter((id) => id.startsWith('ch2.manor.'))).not.toEqual([]);
   // A world-less chapter still gets its puzzle file, empty (D5).
   expect(JSON.parse(planned(emitFixture().plan, 'server/content/puzzles/ch2.json'))).toEqual({ format: 1, chapterId: 'ch2', puzzles: {} });
+});
+
+test('emit: a static-only chapter stays format 1', () => {
+  // A pin: green on arrival, seen red on the mutation "toServer always writes format 2". The lowest format that
+  // expresses the chapter is 1 while no puzzle of it is per-player.
+  const { plan } = emitFixture(LIST, [MANOR], new Map([[CH1_ENTRY.id, decodedWorld(worldSource('ch1', 'cafe'))]]));
+  const emitted: unknown = JSON.parse(planned(plan, 'server/content/puzzles/ch1.json'));
+  expect((emitted as { format: number }).format).toBe(1);
+  expect(puzzleProblems(emitted, 'ch1')).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mirror's serde half: what the file's own field types refuse before load_puzzle_file runs a rule
+
+/** A per-player `code` entry the server loads: four dials of 0..9 less the start shown, `maxAttempts` null. */
+const MIRROR_DOMAIN = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [[0, 0, 0, 0]] };
+const MIRROR_ENTRY = {
+  type: 'code',
+  answerLen: 4,
+  answerMax: 9,
+  perPlayer: MIRROR_DOMAIN,
+  maxAttempts: null,
+  title: { ru: 'Ящик стола', en: 'Drawer' },
+  hints: [],
+};
+
+/** `puzzleProblems` over one entry of a format-2 ch1 file, as the mirror reads it: raw JSON, never a decoded world. */
+function mirrorProblems(entry: unknown): string[] {
+  return puzzleProblems({ format: 2, chapterId: 'ch1', puzzles: { drawer: entry } }, 'ch1');
+}
+
+test('emit: the server mirror refuses a domain value serde cannot hold', () => {
+  // The mirror's input is the emitted file's raw JSON, so the decoder's bound does not reach it: `DomainFile` is
+  // `Vec<(u16, u16)>` / `Vec<Vec<u16>>` (server/src/puzzles/values.rs:41-48) and serde refuses the file before
+  // `Domain::parse` runs. The upper bound is unreachable through `domainShapeProblem` (the only `domainFits` type is
+  // `code` with `shape.max = 9`), so the named red is a negative `lo` and a negative exclude entry.
+  expect(mirrorProblems(MIRROR_ENTRY)).toEqual([]);
+  const negativeLo = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, positions: [[-1, 9], [0, 9], [0, 9], [0, 9]] } };
+  expect(mirrorProblems(negativeLo)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  const negativeExclude = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, exclude: [[0, 0, 0, -1]] } };
+  expect(mirrorProblems(negativeExclude)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  const aboveU16 = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, positions: [[0, 9], [0, 9], [0, 9], [0, 65536]] } };
+  expect(mirrorProblems(aboveU16)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  // The edges a u16 holds pass every rule the mirror mirrors.
+  const edges = { ...MIRROR_ENTRY, perPlayer: { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [[0, 0, 0, 0]] } };
+  expect(mirrorProblems(edges)).toEqual([]);
+});
+
+test('emit: the server mirror refuses an answer field serde cannot hold', () => {
+  // `answer_len: usize` and `answer_max: u16` (server/src/content.rs:452-453): the mirror bounded `answerLen` from
+  // above only (`content.rs:1041`) and never `answerMax`, so a negative `answerMax`, one above 65535 and a negative
+  // `answerLen` each passed every rule it mirrors.
+  expect(mirrorProblems(MIRROR_ENTRY)).toEqual([]);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: -1 })).toEqual(['drawer: answerMax is not a u16 (0..=65535)']);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: 65536 })).toEqual(['drawer: answerMax is not a u16 (0..=65535)']);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerLen: -1 })).toEqual(['drawer: answerLen is not a usize']);
+  // The rule bounds stay where they were: 0 and 65535 are numbers serde holds, and the rules refuse them.
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: 65535 })).toEqual([]);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerLen: 0 })).toEqual(['drawer: perPlayer: answerLen is outside 1..=MAX_ANSWER_LEN']);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

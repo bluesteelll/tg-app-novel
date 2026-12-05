@@ -205,6 +205,22 @@ test('decode: public refuses solution and hints', () => {
   expect(decodeWorldPublic({ ...manorSource(), version: '0123456789abcdef' }).ok).toBe(false);
 });
 
+test('world: a public world refuses a per-player domain', () => {
+  // The domain is server-only (principle 0): an object-valued flag is refused like `solution` and `hints`.
+  const raw = publicRaw();
+  node(raw, 'puzzles.drawer')['perPlayer'] = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [] };
+  const r = decodeWorldPublic(raw);
+  expect(r.ok).toBe(false);
+  expect(issues(r)).toEqual(['puzzles.drawer.perPlayer secret']);
+  // A boolean flag is accepted and kept; a static puzzle of the same world keeps no such key.
+  const flagged = publicRaw();
+  node(flagged, 'puzzles.drawer')['perPlayer'] = true;
+  const ok = decodeWorldPublic(flagged);
+  expect(issues(ok)).toEqual([]);
+  expect(ok.ok && ok.value.puzzles[pid('drawer')]?.perPlayer).toBe(true);
+  expect(ok.ok && Object.hasOwn(ok.value.puzzles[pid('gate')] ?? {}, 'perPlayer')).toBe(false);
+});
+
 test('decode: public requires version', () => {
   const raw = publicRaw();
   delete raw['version'];
@@ -344,8 +360,8 @@ test('toServer: answer shape from the type rules', () => {
   const gate = server.puzzles[pid('gate')];
   expect(gate?.answerLen).toBe(3);
   expect(gate?.answerMax).toBe(2);
-  expect(drawer?.solution).toEqual([1, 8, 4, 7]);
-  expect(gate?.solution).toEqual([1, 0, 2]);
+  expect(drawer !== undefined && 'solution' in drawer ? drawer.solution : null).toEqual([1, 8, 4, 7]);
+  expect(gate !== undefined && 'solution' in gate ? gate.solution : null).toEqual([1, 0, 2]);
   expect(drawer?.title).toEqual({ ru: 'Ящик стола', en: 'Desk drawer' });
   // A missing en entry falls back to ru (loc/missing-en reports it; the server's title check stays satisfied).
   expect(gate?.title).toEqual({ ru: 'Ворота', en: 'Ворота' });
@@ -354,6 +370,75 @@ test('toServer: answer shape from the type rules', () => {
     { ru: 'Дневник из подвала.', en: 'Дневник из подвала.' },
     { ru: 'Код: 1-8-4-7.', en: 'Код: 1-8-4-7.' },
   ]);
+});
+
+test('world: a per-player source decodes its domain', () => {
+  const raw = manorSource();
+  delete node(raw, 'puzzles.drawer')['solution'];
+  node(raw, 'puzzles.drawer')['perPlayer'] = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [] };
+  expect(issues(decodeWorldSource(raw))).toEqual([]);
+  const w = decoded(raw);
+  expect(w.puzzles[pid('drawer')]?.perPlayer).toEqual({ positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [] });
+  expect(w.puzzles[pid('drawer')]?.solution).toBeNull();
+  // The mark's own keys default: `positions` absent, `distinct` false, `exclude` [].
+  const bare = manorSource();
+  delete node(bare, 'puzzles.drawer')['solution'];
+  node(bare, 'puzzles.drawer')['perPlayer'] = {};
+  expect(issues(decodeWorldSource(bare))).toEqual([]);
+  expect(decoded(bare).puzzles[pid('drawer')]?.perPlayer).toEqual({ positions: null, distinct: false, exclude: [] });
+  // The public body carries the flag on the marked puzzle only; a static puzzle's body is today's, key for key.
+  const pub = toPublic(w);
+  expect(pub.puzzles[pid('drawer')]?.perPlayer).toBe(true);
+  expect(Object.keys(pub.puzzles[pid('gate')] ?? {})).not.toContain('perPlayer');
+  // The server content: format 2, the domain with its positions resolved, maxAttempts beside it, no solution, no key.
+  const server = toServer(w, {}, 'ch1' as ChapterId);
+  expect(server.format).toBe(2);
+  const entry = server.puzzles[pid('drawer')];
+  expect(entry !== undefined && 'perPlayer' in entry ? entry.perPlayer.positions : null).toEqual([[0, 9], [0, 9], [0, 9], [0, 9]]);
+  expect(entry !== undefined && 'perPlayer' in entry ? entry.perPlayer.distinct : null).toBe(false);
+  expect(entry !== undefined && 'perPlayer' in entry ? entry.maxAttempts : null).toBeNull();
+  expect(entry !== undefined && 'solution' in entry).toBe(false);
+  expect(entry !== undefined && 'key' in entry).toBe(false);
+  // A static puzzle of the same chapter keeps its solution and gains no per-player key.
+  const gate = server.puzzles[pid('gate')];
+  expect(gate !== undefined && 'solution' in gate ? gate.solution : null).toEqual([1, 0, 2]);
+  expect(gate !== undefined && 'perPlayer' in gate).toBe(false);
+  // The bare mark's positions default to the answer shape's full range: [0, max] per entry.
+  const bareServer = toServer(decoded(bare), {}, 'ch1' as ChapterId).puzzles[pid('drawer')];
+  expect(bareServer !== undefined && 'perPlayer' in bareServer ? bareServer.perPlayer.positions : null).toEqual([[0, 9], [0, 9], [0, 9], [0, 9]]);
+  // Exactly one of `solution` / `perPlayer` (the server's own rule): both keys, and neither, are decode findings.
+  const both = manorSource();
+  node(both, 'puzzles.drawer')['perPlayer'] = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [] };
+  expect(issues(decodeWorldSource(both))).toEqual(['puzzles.drawer shape']);
+  const neither = manorSource();
+  delete node(neither, 'puzzles.drawer')['solution'];
+  expect(issues(decodeWorldSource(neither))).toEqual(['puzzles.drawer shape']);
+});
+
+test('world: a per-player domain value outside a u16 is refused', () => {
+  // `DomainFile` holds `Vec<(u16, u16)>` and `Vec<Vec<u16>>` (server/src/puzzles/values.rs:41-48): serde refuses a value
+  // it cannot hold, so the decoder refuses it before the lint or the emitter can pass one on. The upper bound is
+  // unreachable through the lint (the only `domainFits` type is `code` with `shape.max = 9`), so the named red is a
+  // negative `lo` and a negative exclude entry; 0 and 65535 are the edges a u16 holds.
+  const marked = (mark: Record<string, unknown>): Record<string, unknown> => {
+    const raw = manorSource();
+    delete node(raw, 'puzzles.drawer')['solution'];
+    node(raw, 'puzzles.drawer')['perPlayer'] = mark;
+    return raw;
+  };
+  const four = (first: readonly [number, number]): ReadonlyArray<readonly [number, number]> => [first, [0, 9], [0, 9], [0, 9]];
+  expect(issues(decodeWorldSource(marked({ positions: four([-1, 9]), distinct: false, exclude: [] })))).toEqual([
+    'puzzles.drawer.perPlayer.positions.0.0 shape',
+  ]);
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 9]), distinct: false, exclude: [[0, 0, 0, -1]] })))).toEqual([
+    'puzzles.drawer.perPlayer.exclude.0.3 shape',
+  ]);
+  expect(issues(decodeWorldSource(marked({ positions: [[0, 9], [0, 9], [0, 9], [0, 65536]], distinct: false, exclude: [] })))).toEqual([
+    'puzzles.drawer.perPlayer.positions.3.1 shape',
+  ]);
+  // The edges a u16 holds decode, and so does every value between them.
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 65535]), distinct: false, exclude: [[0, 0, 0, 65535]] })))).toEqual([]);
+  expect(issues(decodeWorldSource(marked({ positions: four([0, 9]), distinct: false, exclude: [[0, 0, 0, 0]] })))).toEqual([]);
 });
 
 /** A fixture commit type beside the real ones (engine plan §7.1 round 5): its params pass through, its answer is 2 x 0..5. */

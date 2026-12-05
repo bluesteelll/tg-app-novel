@@ -105,18 +105,33 @@ export type PuzzleBody = {
   [T in PuzzleType]: { readonly type: T; readonly params: ParamsOf<T> } & PuzzleCommon;
 }[PuzzleType];
 /**
+ * A per-player puzzle's answer domain as the source writes it (per-player §4): `positions` absent or null = the answer
+ * shape's full range `[0, max]` per entry, `distinct` false, `exclude` [].
+ */
+export type PerPlayerSource = {
+  readonly positions: ReadonlyArray<readonly [number, number]> | null;
+  readonly distinct: boolean;
+  readonly exclude: ReadonlyArray<readonly number[]>;
+};
+/**
  * The source puzzle: `solution` and `hints` are server-only (X7); `clues` is the build's (engine plan §7.3, I4): each a
  * condition (§4) that shows the player a secret goal once it holds. Source-only: never in a public world or the server
- * content.
+ * content. Exactly one of `solution` / `perPlayer`, the server's own rule (`content.rs` `entry_answer`): a per-player
+ * puzzle draws its answer from the domain and has no solution of its own.
  */
 export type SourcePuzzle = PuzzleBody & {
-  readonly solution: readonly number[];
   readonly hints: readonly WorldText[];
   readonly clues: readonly Cond[];
-};
+} & (
+  | { readonly solution: readonly number[]; readonly perPlayer: null }
+  | { readonly solution: null; readonly perPlayer: PerPlayerSource }
+);
 export type HintTiers = 0 | 1 | 2 | 3;
-/** The public puzzle: the hint count only. */
-export type PublicPuzzle = PuzzleBody & { readonly hintTiers: HintTiers };
+/**
+ * The public puzzle: the hint count only, and `perPlayer` only when the puzzle is one. The key is optional so a
+ * static puzzle's emitted body and its `worldVersion` stay byte-identical; the decoder never defaults it.
+ */
+export type PublicPuzzle = PuzzleBody & { readonly hintTiers: HintTiers; readonly perPlayer?: boolean };
 
 /**
  * `renamed` (engine plan §5.3): per kind, an id the world no longer has -> the id that replaced it. In a source world
@@ -160,17 +175,29 @@ export type WorldPublicBody = World<PublicPuzzle>;
  */
 export type WorldPublic = KernelWorld & { readonly version: string };
 
-/** `server/content/puzzles/<ch>.json` (PUZZLES-PLAN "Server formats"): what the server checks answers against. */
+/** A per-player puzzle's emitted domain: the positions resolved, `startShown` folded into `exclude` when non-null. */
+export type ServerDomain = {
+  readonly positions: ReadonlyArray<readonly [number, number]>;
+  readonly distinct: boolean;
+  readonly exclude: ReadonlyArray<readonly number[]>;
+};
+/**
+ * `server/content/puzzles/<ch>.json` (PUZZLES-PLAN "Server formats"): what the server checks answers against. One of
+ * `solution` / `perPlayer` (`maxAttempts` stands exactly beside `perPlayer`); `key` is GM6c1b's and this lane emits none.
+ */
 export type ServerPuzzle = {
   readonly type: PuzzleType;
   readonly answerLen: number;
   readonly answerMax: number;
-  readonly solution: readonly number[];
   readonly title: { readonly ru: string; readonly en: string };
   readonly hints: ReadonlyArray<{ readonly ru: string; readonly en: string }>;
-};
+} & (
+  | { readonly solution: readonly number[] }
+  | { readonly perPlayer: ServerDomain; readonly maxAttempts: number | null }
+);
+/** `format` is 2 exactly when some puzzle of the chapter is per-player: the lowest format that expresses it. */
 export type ServerPuzzleContent = {
-  readonly format: 1;
+  readonly format: 1 | 2;
   readonly chapterId: ChapterId;
   readonly puzzles: Readonly<Record<PuzzleLocalId, ServerPuzzle>>;
 };

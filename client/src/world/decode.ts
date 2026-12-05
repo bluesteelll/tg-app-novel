@@ -48,12 +48,14 @@ import type {
   ItemId,
   Lock,
   LockSlot,
+  PerPlayerSource,
   PublicPuzzle,
   PuzzleBody,
   Renames,
   Room,
   RoomId,
   Section,
+  ServerDomain,
   ServerPuzzle,
   ServerPuzzleContent,
   SourcePuzzle,
@@ -589,6 +591,48 @@ const solution: Decoder<number[]> = (v, path, report) => {
   return undefined;
 };
 
+/** The largest value a `DomainFile` entry holds (server/src/puzzles/values.rs:41-48: `Vec<(u16, u16)>`). */
+const U16_MAX = 65_535;
+
+/**
+ * A domain value, as a position bound or an excluded entry's value: an integer `serde` reads as a `u16`, so a world
+ * whose domain the server could not load never decodes. Whether the value fits the answer shape is the lint's.
+ */
+const u16: Decoder<number> = (v, path, report) => {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= U16_MAX) {
+    return v;
+  }
+  report(path, 'shape', `${show(v)} is not an integer in 0..${U16_MAX}`);
+  return undefined;
+};
+
+/** One `[lo, hi]` position of a per-player domain. */
+const position: Decoder<readonly [number, number]> = (v, path, report) => {
+  if (!Array.isArray(v) || v.length !== 2) {
+    report(path, 'shape', `${show(v)} is not [lo, hi]`);
+    return undefined;
+  }
+  const lo = u16(v[0], at(path, 0), report);
+  const hi = u16(v[1], at(path, 1), report);
+  return lo === undefined || hi === undefined ? undefined : [lo, hi];
+};
+
+/**
+ * A per-player mark (per-player §4): `positions` absent or null = the answer shape's full range, `distinct` false,
+ * `exclude` []. The values are only shaped here; whether they fit the answer shape is `world/per-player-domain`.
+ */
+const perPlayerSource: Decoder<PerPlayerSource> = (v, path, report) => {
+  if (!isObject(v)) {
+    report(path, 'shape', 'not a per-player domain object');
+    return undefined;
+  }
+  const keysOk = exactKeys(v, [], path, report, ['positions', 'distinct', 'exclude']);
+  const positions = Object.hasOwn(v, 'positions') && v['positions'] !== null ? field(v, 'positions', path, report, list(position)) : null;
+  const distinct = Object.hasOwn(v, 'distinct') ? field(v, 'distinct', path, report, boolean) : false;
+  const exclude = Object.hasOwn(v, 'exclude') ? field(v, 'exclude', path, report, list(list(u16))) : [];
+  return keysOk && positions !== undefined && distinct !== undefined && exclude !== undefined ? { positions, distinct, exclude } : undefined;
+};
+
 const hintTexts: Decoder<WorldText[]> = (v, path, report) => {
   if (Array.isArray(v) && v.length > MAX_HINTS) {
     report(path, 'hint-count', `${v.length} hints: at most ${MAX_HINTS} tiers (X18)`);
@@ -607,9 +651,8 @@ const sourcePuzzle = (types: PuzzleTypes, mechanics: DataRegistry): Decoder<Sour
     report(path, 'shape', 'not a puzzle object');
     return undefined;
   }
-  const keysOk = exactKeys(v, [...PUZZLE_KEYS, ...SECRET_KEYS], path, report, ['clues']);
+  const keysOk = exactKeys(v, [...PUZZLE_KEYS, 'hints'], path, report, ['clues', 'solution', 'perPlayer']);
   const body = puzzleBody(v, path, report, types);
-  const sol = field(v, 'solution', path, report, solution);
   const hints = field(v, 'hints', path, report, hintTexts);
   const clue: Decoder<Cond> = (c, p, r) => {
     const d = decodeCond(c, CTX, p, mechanics);
@@ -622,10 +665,22 @@ const sourcePuzzle = (types: PuzzleTypes, mechanics: DataRegistry): Decoder<Sour
     return undefined;
   };
   const clues = Object.hasOwn(v, 'clues') ? field(v, 'clues', path, report, list(clue)) : [];
-  if (!keysOk || body === undefined || sol === undefined || hints === undefined || clues === undefined) {
+  // Exactly one of `solution` / `perPlayer`, the server's own rule (`content.rs` `entry_answer`): both keys, and
+  // neither, are refused here, so no world holding either ever reaches the lint.
+  const marked = Object.hasOwn(v, 'perPlayer');
+  const solved = Object.hasOwn(v, 'solution');
+  if (marked === solved) {
+    report(path, 'shape', marked ? "exactly one of 'solution' and 'perPlayer': a puzzle carries one, not both" : "missing 'solution' or 'perPlayer'");
+  }
+  if (!keysOk || marked === solved || body === undefined || hints === undefined || clues === undefined) {
     return undefined;
   }
-  return { ...body, solution: sol, hints, clues };
+  if (marked) {
+    const mark = field(v, 'perPlayer', path, report, perPlayerSource);
+    return mark === undefined ? undefined : { ...body, hints, clues, solution: null, perPlayer: mark };
+  }
+  const sol = field(v, 'solution', path, report, solution);
+  return sol === undefined ? undefined : { ...body, hints, clues, solution: sol, perPlayer: null };
 };
 
 const hintTiers: Decoder<HintTiers> = (v, path, report) => {
@@ -641,10 +696,21 @@ const publicPuzzle = (types: PuzzleTypes): Decoder<PublicPuzzle> => (v, path, re
     report(path, 'shape', 'not a puzzle object');
     return undefined;
   }
-  const keysOk = exactKeys(v, [...PUZZLE_KEYS, 'hintTiers'], path, report, [], SECRET_KEYS);
+  const keysOk = exactKeys(v, [...PUZZLE_KEYS, 'hintTiers'], path, report, ['perPlayer'], SECRET_KEYS);
   const body = puzzleBody(v, path, report, types);
   const tiers = field(v, 'hintTiers', path, report, hintTiers);
-  return keysOk && body !== undefined && tiers !== undefined ? { ...body, hintTiers: tiers } : undefined;
+  // `exactKeys` cannot split one key's values (a key in its `secret` list is always refused): a boolean is the public
+  // flag, anything else is the server's domain, refused as `secret` beside `solution` and `hints` (X7). The flag is
+  // never defaulted: an absent key stays absent.
+  const flag: unknown = v['perPlayer'];
+  const flagOk = flag === undefined || typeof flag === 'boolean';
+  if (!flagOk) {
+    report(at(path, 'perPlayer'), 'secret', "'perPlayer' is server-only: a public world carries the flag, never the domain (X7)");
+  }
+  if (!keysOk || !flagOk || body === undefined || tiers === undefined) {
+    return undefined;
+  }
+  return typeof flag === 'boolean' ? { ...body, hintTiers: tiers, perPlayer: flag } : { ...body, hintTiers: tiers };
 };
 
 /** The kinds of `renamed` (engine plan §5.1, the kernel's key), in the order a decoded map keeps them. */
@@ -855,7 +921,8 @@ function effectIndex(a: OwnedAt): number {
 export function toPublic(w: WorldSource, o: DecodeOptions = {}): WorldPublicBody {
   const puzzles: Record<PuzzleLocalId, PublicPuzzle> = {};
   for (const [pid, p] of entriesOf(w.puzzles)) {
-    puzzles[pid] = { ...makeBody(p, p), hintTiers: tiersOf(p.hints) };
+    // The flag is written only when true: a static puzzle's body, and so its `worldVersion`, stays byte-identical.
+    puzzles[pid] = { ...makeBody(p, p), hintTiers: tiersOf(p.hints), ...(p.perPlayer === null ? {} : { perPlayer: true }) };
   }
   const kernel: WorldPublicBody = { format: 1, items: w.items, docs: w.docs, puzzles, sections: w.sections };
   const renamed = w.renamed === undefined ? null : resolved(w.renamed);
@@ -882,9 +949,21 @@ function bilingual(t: WorldText, en: Readonly<Record<LineId, string>>): { ru: st
 export type HintRenderer = (p: SourcePuzzle, hints: readonly { ru: string; en: string }[]) => readonly { ru: string; en: string }[];
 
 /**
- * `server/content/puzzles/<ch>.json`: the answer shape from the type's data half, the solution, titles and hints, the
- * hints through `renderHints` (the identity by default). `o` is what the world was decoded with: its types hold
- * each puzzle's data half (`PUZZLE_TYPES` by default; a test's fixture type beside them).
+ * The emitted domain of a per-player puzzle: the source's positions, or the answer shape's full range `[0, max]` per
+ * entry when it has none, and `startShown` folded into `exclude` when the type shows one. The one place that
+ * assembles it, so the emitter and the lint cannot diverge.
+ */
+export function serverDomain(source: PerPlayerSource, shape: { len: number; max: number }, startShown: readonly number[] | null): ServerDomain {
+  const positions = source.positions ?? Array.from({ length: shape.len }, (): readonly [number, number] => [0, shape.max]);
+  return { positions, distinct: source.distinct, exclude: startShown === null ? source.exclude : [...source.exclude, startShown] };
+}
+
+/**
+ * `server/content/puzzles/<ch>.json`: the answer shape from the type's data half, the solution (or, for a per-player
+ * puzzle, its domain with `maxAttempts`), titles and hints, the hints through `renderHints` (the identity by
+ * default). `format` is 2 exactly when some puzzle of the chapter is per-player: the lowest format that expresses it.
+ * `o` is what the world was decoded with: its types hold each puzzle's data half (`PUZZLE_TYPES` by default; a test's
+ * fixture type beside them).
  */
 export function toServer(
   w: WorldSource,
@@ -894,19 +973,32 @@ export function toServer(
   o: DecodeOptions = {},
 ): ServerPuzzleContent {
   const puzzles: Record<PuzzleLocalId, ServerPuzzle> = {};
+  let marked = false;
   for (const [pid, p] of entriesOf(w.puzzles)) {
     const instance = puzzleInstance(p, o.types);
     if (instance === null) {
       throw new Error(`invariant: the story tool decodes its worlds with PUZZLE_TYPES, not '${p.type}'`);
     }
-    puzzles[pid] = {
-      type: p.type,
-      answerLen: instance.shape.len,
-      answerMax: instance.shape.max,
-      solution: [...p.solution],
-      title: bilingual(p.title, en),
-      hints: renderHints(p, p.hints.map((h) => bilingual(h, en))),
-    };
+    const title = bilingual(p.title, en);
+    const hints = renderHints(p, p.hints.map((h) => bilingual(h, en)));
+    if (p.perPlayer === null) {
+      puzzles[pid] = { type: p.type, answerLen: instance.shape.len, answerMax: instance.shape.max, solution: [...p.solution], title, hints };
+    } else {
+      marked = true;
+      // E-P9: the type's start shown (`startShown`) is a tuple the domain excludes; a type that shows none adds
+      // nothing. `puzzleInstance` exposes no `startShown`, so the data half is looked up here, through `PuzzleTypes`
+      // (the registry's own tuple would ask for every type's params at once).
+      const types: PuzzleTypes = o.types ?? PUZZLE_TYPES;
+      puzzles[pid] = {
+        type: p.type,
+        answerLen: instance.shape.len,
+        answerMax: instance.shape.max,
+        perPlayer: serverDomain(p.perPlayer, instance.shape, types.find((t) => t.type === p.type)?.startShown(p.params) ?? null),
+        maxAttempts: p.maxAttempts,
+        title,
+        hints,
+      };
+    }
   }
-  return { format: 1, chapterId: chapter, puzzles };
+  return { format: marked ? 2 : 1, chapterId: chapter, puzzles };
 }
