@@ -123,9 +123,9 @@ doc-writer / narrative-designer (frontmatter + the lane script's `EFFORT` map); 
 role to a cheaper model or effort without the owner because it looks "mechanical"; optimise batch size and
 redundant arms instead. (rationale: docs/WORKFLOW.md#model-routing)
 
-**MiniMax Code routing (owner, 2026-12-05; supersedes the split above on this machine — RULING 86, live file
+**MiniMax Code routing (owner, 2026-12-05; supersedes the split above on this machine — RULINGS 86 and 92, live file
 `C:/tmp/novel-orch/RULINGS.md`).** `minimax/MiniMax-M4` with effort `xhigh` runs architect, architecture-critic and
-developer. `minimax/MiniMax-M3.1-Flash` with effort `high` runs code-reviewer, results-analyst, project-analyst
+developer and code-reviewer. `minimax/MiniMax-M3.1-Flash` with effort `high` runs results-analyst, project-analyst
 (including the per-round context-pack scout), tester, researcher, doc-writer and narrative-designer. **Loop
 throughput:** a new round is opened only by a blocker — a Critical finding from the critic or the reviewer, or a
 tester RED. Important findings do not open a round; they become binding constraints in the next stage's brief and
