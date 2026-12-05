@@ -489,5 +489,5 @@ W3 and W4 need reconciliation in the synthesis, not more research.
 - [vc.ru, "Можно ли купить Telegram Premium в России в 2026 году"](https://vc.ru/telegram/3012084-kak-kupit-telegram-premium-v-rossii)
   ("Can you buy Telegram Premium in Russia in 2026") — says Google Play billing is still paused for Russia in 2026.
   Search-result summary only, CLAIMED.
-- `D:/tmp/novel-orch/design/choices/research_M2.md:28-31, 90-93` — the `start_param` envelope (community 512, safe
+- `C:/tmp/novel-orch/design/choices/research_M2.md:28-31, 90-93` — the `start_param` envelope (community 512, safe
   ≤ 64; Telegram-stated 64 only for bot `start`). Read to check W7.

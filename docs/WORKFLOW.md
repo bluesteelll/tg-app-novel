@@ -4,7 +4,7 @@ Read by the orchestrator only. [CLAUDE.md](../CLAUDE.md) holds the rules every a
 authoritative where this file restates one; this file holds the rationale and the procedures behind them. The
 workflow was ported from boyko-engine (a Rust engine, ≈ 1,150 agents and 66k model calls measured); numbers marked
 **measured on boyko-engine** are that project's and were not re-derived here. Live state is not kept in this file:
-it lives in `D:/tmp/novel-orch/RESUME.md`.
+it lives in `C:/tmp/novel-orch/RESUME.md`.
 
 ## Gate flags
 
@@ -32,13 +32,13 @@ it lives in `D:/tmp/novel-orch/RESUME.md`.
   (git-ignored) — never a shared `CARGO_TARGET_DIR` between two live lanes. With two lanes building at once,
   `CARGO_BUILD_JOBS=6` per lane (the inventory's 8C/16T, 15.4 GB laptop).
 - **Baseline**: the tree is empty, so there is no `baseline.tsv` yet. The first lane that adds a runner writes
-  `D:/tmp/novel-orch/baseline.tsv` (pass/fail per test ID on `main`); from then on a lane's red is new only if it
+  `C:/tmp/novel-orch/baseline.tsv` (pass/fail per test ID on `main`); from then on a lane's red is new only if it
   is absent there. Until a runner exists the gates are build + type-check + lint, and the cut says red-first is
   impossible for that commit.
 
 ### Gate kit (installed 2026-10-30)
 
-`D:/tmp/novel-orch/kit/` — the gate kit, and its `README.md` is the contract: `launch.ps1` runs one gate
+`C:/tmp/novel-orch/kit/` — the gate kit, and its `README.md` is the contract: `launch.ps1` runs one gate
 detached in its own minimized console inside a Job object under a time budget (`-CmdFile` for any line with a
 double quote), writing `PID`, `owner.txt`, `log`, `exit_code`, `DONE` or `KILLED`; `wait.ps1 <out> [slice]` waits one
 bounded slice (exit 0 = finished, which is not passed: read the `VERDICT` line); `summary.ps1` folds several gates
@@ -168,7 +168,7 @@ the merged agent re-reads the earlier stage's context on every later turn.
 
 ## Orchestration state
 
-`ORCH = D:/tmp/novel-orch` — outside the repo, its own git repo; commit it at every `RESUME.md` rewrite. (Not a
+`ORCH = C:/tmp/novel-orch` — outside the repo, its own git repo; commit it at every `RESUME.md` rewrite. (Not a
 system temp dir; on boyko-engine a temp scratchpad was wiped after ~3 days and took a campaign's state with it.)
 
 - `RESUME.md` — the live checkpoint, rewritten at every stop: `Trunk: main @ <sha> (pushed y/n)`; the table
@@ -183,7 +183,7 @@ system temp dir; on boyko-engine a temp scratchpad was wiped after ~3 days and t
   `triage_r<n>.md`, `fix_r<n>.md`, gate logs, `wt-<role>` scratch worktrees.
 - `kit/` — when installed.
 
-`.claude/settings.local.json` lists `D:/tmp/novel-orch` in `additionalDirectories`; without it every report write
+`.claude/settings.local.json` lists `C:/tmp/novel-orch` in `additionalDirectories`; without it every report write
 prompts and an `embed/` script cannot be launched. Lane worktrees live under the repo, so they need no entry.
 
 ## Lanes, worktrees, trunk

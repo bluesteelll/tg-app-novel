@@ -3,7 +3,7 @@
 A visual novel shipped as a **Telegram Mini App** and monetized with **Telegram Stars**. Built for a small
 load budget, correct payments, and paid content that never leaks.
 
-**Orchestrator: read [docs/WORKFLOW.md](docs/WORKFLOW.md) and `D:/tmp/novel-orch/RESUME.md` (the live
+**Orchestrator: read [docs/WORKFLOW.md](docs/WORKFLOW.md) and `C:/tmp/novel-orch/RESUME.md` (the live
 checkpoint, rewritten at every stop) before launching lanes.**
 
 ## Stack and layout
@@ -81,7 +81,7 @@ npm --prefix client run e2e          # from lane L7 on: Playwright smoke against
 
 The server gates need PostgreSQL 18 binaries (`PG_BIN` or `pg_ctl` on PATH; on this machine
 `C:/Program Files/PostgreSQL/18/bin`, set at the user level together with `DEV_PG_PORT=5487` and
-`DEV_PG_ROOT=D:/tmp/novel-orch/pg`). The first database test starts the slot's cluster itself; lanes set `DEV_PG_PORT` /
+`DEV_PG_ROOT=C:/tmp/novel-orch/pg`). The first database test starts the slot's cluster itself; lanes set `DEV_PG_PORT` /
 `DEV_PG_ROOT` like `DEV_API_PORT`.
 
 ⚠️ **`--workspace` and `--no-fail-fast` are load-bearing**, and no runner may stop at its first failure (no
@@ -161,7 +161,7 @@ Cost ≈ turns × context: most spend is re-reading context that grows inside ON
   suites, pins, budgets. **Rounds ≥ 2 are delta-scoped**, with ≥ 2 new tester mutations.
 - **Keep every checking arm** (critique, triage, tester mutations, review each round).
 - **Long gates** (anything that can run past ~3 min: cold cargo builds, the e2e) run through the gate kit
-  `D:/tmp/novel-orch/kit/` (its README): detached in their own console under a budget, waited on in bounded slices;
+  `C:/tmp/novel-orch/kit/` (its README): detached in their own console under a budget, waited on in bounded slices;
   never `run_in_background`/`&` for multi-minute gates — a reaped shell's children die; never kill by image name.
 - **Orchestrator:** workflows return verdicts + paths (≤ ~2k tokens), not full agent texts.
 

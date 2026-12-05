@@ -13,10 +13,10 @@ and it binds to the project rules in `AGENTS.md` and the rationale in `docs/WORK
 
 - `AGENTS.md` (project rules: principles 0-8, forbidden lists, conventions, git, gate commands).
 - `docs/WORKFLOW.md` (why the gates carry `--workspace` and `--no-fail-fast`, model routing, token economy).
-- `D:/tmp/novel-orch/RESUME.md` (the live checkpoint) and `D:/tmp/novel-orch/RULINGS.md` (numbered owner rulings).
-- The lane spec: `D:/tmp/novel-orch/<lane>/spec.md`.
+- `C:/tmp/novel-orch/RESUME.md` (the live checkpoint) and `C:/tmp/novel-orch/RULINGS.md` (numbered owner rulings).
+- The lane spec: `C:/tmp/novel-orch/<lane>/spec.md`.
 
-If `D:/tmp/novel-orch/` is missing, create it before the first stage: `RESUME.md`, `RULINGS.md`,
+If `C:/tmp/novel-orch/` is missing, create it before the first stage: `RESUME.md`, `RULINGS.md`,
 `inventory.md`, `embed/`, and the per-lane directory. It is outside the repository on purpose.
 
 ## Agents (this machine)

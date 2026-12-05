@@ -545,6 +545,6 @@ principles 0, 1, 2 and 6. All rule readings are INTERPRETATION.
 [36] Search snippets (not opened): profile.ru (2026-07-31), vbr.ru (2023-06-09), infostart.ru — SBP disputes, no chargeback. CLAIMED-press.
 [37] Search snippet (not opened): t-j.ru/friendship-ended-with-patreon/ — Boosty 18+ marking, undated. CLAIMED.
 [38] Search snippets (not opened): sravni.ru, finuslugi.ru, 1000bankov.ru — teen and child cards 2026. CLAIMED.
-[39] Reused project research: 09-gap-fill-access-audience-minors.md §1, §3, §4 (Stars access from Russia, Civil Code art. 26/175, Google Play status, whitelisting); 07-funnel-metrics-budgets.md §2 ($0.013/Star, RU store prices); 08-markets-and-hedges.md §3 (MAX/VK payments); 05-case-studies.md §2a (Romance Club); D:/tmp/novel-orch/design/choices/research_M4.md §4 (ZoZPP art. 32).
+[39] Reused project research: 09-gap-fill-access-audience-minors.md §1, §3, §4 (Stars access from Russia, Civil Code art. 26/175, Google Play status, whitelisting); 07-funnel-metrics-budgets.md §2 ($0.013/Star, RU store prices); 08-markets-and-hedges.md §3 (MAX/VK payments); 05-case-studies.md §2a (Romance Club); C:/tmp/novel-orch/design/choices/research_M4.md §4 (ZoZPP art. 32).
 [40] Search snippets (not opened): ppt.ru (Minfin position), teletype/harant — 259-FZ art. 14 p. 5 ban on accepting digital currency as payment. CLAIMED-secondary.
 [41] Search snippets (Kontur 403; consultant.ru note) — NK art. 174.2 p. 3 (foreign e-service sellers pay VAT), p. 5 amended by 425-FZ. CLAIMED-secondary.

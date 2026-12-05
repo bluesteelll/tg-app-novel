@@ -496,6 +496,6 @@ each made ~$0.2-0.4 M a week, against ReelShort's ~$3-4 M a week in the same cat
 [33] https://apptica.com/blog/market-research-case-of-interactive-novels/ — Apptica blog, 2024-11-05.
 [34] https://core.telegram.org/bots/api-changelog — Bot API changelog, read 2026-10-31 (latest 10.3, 2026-08-24); DOCUMENTED.
 [35] `Стек новеллы в Telegram Mini Apps.md` (repo root), line 39 — the owner's research: "$0.013 per Star".
-[36] D:/tmp/novel-orch/design/choices/research_M4.md §3b (lines 186-197) — prior research: Hamster Kombat bans (ForkLog / Decrypt, 2024-09-23/24). Also https://en.wikipedia.org/wiki/Hamster_Kombat (read 2026-10-31) for the $HMSTR trading date.
+[36] C:/tmp/novel-orch/design/choices/research_M4.md §3b (lines 186-197) — prior research: Hamster Kombat bans (ForkLog / Decrypt, 2024-09-23/24). Also https://en.wikipedia.org/wiki/Hamster_Kombat (read 2026-10-31) for the $HMSTR trading date.
 [37] https://en.wikipedia.org/wiki/Holywater_(company) — Wikipedia, read 2026-10-31. Cites Forbes, The Hollywood Reporter, Deadline.
 [38] https://ainovel.ru/blog/klub-romantiki-vs-ainovel — AI Novel blog, undated. States that Romance Club also has a subscription; CLAIMED, competitor page.

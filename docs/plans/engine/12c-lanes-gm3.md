@@ -756,7 +756,7 @@
   the same files, merged as `3c62a86` (RULINGS 157): the rows follow the walk's red-first output, the design's list is §1's);
   round 14: 62 rows (the 11 transport rows of §1), the program time measured with the re-type check in it.
 - **Ruled since: RULINGS 195, 201, 204** (GM3s merged `65e10ad` with Branch F, E1 and E2; carried to this lane by
-  `D:/tmp/novel-orch/carry.md` "GM3s carries") — PuzzleHost's frame root attaches `cueRoot` in an `$effect` on its
+  `C:/tmp/novel-orch/carry.md` "GM3s carries") — PuzzleHost's frame root attaches `cueRoot` in an `$effect` on its
   bound root (rule `svelte-action` forbids `use:`) and carries `data-cue-root="frame"` (the stage's `frameOut`
   selector) in place of `in:layerIn|global` / `out:layerOut|global={{ reduced, frame: true }}` (no `layerIn` /
   `layerOut` exist; the cue stage plays `LAYER_MOTIONS` on the root and its ghost); `cues: a frame's end motion ends

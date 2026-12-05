@@ -14,7 +14,7 @@ natively in MiniMax Code, and what differs.
 | Model binding | `C:/Users/blues/.minimax/agents/novel-*/config.yaml` | the model each role runs on |
 | Lane driver | `.minimax/skills/novel-lane/SKILL.md` | the stage machine, the briefs, the verdict contract, the gate and token-economy rules |
 | Clarify gate | `.minimax/hooks.json` + `.minimax/clarify_gate.py` | the same backstop as Claude's hook, in MiniMax Code's hook format |
-| Orchestrator state | `D:/tmp/novel-orch/` | `RESUME.md`, `RULINGS.md`, `inventory.md` |
+| Orchestrator state | `C:/tmp/novel-orch/` | `RESUME.md`, `RULINGS.md`, `inventory.md` |
 
 ## The agents
 
@@ -43,8 +43,8 @@ Every agent body points at `AGENTS.md` (the project rules) and at its canonical
 ## Running a lane
 
 1. Load the `novel-lane` skill.
-2. Read `AGENTS.md`, `docs/WORKFLOW.md`, `D:/tmp/novel-orch/RESUME.md` and `RULINGS.md`.
-3. Write the spec: `D:/tmp/novel-orch/<lane>/spec.md` - goal, acceptance gates as exact commands
+2. Read `AGENTS.md`, `docs/WORKFLOW.md`, `C:/tmp/novel-orch/RESUME.md` and `RULINGS.md`.
+3. Write the spec: `C:/tmp/novel-orch/<lane>/spec.md` - goal, acceptance gates as exact commands
    or test names, how it is seen working, out of scope, the rulings it cites.
 4. Estimate the lock set. A lane whose touch set leaves it, or hits another lane's set, is a
    `CUT BLOCKED`: rule and relaunch.
@@ -69,7 +69,7 @@ Every agent body points at `AGENTS.md` (the project rules) and at its canonical
   `.claude/settings.json` have no MiniMax Code equivalent; permissions follow the runtime's own
   permission mode.
 - **Model names.** See the table above.
-- **The gate kit is local.** `D:/tmp/novel-orch/kit` holds a PowerShell kit written for this machine:
+- **The gate kit is local.** `C:/tmp/novel-orch/kit` holds a PowerShell kit written for this machine:
   `launch.ps1` starts a gate detached and returns immediately, `runner.ps1` runs it and enforces the
   time budget (it kills the PID tree when the budget expires and writes `KILLED`), `wait.ps1` waits
   one bounded slice (exit 0 = finished, which is not passed; exit 1 = still running; exit 2 = killed)

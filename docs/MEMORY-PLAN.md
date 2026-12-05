@@ -2,12 +2,12 @@
 
 Date 2026-11-02. Trunk at design time: `main` = `f53755b`, re-checked against `a9e991c`; code line citations are as
 of those commits, and lanes re-locate them. Design record (absolute paths):
-`D:/tmp/novel-orch/design/memory/proposal.md` (this body, with the patch history "Revision 2" to "Revision 5") and the
-critiques `D:/tmp/novel-orch/design/memory/critique_r1.md` to `critique_r5.md` (round 5 APPROVED).
-Inputs: research `D:/tmp/novel-orch/design/memory/research_R1-compressed-textures.md` (cited "MR1"),
-`D:/tmp/novel-orch/design/memory/research_R2-size-tiers-trim.md` ("MR2"),
-`D:/tmp/novel-orch/design/memory/research_R3-layered-sprites.md` ("MR3"); earlier research
-`D:/tmp/novel-orch/design/research_R1.md` ("R1"), `D:/tmp/novel-orch/design/research_R3.md` ("R3"). This plan extends
+`C:/tmp/novel-orch/design/memory/proposal.md` (this body, with the patch history "Revision 2" to "Revision 5") and the
+critiques `C:/tmp/novel-orch/design/memory/critique_r1.md` to `critique_r5.md` (round 5 APPROVED).
+Inputs: research `C:/tmp/novel-orch/design/memory/research_R1-compressed-textures.md` (cited "MR1"),
+`C:/tmp/novel-orch/design/memory/research_R2-size-tiers-trim.md` ("MR2"),
+`C:/tmp/novel-orch/design/memory/research_R3-layered-sprites.md` ("MR3"); earlier research
+`C:/tmp/novel-orch/design/research_R1.md` ("R1"), `C:/tmp/novel-orch/design/research_R3.md` ("R3"). This plan extends
 [PROTOTYPE-PLAN.md](PROTOTYPE-PLAN.md) ("PP"), [PUZZLES-PLAN.md](PUZZLES-PLAN.md) ("PZ"),
 [STORIES-PLAN.md](STORIES-PLAN.md) ("SP") and [META-PLAN.md](META-PLAN.md) ("META"). Every PP place it changes is
 marked "Changed by MEMORY-PLAN" there, and the lane cut lives in PP "Implementation plan — THE LANE CUT", as with
@@ -1237,7 +1237,7 @@ Ownership rules for every lane below (critique W3):
   more reason M1 precedes M2: untrimmed, the busiest knot with real art at the file limits would be 30.4 + 2.15 = 32.5
   MiB, over the gate (ARITHMETIC).
 - **Gates.** check, test, build, e2e. Device measurement (section 12) is reported, not gated.
-- **As merged (M2 `385d52f`; RULINGS 112, 117; `D:/tmp/novel-orch/m2-memory-cpu-copy/cut.md` section 1b F1-F15 and
+- **As merged (M2 `385d52f`; RULINGS 112, 117; `C:/tmp/novel-orch/m2-memory-cpu-copy/cut.md` section 1b F1-F15 and
   section 8, `impl.md`).** What the merged code does where this sketch is silent or wrong:
   - Commits: 1 `2bfd964`, 2 `fe2b2e7`, 3 `342ac80`, the L11 carry `a24eacc` (a build that throws kills its timeline),
     3a `3c69d34`, 3b `d918270`, 4 `6c4e9c2`, 5 `6cbb685`, 6 `3b4abe7`; then the pins `f092df3` (the 3000 ms revive
@@ -1370,7 +1370,7 @@ Ownership rules for every lane below (critique W3):
   2, with a LOW UA (and on a LOW Android in Telegram when one is available), judged for halos, banding and softness on
   character outlines and backgrounds. Both screenshots go into the lane report.
 - **Gates.** check, test, story, build, e2e. No cargo.
-- **As merged (M3c `a6365a8`; RULINGS 120, 127; `D:/tmp/novel-orch/m3c-memory-half-tier/cut.md` section 1b F1-F15 and
+- **As merged (M3c `a6365a8`; RULINGS 120, 127; `C:/tmp/novel-orch/m3c-memory-half-tier/cut.md` section 1b F1-F15 and
   section 9, `impl.md`).** What the merged code does where this sketch is silent or wrong:
   - Commits: C1 `aa4b89d` (the carried pin `registry: a revive that settles in time leaves no deadline timer pending`),
     C2 `4a92fc0` (the carried pin `assets: the tool asks the encoder to trim char and prop only`), C3 `d008bcb`
@@ -1397,7 +1397,7 @@ Ownership rules for every lane below (critique W3):
     `budget.ts:940-949`, its call `:1004`); an image without a half, such as a char off the half canvas
     (`manifest.ts:139-140`), still counts its full file (`(e.half ?? e).avif.bytes`, `budget.ts:947`). Measured at the
     M3s merge, half KB: ch2 1113.6 -> 1104.1, ch4 716.9 -> 715.8; ch1, ch3 and every other row unchanged (RULINGS 151;
-    `D:/tmp/novel-orch/m3s-memory-half-paid/impl.md`).
+    `C:/tmp/novel-orch/m3s-memory-half-paid/impl.md`).
   - The image row (F7): a half adds file, limit and I2 checks, and the row value stays the full AVIF
     (`budget.ts:731-753`).
   - Not as the cut said: the first-load rows rose (ch1 306.4 -> 307.5, ch3 288.7 -> 289.6 KB of 800, with LFU3; the
@@ -1620,9 +1620,9 @@ entry, engine-closure, first-line and all-JS rows are kept in one ledger per row
 
 ## Sources (read 2026-11-02 unless noted)
 
-- `D:/tmp/novel-orch/design/memory/research_R1-compressed-textures.md` (MR1), `research_R2-size-tiers-trim.md` (MR2),
-  `research_R3-layered-sprites.md` (MR3); `D:/tmp/novel-orch/design/research_R1.md` section 6, `research_R3.md`
-  sections 4.1-4.5; `D:/tmp/novel-orch/carry.md:82-83, :584-585`; `D:/tmp/novel-orch/RULINGS.md` 65.
+- `C:/tmp/novel-orch/design/memory/research_R1-compressed-textures.md` (MR1), `research_R2-size-tiers-trim.md` (MR2),
+  `research_R3-layered-sprites.md` (MR3); `C:/tmp/novel-orch/design/research_R1.md` section 6, `research_R3.md`
+  sections 4.1-4.5; `C:/tmp/novel-orch/carry.md:82-83, :584-585`; `C:/tmp/novel-orch/RULINGS.md` 65.
 - PixiJS v8.22.0 source (DOCUMENTED):
   https://raw.githubusercontent.com/pixijs/pixijs/v8.22.0/src/rendering/renderers/shared/texture/sources/TextureSource.ts
   (`defaultOptions.autoGarbageCollect: false`; `resource` public field; `update()`, `unload()`); as merged (M2
@@ -1651,7 +1651,7 @@ entry, engine-closure, first-line and all-JS rows are kept in one ledger per row
   `server/src/content.rs:343-361,627-682`; `server/tests/fixtures/content/` (tree; `chapters/{ch2,ch4}/assets.json`);
   `client/e2e/` (tree), `client/e2e/fixtures/telegram-web-app.js:397-405`; `docs/PROTOTYPE-PLAN.md:58-70,1486-1500,
   2100-2132,2235,2240-2255,2540-2629,2660-2704,5147-5154,5267-5376,5387-5466`; `docs/STORIES-PLAN.md:64,1085`;
-  `docs/META-PLAN.md:75,1817`; `D:/tmp/novel-orch/RESUME.md:23-30,53`; `D:/tmp/novel-orch/RULINGS.md` 35 (:373-390),
+  `docs/META-PLAN.md:75,1817`; `C:/tmp/novel-orch/RESUME.md:23-30,53`; `C:/tmp/novel-orch/RULINGS.md` 35 (:373-390),
   65 (:1238-1251).
 - Round 3 (read 2026-11-02):
   - TypeScript handbook, "Type Compatibility", "Comparing two functions"
@@ -1676,7 +1676,7 @@ entry, engine-closure, first-line and all-JS rows are kept in one ledger per row
     `client/src/telegram/{perf.ts:1-13, webapp.ts:68,112,249,349}`; `client/e2e/playwright.config.ts:29-66` (no
     `perf.spec.ts` yet: L15 writes it); `client/scripts/assets/{encode.ts:1-30, placeholder.ts:12-19,36-94,
     manifest.ts:98,200-330}`; `client/scripts/budget.ts:69-113,155-168,555-759`; `client/src/story/catalog.ts:709-814`;
-    `docs/PROTOTYPE-PLAN.md:714-737,4705-4706,5267-5311`; `D:/tmp/novel-orch/RESUME.md:31,56`;
+    `docs/PROTOTYPE-PLAN.md:714-737,4705-4706,5267-5311`; `C:/tmp/novel-orch/RESUME.md:31,56`;
     `design/memory/research_R1-compressed-textures.md:250-251,388-389`.
 - Round 4 (read 2026-11-02):
   - Vitest, https://vitest.dev/api/expect (DOCUMENTED): "`toEqual` asserts if actual value is equal to received one or
@@ -1688,8 +1688,8 @@ entry, engine-closure, first-line and all-JS rows are kept in one ledger per row
     `client/src/scene/loader.ts:1-73`; `client/src/story/catalog.ts:709-820`; `client/src/geom/cover.ts:1-41`;
     `client/scripts/budget.ts:60-121,159-168,596-602`; `client/scripts/assets/{encode.ts:1-30,manifest.ts:190-330}`;
     `client/scripts/assets.ts:126-131`; `client/src/arch.test.ts:595-619,834,863`; `client/e2e/helpers.ts` (exports);
-    `docs/PROTOTYPE-PLAN.md:212,1375-1379,1688-1695,2246,4705,5265-5340`; `D:/tmp/novel-orch/RESUME.md:1-80`;
-    `D:/tmp/novel-orch/RULINGS.md:373-390`.
+    `docs/PROTOTYPE-PLAN.md:212,1375-1379,1688-1695,2246,4705,5265-5340`; `C:/tmp/novel-orch/RESUME.md:1-80`;
+    `C:/tmp/novel-orch/RULINGS.md:373-390`.
 - Round 5 (read 2026-11-02):
   - GSAP, https://gsap.com/docs/v3/GSAP/Timeline/progress() (DOCUMENTED): `suppressEvents` "(default = `false`)": "If
     `true`, no events or callbacks will be triggered when the playhead moves to the new position". So `complete()`

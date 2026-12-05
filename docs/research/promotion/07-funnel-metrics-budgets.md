@@ -537,5 +537,5 @@ variation); read 2026-10-31; widely used reference.
 preview); published 2025-04-22; practitioner.
 [43] Repo: `server/migrations/0001_init.sql` (users, payments, orders, entitlements); `docs/STORIES-PLAN.md` Y8-Y16
 (lines 256-399); owner's stack research `Стек новеллы в Telegram Mini Apps.md:39-49`.
-[44] Prior research: `D:/tmp/novel-orch/design/choices/research_M2.md:28-31,81-93` (`start_param` envelope) and
+[44] Prior research: `C:/tmp/novel-orch/design/choices/research_M2.md:28-31,81-93` (`start_param` envelope) and
 `research_M4.md:131-154` (Affiliate Programs).

@@ -372,5 +372,5 @@ This report sizes and shapes that channel. It does not re-argue the ruling.
 [37] https://m.vk.ru/press/q1-2026-results — VK IR, 2026-05-21 (confirmed in V2 row 21); Clips 3.4 B daily views, company-reported.
 [38] https://www.sostav.ru/blogs/250279/97077 — Sostav blog, 2026-07-21; Mediascope Oct 2025 time shares, VK Clips 3.1 B Q4 2025 (VK release); CLAIMED.
 [39] https://www.unisender.com/ru/blog/klub-romantiki-marketing-i-fenomen-igry/ — Unisender, upd. 2026-04-21; Romance Club channels and ad pattern; CLAIMED.
-[40] D:/tmp/novel-orch/design/choices/research_M2.md lines 81-93 — internal prior research on `startapp` / `start_param` (verified there against core.telegram.org/bots/webapps); not re-fetched here.
+[40] C:/tmp/novel-orch/design/choices/research_M2.md lines 81-93 — internal prior research on `startapp` / `start_param` (verified there against core.telegram.org/bots/webapps); not re-fetched here.
 [41] https://www.tiktok.com/support/faq_detail?id=7636670088170904085 — TikTok support "promoting a brand, product or service", read 2026-10-31; only an outline rendered (disclosure toggle, restricted industries, under-18 limits named, no text); DOCUMENTED (headings only).

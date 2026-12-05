@@ -237,7 +237,7 @@ Typical: "update the maps after lane X", "write the payments runbook", "document
 drift". If the brief is ambiguous about scope or audience, **STOP** with the question - you cannot ask the user.
 
 ## 2. Gather sources
-1. The brief's cut / impl report (`D:/tmp/novel-orch/<lane>/cut.md`, `impl.md`) and `git log --oneline` /
+1. The brief's cut / impl report (`C:/tmp/novel-orch/<lane>/cut.md`, `impl.md`) and `git log --oneline` /
    `git diff --stat` of the range it names.
 2. The code itself - `rg -n` the symbols, ranged reads. The tree wins over every plan.
 3. The existing page (style, what is already said) and the pages that link to it.
@@ -256,7 +256,7 @@ Use the templates. Every page links ≥ 2 others. Planned behaviour is labelled 
   every env var name exists in the server config code.
 - **DSL two-way diff:** tags in STAGING-DSL.md vs tags in the parser / lint table - list both directions.
 - **Ink samples:** use only tags the parser knows and carry line IDs; if the project offers a lint over an
-  arbitrary path, run it on a scratch copy under `D:/tmp/novel-orch/`; otherwise say "checked by hand against the
+  arbitrary path, run it on a scratch copy under `C:/tmp/novel-orch/`; otherwise say "checked by hand against the
   tag table" in the report. Never put a sample file into `story/`.
 - **Mermaid:** syntax checked (renderer if available, otherwise by reading - say which).
 - **No secrets:** no token, no real initData, no real `charge_id`, no user ID in any page.
