@@ -18,10 +18,11 @@ import { backdropPlacement, charPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import type { FaceAnimator, FaceState } from './motion/animator.ts';
 import type { ShotMotionKit } from './motion/index.ts';
+import type { Affine } from './motion/warp.ts';
 import type { AssetError, AssetRegistry, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { CAM_MS, camFraming, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
-import type { MotionPlan, WorldDelta } from './shot-view.ts';
+import type { LayerPlan, MotionPlan, WorldDelta } from './shot-view.ts';
 
 /** GSAP's ticker for the render loop: one clock for tweens and frames (K6); tweens update before the frame draws. */
 export const gsapTicker: Ticker = {
@@ -59,6 +60,12 @@ export type GroupRef = { readonly group: number };
  * j x cols + i - on top of the mesh's rest positions.
  */
 export type MeshRef = { readonly mesh: number; write(offsets: Float32Array): void };
+/**
+ * A mesh's lattice over the box it draws, in its parent's px (SH8): `cols` x `rows` vertices, vertex (i, j) at
+ * (x + i w / (cols - 1), y + j h / (rows - 1)), index j x cols + i - the plate's 25 x 47 over the plate, a hair lock's
+ * 5 x 8 over its member's box.
+ */
+export type Lattice = { readonly cols: number; readonly rows: number; readonly x: number; readonly y: number; readonly w: number; readonly h: number };
 /**
  * One anchor (per-player §6.1, reconcile P2): four nested nodes, each with one writer. `anchor`: the executor
  * (placement, batch fades); `depth`: SH8's parallax; `motion`: SH10's cue tweens (both identity until then); `content`:
@@ -110,15 +117,21 @@ export interface StageAdapter<T> {
   /** The sprite, then the target with its source: the only path that frees a target. */
   dropTarget?(f: FlatRef): void;
   /**
-   * A plate mesh over `tex` on `parent` (a shot root's `content`, beside the plate sprite), its lattice over the plate
-   * `rig` px; null when the stage draws no mesh. Absent: a stage that draws sprites only.
+   * A mesh over `tex` on `parent`: the plate's on a shot root's `content` (beside the plate sprite), a hair lock's on its
+   * face node; `grid` is the lattice over the box it draws. Null when the stage draws no mesh. Absent: a stage that draws
+   * sprites only.
    */
-  mesh?(parent: GroupRef, tex: TextureHandle<T>, rig: ShotRig): MeshRef | null;
+  mesh?(parent: GroupRef, tex: TextureHandle<T>, grid: Lattice): MeshRef | null;
   /**
    * The mesh's only way out (SH8, RULING 81 e): detached from its anchor, then destroyed, then its geometry's buffers
    * freed - the order the GPU ledger counts the mesh family down on.
    */
   dropMesh?(parent: GroupRef, m: MeshRef): void;
+  /**
+   * A node's affine (SH8, 05a §5.6): a head node takes its group's `M_G` as its matrix, so what it holds moves with the
+   * plate under it. Absent: a stage that places nodes by x / y / scale only.
+   */
+  matrix?(target: SpriteRef | GroupRef, m: Affine): void;
 }
 
 export interface Executor<T> {
@@ -275,6 +288,18 @@ function unionBox(a: Box4, b: Box4): Box4 {
   return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
 }
 
+/** The same box (plate px). */
+const sameBox = (a: Box4, b: Box4): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+/**
+ * The plate's lattice (05a §5.6): 25 x 47 vertices, vertex (i, j) at (i w / 24, j h / 46). Declared here, not read from
+ * the kit's warp module: the mesh is asked for at a drive's registration whatever the kit carries.
+ */
+const PLATE_COLS = 25;
+const PLATE_ROWS = 47;
+/** The pivot of the hair lock a plan draws (`CastRig.hair[].pivot`); null for an expression layer or a figure plane. */
+const hairPivot = (rig: ShotRig, p: LayerPlan): readonly [number, number] | null =>
+  p.kind === 'hair' ? (rig.cast.find((m) => m.char === p.char)?.hair.find((k) => k.member.file === p.file && sameBox(k.member.at, p.at))?.pivot ?? null) : null;
+
 /** The same expression for the same characters. */
 function sameFaces(a: ReadonlyMap<CharId, ExprId>, b: ReadonlyMap<CharId, ExprId>): boolean {
   return a.size === b.size && [...a].every(([c, x]) => b.get(c) === x);
@@ -380,7 +405,20 @@ type View<T> = { readonly slot: string; readonly handle: TextureHandle<T>; reado
  * over the plate whose sprites draw frames of the records their views hold (the sheet, the face file). `area`: the
  * union of its sprites' plate boxes (a face patch covers it, S15).
  */
-type Part<T> = { readonly char: CharId; readonly expr: ExprId | null; readonly group: GroupRef; readonly views: readonly View<T>[]; readonly area: Box4 };
+/**
+ * A hair lock of a face's part (S18): the sprite that draws it, the frame it draws, its box and its root pivot, and the
+ * mesh the drive made for it - null until the drive's first step, so a stage with no drive (a frozen loop) draws the
+ * lock as the sprite it is.
+ */
+type HairLock<T> = { readonly view: View<T>; readonly frame: T; readonly box: Box4; readonly pivot: readonly [number, number]; mesh: MeshRef | null };
+type Part<T> = {
+  readonly char: CharId;
+  readonly expr: ExprId | null;
+  readonly group: GroupRef;
+  readonly views: readonly View<T>[];
+  readonly locks: readonly HairLock<T>[];
+  readonly area: Box4;
+};
 /**
  * One face's change on a shot root (K7, S15): the group it leaves (`out` destroys it, once) and the group it shows (none:
  * back to the rest the plate shows), over `ms`.
@@ -404,8 +442,13 @@ type MotionGroup<T> = {
   readonly animator: FaceAnimator;
   off: () => void;
 };
-/** A shot's drive (SH8, 05a §5.4): its source's removal from the loop, for the shot root whose groups keep it alive. */
-type ShotDrive<T> = { readonly root: BackdropView<T>; readonly off: () => void };
+/**
+ * A shot's drive (SH8, 05a §5.4): its source's removal from the loop and the plate mesh it writes, for the shot root
+ * whose groups keep it alive. `fields`: the rig's warp fields, decoded once on the first step.
+ */
+type ShotDrive<T> = { readonly root: BackdropView<T>; off: () => void; readonly mesh: MeshRef | null; fields: WarpFields | undefined };
+/** The kit's warp fields, without importing the lazy motion directory for a value. */
+type WarpFields = ReturnType<NonNullable<ShotMotionKit['warp']>['warpFields']>;
 /** A group is built only with its eyes and brows (C3); the joint pair and the mouths are drawn when live. */
 const REQUIRED: ReadonlySet<MotionPlan['role']> = new Set(['accent', 'blink.half', 'blink.closed']);
 /** A planned motion member whose own slot's record is live, with its frame. */
@@ -424,7 +467,7 @@ type PropView<T> = View<T> & { readonly prop: PropId; readonly part: 'base' | 'p
  */
 type PropAnchor<T> = { readonly node: AnchorRef; readonly rect: Rect; views: PropView<T>[] };
 /** A visual on its way out: destroyed when its transition ends, when its batch finishes, or by destroy(). */
-type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null };
+type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null; readonly locks: readonly HairLock<T>[] };
 type Timeline = ReturnType<typeof gsap.timeline>;
 /** A live transition target: its sprite, its reservation and the GPU generation it was rendered under. */
 type Flat = { readonly ref: FlatRef; readonly rid: ReservationId; readonly gen: number };
@@ -668,9 +711,19 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const destroyView = (v: View<T>): void => {
     adapter.destroy(v.sprite);
   };
-  /** A part's sprites, then its node. */
+  /** A part's lock meshes, off the adapter that made them (the ledger counts the mesh family down on that). */
+  const dropLocks = (group: GroupRef, locks: readonly HairLock<T>[]): void => {
+    for (const l of locks) {
+      if (l.mesh !== null) {
+        adapter.dropMesh?.(group, l.mesh);
+        l.mesh = null;
+      }
+    }
+  };
+  /** A part's sprites, then its lock meshes, then its node. */
   const destroyPart = (p: Part<T>): void => {
     p.views.forEach(destroyView);
+    dropLocks(p.group, p.locks);
     adapter.dropGroup(p.group);
   };
   /** A shot root's motion groups and parts first, then the sprite, then its anchor (dropGroup's order). */
@@ -694,12 +747,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       destroyView(v);
     }
     if (r.group !== null) {
+      dropLocks(r.group, r.locks);
       adapter.dropGroup(r.group);
     }
   };
   /** Moves visuals off the stage model; the returned function destroys them (once). */
-  const retire = (views: readonly View<T>[], group: GroupRef | null): (() => void) => {
-    const r: Retiree<T> = { views, group };
+  const retire = (views: readonly View<T>[], group: GroupRef | null, locks: readonly HairLock<T>[] = []): (() => void) => {
+    const r: Retiree<T> = { views, group, locks };
     retiring.add(r);
     return () => retireNow(r);
   };
@@ -709,7 +763,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    */
   const retireBackdrop = (v: BackdropView<T>): (() => void) => {
     dropMotionOf(v);
-    const parts = [...(v.shot?.parts.values() ?? [])].map((p) => retire(p.views, p.group));
+    const parts = [...(v.shot?.parts.values() ?? [])].map((p) => retire(p.views, p.group, p.locks));
     const root = retire([v], v.node.anchor);
     return () => {
       parts.forEach((f) => f());
@@ -746,23 +800,87 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   // while the loop is frozen none is made, and a live -> frozen flip drops it at the next sync (H4, H8).
   const drives = new Map<BackdropView<T>, ShotDrive<T>>();
   const hasLiveGroup = (root: BackdropView<T>): boolean => [...groups.values()].some((g) => g.root === root);
-  const dropDrive = (root: BackdropView<T>): void => {
+  /**
+   * The drive goes, and the plate mesh with it (RULING 85 b): the mesh exists exactly while the drive does. `restore`:
+   * the plate sprite draws again - not on a rebuild, whose adapter's display objects are already gone.
+   */
+  const dropDrive = (root: BackdropView<T>, restore = true): void => {
     const have = drives.get(root);
-    if (have !== undefined) {
-      drives.delete(root);
-      have.off();
+    if (have === undefined) {
+      return;
+    }
+    drives.delete(root);
+    have.off();
+    if (have.mesh !== null) {
+      adapter.dropMesh?.(root.node.content, have.mesh);
+      if (restore) {
+        adapter.set(root.sprite, { alpha: 1 });
+      }
+    }
+  };
+  /** The idle state of every cast member at `tc` (05a §5.6, SH8's defaults): breathing 0.006 on 3.8 s, sway 0.35 deg on 7.3 s. */
+  const idleMotion = (cast: number, tc: number) => ({
+    idle: Array.from({ length: cast }, () => ({
+      breath: 1 + 0.006 * Math.sin((2 * Math.PI * tc) / 3_800),
+      sway: ((0.35 * Math.PI) / 180) * Math.sin((2 * Math.PI * tc) / 7_300),
+      dy: 0,
+      lean: 1,
+    })),
+  });
+  /** One frame of the drive (05a §5.6): the plate's lattice, every head node's affine, every hair lock's bend. */
+  const writeDrive = (d: ShotDrive<T>, tc: number): void => {
+    const w = kit?.warp;
+    const shot = d.root.shot;
+    if (w === undefined || shot === undefined) {
+      return;
+    }
+    const motion = idleMotion(shot.rig.cast.length, tc);
+    const fields = (d.fields ??= w.warpFields(shot.rig));
+    d.mesh?.write(w.latticeOffsets(fields, motion, PLATE_COLS, PLATE_ROWS));
+    for (const [i, m] of shot.rig.cast.entries()) {
+      if (m.face === null) {
+        continue;
+      }
+      // The head node takes its group's affine: its part and its motion group, which hold the expression, the blink,
+      // talk and accent layers and the hair locks, move exactly with the plate under them.
+      const affine = w.groupAffine(fields, fields.groups.findIndex((g) => g.members.includes(i)), motion);
+      const part = shot.parts.get(`face:${m.char}`);
+      if (part !== undefined) {
+        adapter.matrix?.(part.group, affine);
+      }
+      const g = groups.get(m.char);
+      if (g !== undefined && g.root === d.root) {
+        adapter.matrix?.(g.node, affine);
+      }
+    }
+    const h = kit?.hair;
+    if (h === undefined) {
+      return;
+    }
+    for (const p of shot.parts.values()) {
+      for (const l of p.locks) {
+        if (l.mesh === null) {
+          // Made here, not in the part: a stage with no drive (a frozen loop) draws the lock as its sprite.
+          const made = adapter.mesh?.(p.group, { id: l.view.handle.id, texture: l.frame, w: l.box[2], h: l.box[3] }, { cols: h.HAIR_COLS, rows: h.HAIR_ROWS, x: l.box[0], y: l.box[1], w: l.box[2], h: l.box[3] }) ?? null;
+          if (made !== null) {
+            l.mesh = made;
+            adapter.set(l.view.sprite, { alpha: 0 });
+          }
+        }
+        l.mesh?.write(h.hairOffsets(l.box, l.pivot, h.hairBend(tc)));
+      }
     }
   };
   /**
    * The drive's source: a `'stage'` source whose next change is never due (no discrete timer, M3) and that reports no
    * pixel change when the loop's mode changes (H8: between a live -> frozen flip and the next sync nothing steps). It
-   * asks for no frame of its own while it has nothing to write - the plate mesh (C4) and the depth nodes (C6) are what
-   * it writes - so a sync that changes no pixel still draws none.
+   * asks for a frame only while it has something to write - the kit's vertex math - so a sync that changes no pixel
+   * still draws none.
    */
-  const driveSource = (): AmbientSource => ({
+  const driveSource = (d: ShotDrive<T>): AmbientSource => ({
     layer: 'stage',
-    continuous: () => false,
-    step: () => {},
+    continuous: () => kit?.warp !== undefined,
+    step: (time) => writeDrive(d, time.tc),
     nextChangeMs: () => null,
     setMode: () => false,
   });
@@ -773,13 +891,22 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return;
     }
     if (!drives.has(root)) {
-      drives.set(root, { root, off: loop.addAmbient(driveSource()) });
+      // The mesh is asked for here, under the same frozen read as the drive (RULING 85 f), never in backdrop().
+      const rig = root.shot?.rig;
+      const mesh = rig === undefined ? null : (adapter.mesh?.(root.node.content, root.handle, { cols: PLATE_COLS, rows: PLATE_ROWS, x: 0, y: 0, w: rig.w, h: rig.h }) ?? null);
+      const d: ShotDrive<T> = { root, mesh, fields: undefined, off: () => {} };
+      d.off = loop.addAmbient(driveSource(d));
+      drives.set(root, d);
+      if (mesh !== null) {
+        // The plate is the mesh now (02-shot-model.md:7); the sprite under it draws again when the mesh goes.
+        adapter.set(root.sprite, { alpha: 0 });
+      }
     }
   };
   /** Every drive, with the stage it was made on (`rebind`): the new stage's sync makes the live shot's own. */
   const dropDrives = (): void => {
     for (const root of [...drives.keys()]) {
-      dropDrive(root);
+      dropDrive(root, false);
     }
   };
   /**
@@ -1019,7 +1146,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * the slot's record is another file than the member's) or nothing is drawn.
    */
   const part = (root: BackdropView<T>, rig: ShotRig, char: CharId, expr: ExprId | null, handleOf: HandleOf<T>): Part<T> | undefined => {
-    const drawn: Array<{ slot: string; h: TextureHandle<T>; frame: T; at: Box4 }> = [];
+    const drawn: Array<{ slot: string; h: TextureHandle<T>; frame: T; at: Box4; pivot: readonly [number, number] | null }> = [];
     for (const p of faceLayers(rig, new Map(expr === null ? [] : [[char, expr]]))) {
       if (p.char !== char || (p.kind === 'figure') !== (expr === null)) {
         continue;
@@ -1035,27 +1162,33 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (h === undefined || frame === undefined) {
         return undefined;
       }
-      drawn.push({ slot, h, frame, at: p.at });
+      drawn.push({ slot, h, frame, at: p.at, pivot: hairPivot(rig, p) });
     }
     if (drawn.length === 0) {
       return undefined;
     }
     const group = adapter.node(root.node.content, expr === null ? `figure:${char}` : `face:${char}`);
     const views: View<T>[] = [];
+    const locks: HairLock<T>[] = [];
     try {
       for (const d of drawn) {
         const [x, y, w, ht] = d.at;
         const sprite = adapter.sprite('bg', { id: d.h.id, texture: d.frame, w, h: ht }, group);
-        views.push({ slot: d.slot, handle: d.h, sprite });
+        const view: View<T> = { slot: d.slot, handle: d.h, sprite };
+        views.push(view);
         adapter.set(sprite, { x, y, w, h: ht });
+        // A hair lock bends about its root (S18): the drive makes its mesh on its first step and hides this sprite.
+        if (d.pivot !== null) {
+          locks.push({ view, frame: d.frame, box: d.at, pivot: d.pivot, mesh: null });
+        }
       }
     } catch (e) {
-      destroyPart({ char, expr, group, views, area: [0, 0, 0, 0] });
+      destroyPart({ char, expr, group, views, locks, area: [0, 0, 0, 0] });
       throw e;
     }
     // Members back to front; a figure plane under its member's face.
     adapter.set(group, { z: 2 * rig.cast.findIndex((m) => m.char === char) + (expr === null ? 1 : 2) });
-    return { char, expr, group, views, area: drawn.map((d) => d.at).reduce(unionBox) };
+    return { char, expr, group, views, locks, area: drawn.map((d) => d.at).reduce(unionBox) };
   };
   /** K7: the new group fades in over the old one, or the old one out to the rest; the old one goes at the end. */
   const crossfadeFace = (fade: Fade, s: FaceSwap<T>): void => {
@@ -1105,7 +1238,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (next === undefined && old === undefined) {
         continue;
       }
-      const out = old === undefined ? undefined : retire(old.views, old.group);
+      const out = old === undefined ? undefined : retire(old.views, old.group, old.locks);
       if (next !== undefined) {
         shot.parts.set(key, next);
       } else {
@@ -1926,6 +2059,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       groups.clear();
       dropDrives();
+      // The old stage's hair-lock meshes go with it, on the adapter that made them (the ledger outlives a rebuild).
+      for (const p of bg?.shot?.parts.values() ?? []) {
+        dropLocks(p.group, p.locks);
+      }
       adapter = a;
       fxAlpha = 0;
       // The new stage's world is at identity.

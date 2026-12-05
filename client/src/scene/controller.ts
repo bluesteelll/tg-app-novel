@@ -257,16 +257,11 @@ export function targetKit(app: { readonly renderer: { render(o: TargetRender): v
 }
 
 /**
- * The plate lattice (shots §5.6): 25 x 47 vertices, vertex (i, j) at (i w / 24, j h / 46). Declared here, not read from
- * motion/warp.ts: `scene-lazy` keeps that directory a lazy root, so the controller reaches no value of it.
- */
-const PLATE_COLS = 25;
-const PLATE_ROWS = 47;
-
-/**
  * The executor's stage over Pixi: every display object it creates is destroyed through destroy / dropGroup, every
- * target through dropTarget and every plate mesh through dropMesh. Without a `kit` it draws no target and no mesh
- * (`flatten` and `mesh` answer null and make nothing).
+ * target through dropTarget and every mesh through dropMesh. Without a `kit` it draws no target and no mesh (`flatten`
+ * and `mesh` answer null and make nothing). The lattice a mesh is made over comes from the executor (SH8): the plate's
+ * 25 x 47 over the plate, a hair lock's 5 x 8 over its member's box, so `scene-lazy`'s motion directory stays a lazy root
+ * and the controller reaches no value of it.
  */
 export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, kit?: TargetKit): StageAdapter<Texture> {
   let n = 0;
@@ -417,30 +412,31 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
       // With its source: TextureSource.destroy() frees the GPU copy, then emits the event the ledger counts down on.
       target?.destroy(true);
     },
-    mesh(parent, tex, rig) {
+    mesh(parent, tex, grid) {
       const p = groups.get(parent.group);
       // Without a kit there is no ledger to own the buffers: the plate stays the sprite it already is.
       if (kit === undefined || p === undefined) {
         return null;
       }
-      const count = PLATE_COLS * PLATE_ROWS;
+      const { cols, rows } = grid;
+      const count = cols * rows;
       const rest = new Float32Array(count * 2);
       const uvs = new Float32Array(count * 2);
-      const indices = new Uint32Array((PLATE_COLS - 1) * (PLATE_ROWS - 1) * 6);
-      for (let j = 0; j < PLATE_ROWS; j += 1) {
-        for (let i = 0; i < PLATE_COLS; i += 1) {
-          const k = j * PLATE_COLS + i;
-          rest[2 * k] = (i * rig.w) / (PLATE_COLS - 1);
-          rest[2 * k + 1] = (j * rig.h) / (PLATE_ROWS - 1);
-          uvs[2 * k] = i / (PLATE_COLS - 1);
-          uvs[2 * k + 1] = j / (PLATE_ROWS - 1);
+      const indices = new Uint32Array((cols - 1) * (rows - 1) * 6);
+      for (let j = 0; j < rows; j += 1) {
+        for (let i = 0; i < cols; i += 1) {
+          const k = j * cols + i;
+          rest[2 * k] = grid.x + (i * grid.w) / (cols - 1);
+          rest[2 * k + 1] = grid.y + (j * grid.h) / (rows - 1);
+          uvs[2 * k] = i / (cols - 1);
+          uvs[2 * k + 1] = j / (rows - 1);
         }
       }
-      for (let j = 0, at = 0; j < PLATE_ROWS - 1; j += 1) {
-        for (let i = 0; i < PLATE_COLS - 1; i += 1) {
-          const v00 = j * PLATE_COLS + i;
+      for (let j = 0, at = 0; j < rows - 1; j += 1) {
+        for (let i = 0; i < cols - 1; i += 1) {
+          const v00 = j * cols + i;
           const v10 = v00 + 1;
-          const v01 = v00 + PLATE_COLS;
+          const v01 = v00 + cols;
           const v11 = v01 + 1;
           // Two triangles split along the (i, j + 1)-(i + 1, j) diagonal: the split the warp's own mesh read takes.
           indices[at] = v00;
@@ -455,7 +451,8 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
       // The positions buffer is written in place every frame, so the rest positions stay a separate array.
       const geometry = new MeshGeometry({ positions: rest.slice(), uvs, indices });
       const mesh = new Mesh({ geometry, texture: tex.texture });
-      // Over the plate sprite (z 0), under every part (z >= 1): a sibling in the root's content, never a new level.
+      // The plate's mesh sits over the plate sprite (z 0) and under every part (z >= 1): a sibling in the root's content,
+      // never a new level. A hair lock's mesh is on its face node, which does not sort: it draws in creation order.
       mesh.zIndex = 0.5;
       p.addChild(mesh);
       kit.ledger.track('mesh', rest.byteLength + uvs.byteLength + indices.byteLength, geometry);
@@ -484,6 +481,11 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
       entry.parent.removeChild(entry.mesh);
       entry.mesh.destroy();
       entry.geometry.destroy(true);
+    },
+    matrix(target, m) {
+      // A head node's affine (05a §5.6): position, scale, rotation and skew from one matrix, so what it holds rides the
+      // warped plate under it.
+      node(target)?.setFromMatrix(new Matrix(m.a, m.b, m.c, m.d, m.tx, m.ty));
     },
   };
 }

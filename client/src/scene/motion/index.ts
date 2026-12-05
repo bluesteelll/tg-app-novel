@@ -3,13 +3,14 @@
 // SH8 adds the plate warp's pure vertex math beside it.
 import { createFaceAnimator, TALK_MAX_MS } from './animator.ts';
 import type { MotionKit } from './animator.ts';
+import * as hair from './hair-mesh.ts';
 import * as warp from './warp.ts';
 
 /**
- * The kit the controller's `import()` hands the executor, widened by SH8: the plate warp's vertex math beside the face
- * animator. The new members are optional, so a kit that predates them (a test's fake) still fits `setMotion`; the
- * executor reaches the warp only through the kit, never by importing this directory.
+ * The kit the controller's `import()` hands the executor, widened by SH8: the plate warp's vertex math and a hair
+ * lock's bend beside the face animator. The new members are optional, so a kit that predates them (a test's fake) still
+ * fits `setMotion`; the executor reaches them only through the kit, never by importing this directory.
  */
-export type ShotMotionKit = MotionKit & { readonly warp?: typeof warp };
+export type ShotMotionKit = MotionKit & { readonly warp?: typeof warp; readonly hair?: typeof hair };
 
-export const motionKit: ShotMotionKit = { face: createFaceAnimator, talkMaxMs: TALK_MAX_MS, warp };
+export const motionKit: ShotMotionKit = { face: createFaceAnimator, talkMaxMs: TALK_MAX_MS, warp, hair };

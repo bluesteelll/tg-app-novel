@@ -9,15 +9,18 @@ import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, PropId, Rect, Slot } from '../story/staging.ts';
 import { createMotionLoader } from './controller.ts';
 import { createExecutor } from './executor.ts';
-import type { ExecutorDeps, Layer, Placement, StageAdapter, VisualCommand } from './executor.ts';
-import { patchPlan } from './flatten.ts';
+import type { ExecutorDeps, GroupRef, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
+import { createGpuLedger, patchPlan } from './flatten.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
-import type { FlatPlan } from './flatten.ts';
+import * as hair from './motion/hair-mesh.ts';
+import type { ShotMotionKit } from './motion/index.ts';
+import * as warp from './motion/warp.ts';
+import type { FlatPlan, GpuLedger, GpuObject } from './flatten.ts';
 import { backdropPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import { REVIVE_DEADLINE_MS, TRANSIENT_CAP_BYTES, createAssetRegistry } from './registry.ts';
-import type { AssetError, Decoded, FrameCut, LoadError, LoadImage } from './registry.ts';
+import type { AssetError, Decoded, FrameCut, LoadError, LoadImage, TextureHandle } from './registry.ts';
 import { IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
 import type { RenderLoop, Ticker } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
@@ -75,15 +78,37 @@ type Node = {
 
 const S390: Size = { w: 390, h: 844 };
 
+/** A GpuObject whose `destroy` the fake's `dropMesh` emits: the ledger counts the mesh family down on it. */
+function fakeGeometry(): GpuObject & { emit(): void } {
+  const fns: Array<() => void> = [];
+  return {
+    once: (_event, fn) => {
+      fns.push(fn);
+    },
+    emit: () => {
+      fns.forEach((fn) => fn());
+    },
+  };
+}
+
 /**
  * `freed`: the textures whose Decoded.release() ran (by identity: every load decodes a new texture object). `targets`
  * (opt-in): the stage draws transition targets (`draw`), or answers every `flatten` with null (`refuse`: a closed
  * render gate), and draws the camera (each world delta written, in `worlds`); absent, it has neither member, as every
- * stage before lane SH6.
+ * stage before lane SH6. `ledger`: the GPU ledger the meshes are counted in (a rebuild shares the mount's one).
  */
-function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets?: 'draw' | 'refuse') {
+function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets?: 'draw' | 'refuse', ledger: GpuLedger = createGpuLedger()) {
   let n = 0;
   const log: string[] = [];
+  /** Every mesh asked for, in order, with the lattice it was asked over (SH8, RULING 85 a). */
+  const asks: Array<{ id: number; parent: GroupRef; tex: TextureHandle<Tex>; grid: Lattice }> = [];
+  /** Every `dropMesh` call, in order. */
+  const drops: Array<{ parent: GroupRef; mesh: number }> = [];
+  /** Every affine written through `matrix`, in order. */
+  const matrices: Array<{ target: SpriteRef | GroupRef; m: warp.Affine }> = [];
+  /** Each mesh id's tracked geometry, and the last offsets it was written with. */
+  const owned = new Map<number, ReturnType<typeof fakeGeometry>>();
+  const writes = new Map<number, Float32Array>();
   /** Every `set` that wrote an alpha: its target's role and key. */
   const alphas: Array<{ role: Role; key: string; alpha: number }> = [];
   const nodes = new Map<number, Node>();
@@ -176,6 +201,25 @@ function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets
     fx(alpha) {
       log.push(`fx:${alpha}`);
     },
+    // SH8 (RULING 85 a): a mesh is recorded, never modelled - no node, no `node:` / `create:` line - so every list
+    // that exists today is untouched; the ledger counts its buffers and only `dropMesh` lets them go.
+    mesh(parent, tex, grid) {
+      n += 1;
+      asks.push({ id: n, parent, tex, grid });
+      const geometry = fakeGeometry();
+      ledger.track('mesh', grid.cols * grid.rows * 2 * 4, geometry);
+      owned.set(n, geometry);
+      return { mesh: n, write: (offsets) => void writes.set(n, offsets) };
+    },
+    dropMesh(parent, m) {
+      drops.push({ parent, mesh: m.mesh });
+      owned.get(m.mesh)?.emit();
+      owned.delete(m.mesh);
+    },
+    // SH8: a head node's affine (05a §5.6); the fake records it and models no matrix.
+    matrix(target, m) {
+      matrices.push({ target, m });
+    },
   };
   if (targets !== undefined) {
     adapter.world = (p) => {
@@ -244,7 +288,30 @@ function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets
     }
     return c;
   };
-  return { adapter, log, alphas, live, flats, plans, worlds, inGroup, liveNodes, anchors, rolesAbove, worldAlpha, worldBox, drawOrder, contentOf, stage };
+  return {
+    adapter,
+    log,
+    alphas,
+    live,
+    flats,
+    plans,
+    worlds,
+    inGroup,
+    liveNodes,
+    anchors,
+    rolesAbove,
+    worldAlpha,
+    worldBox,
+    drawOrder,
+    contentOf,
+    stage,
+    /** SH8: the meshes asked for and dropped, and the ledger's mesh family. */
+    meshes: () => ({ asks, drops, family: ledger.meshStats().meshes }),
+    /** SH8: the affines written through `matrix`, and the last offsets each mesh was written with. */
+    matrices: () => matrices,
+    writes: () => writes,
+    ledger,
+  };
 }
 
 /** The one node of a list (a test reads a single anchor or sprite). */
@@ -322,7 +389,7 @@ function harness(
   extra?: Pick<ExecutorDeps<Tex>, 'wantMotion' | 'reduced' | 'frozen'>,
 ) {
   const freed = new Set<Tex>();
-  const stage = recordingStage(size, freed, targets);
+  const stage = recordingStage(size, freed, targets, createGpuLedger());
   const loads = new Map<string, number>();
   const released = new Map<string, number>();
   const byUrl = new Map(Object.values(ENTRIES).map((e) => [e.avif.url, e]));
@@ -3302,8 +3369,8 @@ function faceAt(faces: readonly FakeFace[], i: number): FakeFace {
   return f;
 }
 
-/** A loop the test drives: `run` plays display frames, each firing the due timers and then one tick. */
-function drivenLoop() {
+/** A loop the test drives: `run` plays display frames, each firing the due timers and then one tick. `fps`: the cap. */
+function drivenLoop(fps?: number) {
   let clock = 0;
   const listeners = new Set<() => void>();
   let id = 0;
@@ -3318,6 +3385,7 @@ function drivenLoop() {
       },
     },
     render: () => {},
+    ...(fps === undefined ? {} : { fps }),
     now: () => clock,
     timer: {
       set: (fn, ms) => {
@@ -4351,5 +4419,166 @@ test('executor: a relayout and a rebind write the world only when it changes', a
   expectWorld(next.worlds[0], framed(PUSH));
   h.ex.relayout();
   expect([rest.worlds.length, next.worlds.length]).toEqual([1, 1]);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Riding (lane SH8, 05a §5.6): the plate's warp mesh, the head nodes' affine and the hair locks' bend are written by
+// the shot's one drive source, and the plate mesh exists exactly while that drive does (RULING 85 b).
+
+/** The fake face animator beside SH8's vertex math. */
+const warpKit = (): ShotMotionKit => ({ ...fakeKit().kit, warp, hair });
+
+/** The idle state the drive writes at `tc` (05a §5.6, SH8's defaults): breathing 0.006 on 3.8 s, sway 0.35 deg on 7.3 s. */
+const idleMotion = (cast: number, tc: number): warp.WarpMotion => ({
+  idle: Array.from({ length: cast }, () => ({
+    breath: 1 + 0.006 * Math.sin((2 * Math.PI * tc) / 3_800),
+    sway: ((0.35 * Math.PI) / 180) * Math.sin((2 * Math.PI * tc) / 7_300),
+    dy: 0,
+    lean: 1,
+  })),
+});
+
+/** An affine field by field: the drive composes floats, so no field is compared as one object. */
+const expectAffine = (got: warp.Affine | undefined, want: warp.Affine): void => {
+  expect(got).toBeDefined();
+  for (const k of ['a', 'b', 'c', 'd', 'tx', 'ty'] as const) {
+    expect(got?.[k], k).toBeCloseTo(want[k], 9);
+  }
+};
+
+/** The wide's rig, its warp fields and ally's hair lock. */
+const wide = (): { rig: ShotRig; fields: warp.WarpFields; lock: { member: Member; pivot: readonly [number, number] } } => {
+  const rig = MOTION_RIGS.get('lamp' as BgId);
+  const lock = rig?.cast.find((m) => m.char === 'ally')?.hair[0];
+  if (rig === undefined || lock === undefined) {
+    throw new Error('invariant: the wide carries ally with a hair lock');
+  }
+  return { rig, fields: warp.warpFields(rig), lock };
+};
+
+test("executor: a head node takes its character's affine", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const { rig, fields } = wide();
+  // At this cap every tick draws, so the drive's last write is the run's end.
+  d.run(500);
+  const want = warp.groupAffine(fields, 0, idleMotion(rig.cast.length, 500));
+  const nodeId = (key: string): number => one(h.liveNodes().filter((x) => x.role === 'node' && x.key === key)).id;
+  const last = (key: string): warp.Affine | undefined =>
+    [...h.matrices()].reverse().find((x) => 'group' in x.target && x.target.group === nodeId(key))?.m;
+  // The face's part and its motion group both take the affine of the head group they belong to (M-SH8i).
+  expectAffine(last('face:ally'), want);
+  expectAffine(last('motion:ally'), want);
+  h.ex.destroy();
+});
+
+test('executor: a hair lock bends about its root and rides the head', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const { lock } = wide();
+  const box = lock.member.at;
+  d.run(500);
+  // The lock is its own 5 x 8 mesh on the face's node, so the head's affine carries it (M-SH8j).
+  const faceNode = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'face:ally'));
+  const asks = h.meshes().asks.filter((a) => a.grid.cols === hair.HAIR_COLS);
+  expect(asks).toHaveLength(1);
+  expect(asks[0]?.parent.group).toBe(faceNode.id);
+  expect(asks[0]?.grid).toEqual({ cols: 5, rows: 8, x: box[0], y: box[1], w: box[2], h: box[3] });
+  // Its root row does not move; its tip row does.
+  const o = h.writes().get(asks[0]?.id ?? -1);
+  if (o === undefined) {
+    throw new Error('invariant: the drive wrote the lock');
+  }
+  const root = hair.hairRootRow(box, lock.pivot);
+  for (let i = 0; i < hair.HAIR_COLS; i += 1) {
+    expect([o[2 * (root * hair.HAIR_COLS + i)], o[2 * (root * hair.HAIR_COLS + i) + 1]]).toEqual([0, 0]);
+  }
+  const tip = (hair.HAIR_ROWS - 1) * hair.HAIR_COLS + hair.HAIR_COLS - 1;
+  expect(Math.hypot(o[2 * tip] ?? 0, o[2 * tip + 1] ?? 0)).toBeGreaterThan(0);
+  // And the node it sits on took the head's affine (the riding half).
+  expect(h.matrices().some((x) => 'group' in x.target && x.target.group === faceNode.id)).toBe(true);
+  h.ex.destroy();
+});
+
+test('executor: a plate mesh leaves its anchor with its shot', async () => {
+  const h = harness(S390, quietLoop(), MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  // While the shot is up the executor asked for the plate mesh once, on the shot root's content.
+  expect(h.meshes().asks.filter((a) => a.parent.group === content.id)).toHaveLength(1);
+  expect(h.meshes().family).toBe(1);
+  // The shot leaves: the mesh goes with its anchor, exactly once, and the ledger's mesh family is empty (M-SH8o).
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().drops.filter((x) => x.parent.group === content.id)).toHaveLength(1);
+  expect(h.meshes().family).toBe(0);
+  h.ex.destroy();
+});
+
+test("executor: a live shot's drive and plate mesh leave when the loop turns frozen", async () => {
+  let frozen = false;
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => frozen });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // Live: two face sources and the shot's drive, with the plate mesh the drive writes.
+  expect([d.loop.stats().ambientSources, h.meshes().family]).toEqual([3, 1]);
+  // The loop turns frozen; the next sync - a settled batch, the kit landed - drops the drive and the mesh (M-SH8p).
+  d.loop.setAnimation({ frozen: true });
+  frozen = true;
+  await h.ex.apply([wait(1)], { instant: true });
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(h.meshes().drops).toHaveLength(1);
+  expect(h.meshes().family).toBe(0);
+  h.ex.destroy();
+});
+
+test('executor: a rebuild and a re-place keep one plate mesh and drop the old one', async () => {
+  const h = harness(S390, quietLoop(), MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().family).toBe(1);
+  // A re-place: nothing is dropped and nothing is made again.
+  h.ex.relayout();
+  expect(h.meshes().drops).toEqual([]);
+  expect(h.meshes().family).toBe(1);
+  // A rebuild: the mesh made on the old stage is dropped before the new stage's is made - one family, never two (M-SH8t).
+  const fresh = recordingStage(S390, h.freed, undefined, h.ledger);
+  h.ex.rebind(fresh.adapter);
+  await flush();
+  expect(h.meshes().drops).toHaveLength(1);
+  expect(fresh.meshes().asks).toHaveLength(1);
+  expect(h.ledger.meshStats().meshes).toBe(1);
+  h.ex.destroy();
+  expect(h.ledger.meshStats().meshes).toBe(0);
+});
+
+test('executor: no plate mesh is asked for when the loop starts frozen', async () => {
+  // Asserted first: the same build on a live loop asks for the plate mesh once.
+  const live = harness(S390, drivenLoop().loop, MOTION);
+  live.ex.setMotion(warpKit());
+  await live.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(live.meshes().asks).toHaveLength(1);
+  // Frozen from the start: no drive is made, so nothing is asked for (M-SH8s).
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => true });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().asks).toEqual([]);
+  expect(d.loop.stats().ambientSources).toBe(2);
   h.ex.destroy();
 });
