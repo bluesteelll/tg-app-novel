@@ -11,7 +11,7 @@ import { ROOM_SOURCE } from '../geom/cover.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
 import type { Box as Box4, ShotRig } from '../story/shots.ts';
-import type { AssetId, BgId, CamState, CharId, ExprId, PropId, PropPlacement, PropsCommand, Rect, Slot, StagingCommand, StagingSnapshot } from '../story/staging.ts';
+import type { AssetId, BgId, CamState, CharId, ExprId, Motion, PropId, PropPlacement, PropsCommand, Rect, Slot, StagingCommand, StagingSnapshot } from '../story/staging.ts';
 import { patchPlan, snapshotPlan } from './flatten.ts';
 import type { FlatPlan } from './flatten.ts';
 import { backdropPlacement, charPlacement, propPlacement } from './layout.ts';
@@ -296,6 +296,31 @@ const sameBox = (a: Box4, b: Box4): boolean => a[0] === b[0] && a[1] === b[1] &&
  */
 const PLATE_COLS = 25;
 const PLATE_ROWS = 47;
+
+/**
+ * A cast member's `anim:` state (05a §5.6, lane SH8): the nod's drop, the shake's rotation, the lean's scale, the
+ * breath's gain and the tremble's amplitude. A batch's timelines tween it and the shot's drive reads it on every frame
+ * it steps; it is identity at rest, and every motion ends at identity (CH D23).
+ */
+type Anim = { nod: number; shake: number; lean: number; breath: number; tremble: number };
+const REST_ANIM: Anim = { nod: 0, shake: 0, lean: 1, breath: 1, tremble: 0 };
+/**
+ * `anim:` / `fx:` times and amplitudes (05a §5.6): the nod's 400 ms and the shake's two ±1.2 deg swings are the
+ * plan's, the rest are SH8's defaults pending OQ12. Every motion ends at identity.
+ */
+const MOTION_MS: Readonly<Record<Motion, number>> = { nod: 400, shake: 800, lean_in: 800, lean_back: 800, sigh: 3_800, tremble: 600, hop: 400, bounce: 600 };
+const NOD_PX = 6;
+const SHAKE_RAD = (1.2 * Math.PI) / 180;
+const LEAN_SCALE = 0.02;
+const SIGH_GAIN = 3;
+const TREMBLE_PX = 1;
+const TREMBLE_HZ = 8;
+const HOP_PX = 24;
+const BOUNCE_PX = 12;
+const FX_MS: Readonly<Record<'shake' | 'flash', number>> = { shake: 400, flash: 300 };
+/** The `fx: shake` jitter of the world container: a decaying oscillation, in stage px. */
+const FX_SHAKE_PX = 6;
+const FX_SHAKE_HZ = 12;
 /** The pivot of the hair lock a plan draws (`CastRig.hair[].pivot`); null for an expression layer or a figure plane. */
 const hairPivot = (rig: ShotRig, p: LayerPlan): readonly [number, number] | null =>
   p.kind === 'hair' ? (rig.cast.find((m) => m.char === p.char)?.hair.find((k) => k.member.file === p.file && sameBox(k.member.at, p.at))?.pivot ?? null) : null;
@@ -454,7 +479,7 @@ const REQUIRED: ReadonlySet<MotionPlan['role']> = new Set(['accent', 'blink.half
 /** A planned motion member whose own slot's record is live, with its frame. */
 type LiveMember<T> = { readonly p: MotionPlan; readonly slot: string; readonly h: TextureHandle<T>; readonly frame: T };
 /** A bg or a CG in its own anchor (a crossfade holds two); a shot's bg is its root, with its parts by key. */
-type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { readonly rig: ShotRig; readonly parts: Map<string, Part<T>> } };
+type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { readonly rig: ShotRig; readonly parts: Map<string, Part<T>>; readonly anims: readonly Anim[] } };
 /** The slot's live handle for a shot part, or undefined (its record is not live: the part is not drawn). */
 type HandleOf<T> = (slot: string) => TextureHandle<T> | undefined;
 type Fade = (on: GroupRef, from: number, to: number, ms: number, onEnd?: () => void) => void;
@@ -514,6 +539,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const retaken = new Set<string>();
   /** The drawn camera (S20): the world's delta as last written, and the move the last built batch framed. */
   let world: WorldDelta = REST_WORLD;
+  /** An `fx: shake` in flight (stage px), drawn on top of the camera's world; zero at rest (CH D23). */
+  let shake = { x: 0, y: 0 };
   let drawnCam: CamState = REST_CAM;
   /** The motion kit once it landed (D1): until then faces stay at rest and no motion slot is taken. */
   let kit: ShotMotionKit | null = null;
@@ -818,14 +845,18 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
     }
   };
-  /** The idle state of every cast member at `tc` (05a §5.6, SH8's defaults): breathing 0.006 on 3.8 s, sway 0.35 deg on 7.3 s. */
-  const idleMotion = (cast: number, tc: number) => ({
-    idle: Array.from({ length: cast }, () => ({
-      breath: 1 + 0.006 * Math.sin((2 * Math.PI * tc) / 3_800),
+  /**
+   * A frame's motion (05a §5.6): every cast member's idle state at `tc` - breathing 0.006 on 3.8 s, sway 0.35 deg on
+   * 7.3 s, SH8's defaults - scaled by its `anim:` state, and that state as the head motion.
+   */
+  const motionOf = (anims: readonly Anim[], tc: number) => ({
+    idle: anims.map((a) => ({
+      breath: 1 + 0.006 * a.breath * Math.sin((2 * Math.PI * tc) / 3_800),
       sway: ((0.35 * Math.PI) / 180) * Math.sin((2 * Math.PI * tc) / 7_300),
-      dy: 0,
-      lean: 1,
+      dy: a.tremble * Math.sin((2 * Math.PI * TREMBLE_HZ * tc) / 1_000),
+      lean: a.lean,
     })),
+    head: anims.map((a) => ({ nod: a.nod, shake: a.shake })),
   });
   /** One frame of the drive (05a §5.6): the plate's lattice, every head node's affine, every hair lock's bend. */
   const writeDrive = (d: ShotDrive<T>, tc: number): void => {
@@ -834,7 +865,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     if (w === undefined || shot === undefined) {
       return;
     }
-    const motion = idleMotion(shot.rig.cast.length, tc);
+    const motion = motionOf(shot.anims, tc);
     const fields = (d.fields ??= w.warpFields(shot.rig));
     d.mesh?.write(w.latticeOffsets(fields, motion, PLATE_COLS, PLATE_ROWS));
     for (const [i, m] of shot.rig.cast.entries()) {
@@ -1123,11 +1154,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     adapter.set(v.node.anchor, { x: c.offsetX, y: c.offsetY });
     adapter.set(v.sprite, { w: ROOM_SOURCE.w * c.scale, h: ROOM_SOURCE.h * c.scale });
   };
-  /** The world to `p` (shots §5.4): written only when it changes. */
+  /** The world to `p` (shots §5.4): written only when it changes, with an `fx: shake` in flight drawn on top. */
   const writeWorld = (p: WorldDelta): void => {
     if (!sameWorld(world, p)) {
       world = { x: p.x, y: p.y, scale: p.scale };
-      adapter.world?.(world);
+      adapter.world?.({ x: world.x + shake.x, y: world.y + shake.y, scale: world.scale });
     }
   };
   /** The world's delta that frames `cam` on `rig` at the stage's size (rest for no rig: a legacy bg, or none). */
@@ -1278,7 +1309,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.dropGroup(node.anchor);
       throw e;
     }
-    const v: BackdropView<T> = { slot: layer, handle: h, node, sprite, ...(shot && { shot: { rig: shot.rig, parts: new Map() } }) };
+    const v: BackdropView<T> = { slot: layer, handle: h, node, sprite, ...(shot && { shot: { rig: shot.rig, parts: new Map(), anims: shot.rig.cast.map(() => ({ ...REST_ANIM })) } }) };
     try {
       if (shot !== undefined) {
         drawFaces(v, shot.faces, shot.handleOf, setNow, () => 0);
@@ -1338,6 +1369,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return;
     }
     b.finished = true;
+    // Every `anim:` / `fx:` motion ends at identity (CH D23): GSAP rounds a tweened value, so the state is set exactly.
+    for (const a of bg?.shot?.anims ?? []) {
+      Object.assign(a, REST_ANIM);
+    }
+    if (shake.x !== 0 || shake.y !== 0) {
+      shake = { x: 0, y: 0 };
+      adapter.world?.(world);
+    }
     if (b.tl !== null) {
       active.delete(b.tl);
       b.tl.kill();
@@ -1868,6 +1907,166 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       swap(b);
     }
 
+    /** `hop` / `bounce` (05a §5.6): the figure plane's group moves; without a plane the motion is skipped and logged. */
+    const hop = (char: CharId, motion: 'hop' | 'bounce', ms: number | null, at: number): void => {
+      const member = (b.target.bg === null ? undefined : b.rigs?.get(b.target.bg))?.cast.find((m) => m.char === char);
+      if (member === undefined || member.figure === null) {
+        console.error(`scene: ${char} has no figure plane, so ${motion} was skipped`);
+        return;
+      }
+      const d = sec(ms ?? MOTION_MS[motion]);
+      if (d === 0) {
+        return;
+      }
+      // The plane is looked up as the tween runs: a batch that builds the shot has no part before its swap point.
+      const p = { y: 0 };
+      const write = (): void => {
+        const plane = bg?.shot?.parts.get(`figure:${char}`);
+        if (plane !== undefined) {
+          adapter.set(plane.group, { y: p.y });
+        }
+      };
+      const settle = (): void => {
+        const plane = bg?.shot?.parts.get(`figure:${char}`);
+        if (plane !== undefined) {
+          adapter.set(plane.group, { y: 0 });
+        }
+      };
+      const up = motion === 'hop' ? HOP_PX : BOUNCE_PX;
+      const n = motion === 'hop' ? 1 : 2;
+      const q = d / (2 * n);
+      for (let i = 0; i < n; i += 1) {
+        tl.to(p, { y: -up, duration: q, ease: 'sine.out', onUpdate: write }, at + 2 * i * q);
+        tl.to(p, { y: 0, duration: q, ease: 'sine.in', onUpdate: write, onComplete: settle }, at + (2 * i + 1) * q);
+      }
+    };
+    /**
+     * One `anim:` one-shot (05a §5.6): the head plateau and figure field of `char`, which the shot's drive reads. A
+     * batch-local proxy is tweened and copied into the shot on stage's state as it runs, so a batch that swaps the
+     * shot writes the root that is on stage then; `hop` / `bounce` move the figure plane instead.
+     */
+    const animShot = (char: CharId, motion: Motion, ms: number | null): void => {
+      const at = tl.duration();
+      if (motion === 'hop' || motion === 'bounce') {
+        hop(char, motion, ms, at);
+        return;
+      }
+      const d = sec(ms ?? MOTION_MS[motion]);
+      if (d === 0) {
+        return;
+      }
+      const p = { ...REST_ANIM };
+      const write = (): void => {
+        const i = bg?.shot?.rig.cast.findIndex((m) => m.char === char) ?? -1;
+        const a = i < 0 ? undefined : bg?.shot?.anims[i];
+        if (a !== undefined) {
+          Object.assign(a, p);
+        }
+      };
+      const half = d / 2;
+      switch (motion) {
+        case 'nod':
+          tl.to(p, { nod: NOD_PX, duration: half, ease: 'sine.out', onUpdate: write }, at);
+          tl.to(p, { nod: 0, duration: half, ease: 'sine.in', onUpdate: write }, at + half);
+          break;
+        case 'shake': {
+          // rot ±1.2 deg x 2: two swings out and back, a quarter of the motion each.
+          const q = d / 4;
+          tl.to(p, { shake: SHAKE_RAD, duration: q, ease: 'sine.inOut', onUpdate: write }, at);
+          tl.to(p, { shake: -SHAKE_RAD, duration: q, ease: 'sine.inOut', onUpdate: write }, at + q);
+          tl.to(p, { shake: SHAKE_RAD, duration: q, ease: 'sine.inOut', onUpdate: write }, at + 2 * q);
+          tl.to(p, { shake: 0, duration: q, ease: 'sine.inOut', onUpdate: write }, at + 3 * q);
+          break;
+        }
+        case 'lean_in':
+        case 'lean_back':
+          tl.to(p, { lean: motion === 'lean_in' ? 1 + LEAN_SCALE : 1 - LEAN_SCALE, duration: half, ease: 'sine.inOut', onUpdate: write }, at);
+          tl.to(p, { lean: 1, duration: half, ease: 'sine.inOut', onUpdate: write }, at + half);
+          break;
+        case 'sigh':
+          tl.to(p, { breath: SIGH_GAIN, duration: half, ease: 'sine.inOut', onUpdate: write }, at);
+          tl.to(p, { breath: 1, duration: half, ease: 'sine.inOut', onUpdate: write }, at + half);
+          break;
+        case 'tremble':
+          // 8 Hz ±1 px for `ms`: the drive turns `tremble` into the figure's drop at 8 Hz, the tween is its envelope.
+          tl.to(p, { tremble: TREMBLE_PX, duration: d / 10, ease: 'none', onUpdate: write }, at);
+          tl.to(p, { tremble: 0, duration: d / 10, ease: 'none', onUpdate: write }, at + (9 * d) / 10);
+          break;
+      }
+    };
+    /** One `fx:` one-shot (05a §5.6): `shake` jitters the world container, `flash` the fx rect's alpha. */
+    const fxShot = (name: 'shake' | 'flash', ms: number | null): void => {
+      const at = tl.duration();
+      const d = sec(ms ?? FX_MS[name]);
+      if (d === 0) {
+        return;
+      }
+      if (name === 'flash') {
+        const p = { a: fxAlpha };
+        const write = (): void => {
+          fxAlpha = p.a;
+          adapter.fx(p.a);
+        };
+        tl.to(p, { a: 1, duration: d / 2, onUpdate: write }, at);
+        tl.to(
+          p,
+          {
+            a: 0,
+            duration: d / 2,
+            onUpdate: write,
+            onComplete: () => {
+              fxAlpha = 0;
+              adapter.fx(0);
+            },
+          },
+          at + d / 2,
+        );
+        return;
+      }
+      // A decaying jitter of the world container that lands at rest at its end (CH D23).
+      const p = { t: 0 };
+      const write = (): void => {
+        const k = FX_SHAKE_PX * (1 - p.t);
+        shake = {
+          x: k * Math.sin(2 * Math.PI * FX_SHAKE_HZ * p.t * d),
+          y: k * Math.cos(2 * Math.PI * FX_SHAKE_HZ * 1.3 * p.t * d),
+        };
+        adapter.world?.({ x: world.x + shake.x, y: world.y + shake.y, scale: world.scale });
+      };
+      tl.to(
+        p,
+        {
+          t: 1,
+          duration: d,
+          ease: 'none',
+          onUpdate: write,
+          onComplete: () => {
+            shake = { x: 0, y: 0 };
+            adapter.world?.(world);
+          },
+        },
+        at,
+      );
+    };
+    /**
+     * The batch's `anim:` / `fx:` one-shots (SH8, 05a §5.6): tweens on the batch's own timeline, each from where the
+     * timeline stands, so they follow its transitions and the `wait` pads them. Reduced motion makes no timeline and
+     * moves no pixel (RULING 85 c); an instant batch has no time to run them in.
+     */
+    const oneShots = (): void => {
+      if (deps.reduced === true) {
+        return;
+      }
+      for (const c of b.cmds) {
+        if (c.kind === 'anim') {
+          animShot(c.char, c.motion, c.ms);
+        } else if (c.kind === 'fx') {
+          fxShot(c.fx, c.ms);
+        }
+      }
+    };
+    oneShots();
+
     // §7 step 4: the wait pads the same timeline, so complete() ends it too; skip mode and loads ignore it.
     const wait = find(b.cmds, 'wait');
     if (wait !== undefined && !b.instant) {
@@ -2067,6 +2266,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       fxAlpha = 0;
       // The new stage's world is at identity.
       world = REST_WORLD;
+      shake = { x: 0, y: 0 };
       // After complete() every visual is at its end state: opaque, at its slot. A view whose record ended is not
       // re-created (identity rule item 1); reacquire() takes its slot again.
       const again = <V extends View<T>>(v: V, layer: Layer, group?: GroupRef): V => {
