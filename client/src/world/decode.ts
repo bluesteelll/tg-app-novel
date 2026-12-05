@@ -947,7 +947,7 @@ export type HintRenderer = (p: SourcePuzzle, hints: readonly { ru: string; en: s
  * entry when it has none, and `startShown` folded into `exclude` when the type shows one. The one place that
  * assembles it, so the emitter and the lint cannot diverge.
  */
-function serverDomain(source: PerPlayerSource, shape: { len: number; max: number }, startShown: readonly number[] | null): ServerDomain {
+export function serverDomain(source: PerPlayerSource, shape: { len: number; max: number }, startShown: readonly number[] | null): ServerDomain {
   const positions = source.positions ?? Array.from({ length: shape.len }, (): readonly [number, number] => [0, shape.max]);
   return { positions, distinct: source.distinct, exclude: startShown === null ? source.exclude : [...source.exclude, startShown] };
 }
@@ -979,12 +979,15 @@ export function toServer(
       puzzles[pid] = { type: p.type, answerLen: instance.shape.len, answerMax: instance.shape.max, solution: [...p.solution], title, hints };
     } else {
       marked = true;
+      // E-P9: the type's start shown (`startShown`) is a tuple the domain excludes; a type that shows none adds
+      // nothing. `puzzleInstance` exposes no `startShown`, so the data half is looked up here, through `PuzzleTypes`
+      // (the registry's own tuple would ask for every type's params at once).
+      const types: PuzzleTypes = o.types ?? PUZZLE_TYPES;
       puzzles[pid] = {
         type: p.type,
         answerLen: instance.shape.len,
         answerMax: instance.shape.max,
-        // A domain without the start shown excluded is one the server accepts; folding `startShown` in is E-P9.
-        perPlayer: serverDomain(p.perPlayer, instance.shape, null),
+        perPlayer: serverDomain(p.perPlayer, instance.shape, types.find((t) => t.type === p.type)?.startShown(p.params) ?? null),
         maxAttempts: p.maxAttempts,
         title,
         hints,
