@@ -3611,3 +3611,36 @@ test('vars: a nested inline read counts as a read', () => {
   // The control: the same write, read nowhere.
   expect(writeOnly([graphWith(chapter('Мы здесь.')).facts]).map((f) => f.message)).toEqual(['VAR seen is assigned, but its chapter never reads it (§11)']);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The per-player mark through the world runner (per-player §4): the path that gates play, and the solution rules
+// that must not read a solution a marked puzzle does not have.
+
+/** A per-player `code` puzzle of four dials: the mark with no positions, no excludes, not distinct. */
+function markedDrawer(): Json {
+  const p = codePuzzle();
+  p['params'] = { dials: 4 };
+  delete p['solution'];
+  p['perPlayer'] = {};
+  return p;
+}
+
+test('story: a marked world is refused by the per-world rule', () => {
+  // `lint` runs `lintWorld` with the default MECHANIC_LINTS: the registry `npm run story` runs, so this is the path
+  // that gates play (§3.2 Q8). Assertions filter by code, never by position: the runner sorts its findings.
+  const found = of(lint(mini({ puzzles: { drawer: markedDrawer() }, sections: {} })), 'world/per-player-runtime');
+  expect(found).toHaveLength(1);
+  expect(found[0]?.message).toContain("puzzle 'drawer' is per-player");
+  // Its control: the same world with no mark is not refused by that rule.
+  expect(of(lint(mini({ puzzles: { drawer: codePuzzle() }, sections: {} })), 'world/per-player-runtime')).toEqual([]);
+});
+
+test('story: a per-player puzzle is not judged by the solution rules', () => {
+  // A per-player puzzle has no solution of its own (the `SourcePuzzle` union): `world/solution-initial` and
+  // `world/solution` are about a solution it lacks, so the runner must not read one (world.ts:349-355, :675-682).
+  // `crate` is the control: a static puzzle whose solution is the initial state is still refused.
+  const found = lint(mini({ puzzles: { drawer: markedDrawer(), crate: { ...codePuzzle(), solution: [0, 0, 0] } }, sections: {} }));
+  expect([...of(found, 'world/solution-initial'), ...of(found, 'world/solution')].map((f) => f.message)).toEqual([
+    "puzzle 'crate': the solution [0, 0, 0] is the initial state (X17)",
+  ]);
+});
