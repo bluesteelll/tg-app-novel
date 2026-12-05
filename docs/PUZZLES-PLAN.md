@@ -1568,10 +1568,10 @@ Changed by the per-player plan (adopted 2026-11-09, RULINGS 158; planned, not bu
 [per-player §3.3 Content format 2](plans/per-player/03-server-half.md#33-content-format-2).
 Changed by RULINGS 163 (as of `9a83251`; docs lane `docs-errata-10`, group A): as merged (GM6k `fd62933`), the server
 loads format 1 or 2 (any other is refused: `format <n>, expected 1 or 2`,
-[server/src/content.rs:836-841](../server/src/content.rs#L836)); format 2 adds the optional `key`, the puzzle's
-storage key (a puzzle id; absent = the puzzle's own id; in a format-1 file it is refused, `:849-862`), and no two
-puzzles share a key (`check_keys` :809); `type` is an opaque label checked against `^[a-z][a-z0-9_]{0,31}$`
-(`is_type_label` :425), no longer the closed `code | order` set. A format-1 file still loads unchanged. `perPlayer` and
+[server/src/content.rs:1008-1013](../server/src/content.rs#L1008)); format 2 adds the optional `key`, the puzzle's
+storage key (a puzzle id; absent = the puzzle's own id; in a format-1 file it is refused, `:1021-1035`), and no two
+puzzles share a key (`check_keys` :980); `type` is an opaque label checked against `^[a-z][a-z0-9_]{0,31}$`
+(`is_type_label` :596-598), no longer the closed `code | order` set. A format-1 file still loads unchanged. `perPlayer` and
 `maxAttempts` stay GM6s2's (planned).
 Changed by RULINGS 176 (as of `9b4fd25`; docs lane `docs-errata-11`, group A): as merged (GM6s2 `2815340`), format 2's per-player half: an entry holds exactly one of `solution` and
 `perPlayer` (the domain, `Domain::parse`); `maxAttempts` is present exactly with `perPlayer`, `null` (no cap) or 1..9;

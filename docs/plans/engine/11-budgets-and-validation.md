@@ -19,7 +19,7 @@
 | answer length (round 3, W3) | server 16 (`puzzles/mod.rs:21`); Changed by RULINGS 164, 168 (as of `9b4fd25`; docs lane `docs-errata-11`, group A): the server bound is **64** since GM6s1 (`81a15b0`; `server/src/puzzles/mod.rs:34` `MAX_ANSWER_LEN` on `9b4fd25`, and from GM6s2 the content load refuses an `answerLen` above it, `server/src/content.rs:1041-1042`) | build bound 16, 64 from GM7g; every posted length <= the bound. Changed by RULINGS 359 (as of `b0b1b41`; docs lane `docs-errata-20`, group A): 64 since GM7g `9dc5765` (`client/scripts/story/puzzles/shape.ts:19`) | `world/answer-len` + the `<=` pin, each seen red; Changed by RULINGS 354, 359 (as of `b0b1b41`; docs lane `docs-errata-20`, group A): at 64 no decode-legal `path` (49) or `grid` (36) reaches the bound, so `world/answer-len` is seen red on fixtures only (`world.test.ts`'s 65 / 64 literals; a fixture reach type in `grid.test.ts`) and the real path pins the pass, `story: a 49-cell path passes the answer bound` |
 
 Changed by RULINGS 201, 208 (as of `461424d`; docs lane `docs-errata-13`, group A): two rows this table does not list:
-**all JS** has LIMIT **365.0 KB br** (`allJsBr` 365,000, `client/scripts/budget.ts:132`; RULINGS 201 QS3, written by
+**all JS** has LIMIT **365.0 KB br** (`allJsBr` 365,000, `client/scripts/budget.ts:172`; RULINGS 201 QS3, written by
 lane X; §11.1 Ledger 3), 284,488 B MEASURED at `597dded`; lever X moved the **first-load** rows ch1 306,278 -> 292,076 B
 and ch3 288,426 -> 274,224 B (-14,202 each, MEASURED at `597dded`), with the first line 256,519 -> 242,304 B (-14,215).
 
@@ -575,8 +575,8 @@ pass 40.0 is that lane's own STOP. `entryJsBr` is never raised.
 
 **Ruled since: RULINGS 158** — L1 is unshelved (RULINGS 142's return condition: 38,988 B + 510 B = 39,498 B, 502 B left against the 500 B line, inside the build's own churn) as lane `l1-entry-summary` (`summaryOf` into `saves/summary.ts`; entry -1.59, first line +0.21, CLAIM at `cdca9d4`); L2 stays shelved. The cut/build crossing rule above stands for every later entry-adding lane, read against the row after L1 merges. Changed by RULINGS 159 (as of `9a83251`; docs lane `docs-errata-10`, group A): L1 merged `eec24fe`; entry 37,338 B MEASURED, 2,662 B left; first line 254,288 B MEASURED.
 
-**Ledger 3: all JS (br)** (design-shots I-13 rev. 3), LIMIT 305.0 (`allJsBr`, `client/scripts/budget.ts:114` on
-`acc4e0d`, `:117` on `cec347c`).
+**Ledger 3: all JS (br)** (design-shots I-13 rev. 3), LIMIT 365.0 (`allJsBr`, `client/scripts/budget.ts:172` on `79a3e37`; at
+`acc4e0d` it was `budget.ts:114` and at `cec347c` `:117`).
 
 | Design | Add (KB br) | Parts |
 |---|---|---|
@@ -599,7 +599,7 @@ pass 40.0 is that lane's own STOP. `entryJsBr` is never raised.
 1.0): the MEASURED base through SH1 with the four type chunks and the queued levers' all-JS costs (292.243), plus the
 remaining all-JS nets (23.94) at the upper quartile (2.988) of the 10 MEASURED all-JS ratios, + 1.0 (ARITHMETIC). It is
 crossed only if the median passes 3.04. **RULINGS 158's re-set at GM7p is withdrawn**; lane X wrote `allJsBr` 365,000
-(`client/scripts/budget.ts:132`, `597dded`). On `597dded`: 341.150 / 365.0 (the `597dded` bullet above).
+(`client/scripts/budget.ts:172`, `597dded`). On `597dded`: 341.150 / 365.0 (the `597dded` bullet above).
 
 **Ledger 4: engine closure JS (br)**, LIMIT 230.0 (`engineJsBr`): main `3c62a86` 215.087 (MEASURED) + 1.71 + 3.13 + 6.15 = **226.077** / 230.0, 3.923 left; the peak before SH7's -0.2 is 226.277 (3.723 left) (ARITHMETIC; the adoption, R-E36 taken; reconcile r2 read 226.02 on LFL's 215.052 and PPL +3.11). (Reconcile r1
 read 225.89 on EN +1.69 and PPL +3.00.) The shots' own figure, ~225.2
