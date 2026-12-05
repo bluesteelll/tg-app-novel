@@ -57,6 +57,11 @@ as of ec3500a: no lane of this plan runs; engine GM8h2 c0bd001, GM8a 121f856, GM
               their tests; E_engine 0.2, engine STOP +812 B over 216,049, RULINGS 402, 403; resumed to implement; GREEN at
               round 3, then a fix round for a pre-merge lens finding, RULINGS 404); GM6c1a's row stays met (no slot ruled;
               never beside GM9p on client/scripts/story.ts; GM8a / GM8b on scripts/story/puzzles/index.ts are merged)
+as of 79a3e37: no lane of this plan runs on main; engine GM9p 80f014c merged (GM8a 121f856, GM8a2 27c6cd5, GM8b
+              3e248eb and shots SH7 70c125c merged before it); the docs lane docs-errata-23 is the running docs lane;
+              per-player GM6c1a implements on its own branch from `79a3e37` (never described as merged or green) and shots SH8 is
+              in cut on its own branch; GM6c1a's row stays met (no slot ruled; never beside GM9p on
+              client/scripts/story.ts; GM8a / GM8b on scripts/story/puzzles/index.ts, both merged 121f856 / 3e248eb)
 reconcile r2: (E-P26, engine.md §12 "Order and conflicts" engine §12 Order and conflicts owns every row below; mirrored)
 reconcile:    scene/*: M3c, LHJ (merged) -> GM2a's field -> GM6a -> SH1 -> SH4 -> SH5a -> SH5b -> SH6 -> SH7 -> SH8 ->
               {GM6d1, SH9, SH10, SH12a, SH12b, the carried preload-priority lane} one at a time by launch (GM6a before
@@ -262,13 +267,13 @@ RULINGS 388); `scripts/story/world.test.ts` (GM8a2: one code-list hunk); `explor
 `mech.*` keys). GM6c2's, GM6c4's and GM6d2's never-beside GM8h2 (the paragraph above, RULINGS 375 S3) is spent: GM8h2
 merged (`c0bd001`). The prose above (GM8h2 holds `app/yields.ts`, `explore/controller.ts` and `ExploreView.svelte`) and
 the rows now agree. **The critical path on `ec3500a`** (recount from the rows; RULINGS 241's order stands): the longest
-chain is per-player GM6c1a -> GM6c2 (after GM6c1a and SH7, merged; 12f:576 in
-[engine 12f](../engine/12f-order-and-conflicts.md), and the `runtime:` row of the block above, 09e:96) -> GM6c3 -> GM6d1
-(after SH8, by launch, 12f:577) -> GM9r (`game.ts`, 12f:587) -> GM6c4 (`story/ch1/world.json`, 12f:645) -> SH9
-(`explore/controller.ts`, 12f:570) -> SH11 -> SH12a -> SH12b: **10 lanes**; the mechanics chain is GM8d (or GM9p) -> GM9r
+chain is per-player GM6c1a -> GM6c2 (after GM6c1a and SH7, merged `70c125c`; 12f:614 in
+[engine 12f](../engine/12f-order-and-conflicts.md), and the `runtime:` row of the block above, 09e:101) -> GM6c3 -> GM6d1
+(after SH8, by launch, 12f:615) -> GM9r (`game.ts`, 12f:625) -> GM6c4 (`story/ch1/world.json`, 12f:683) -> SH9
+(`explore/controller.ts`, 12f:608) -> SH11 -> SH12a -> SH12b: **10 lanes**; the mechanics chain is GM8d (or GM9p) -> GM9r
 -> the same tail: 7 lanes on the rows, and 9 if GM9d runs before GM8d as RULINGS 402 prefers (GM9p -> GM9d -> GM8d ->
 GM9r -> the tail; gm9p-rulings C1: GM9d "after GM8b and GM9p, before GM8d preferred", quoted with its source: GM9d's row
-and order are GM9p's docs lane's), still under 10. GM6c1a never runs beside GM9p (`client/scripts/story.ts`, 12f:618), so
+and order are GM9p's docs lane's), still under 10. GM6c1a never runs beside GM9p (`client/scripts/story.ts`, 12f:656), so
 the path's head waits while GM9p runs. On `172e47e` the two chains were tied at 10 (RULINGS 378). (Lines of 12f and of
 this file as of the tree after this commit.)
 
