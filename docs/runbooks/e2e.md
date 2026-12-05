@@ -53,7 +53,7 @@ a gate that can run past about three minutes must not run in the foreground of t
 reaped shell takes its children with it (`kit/README.md:9-13`, "Why"; the tree's own rule for long gates:
 [AGENTS.md:163-165](../../AGENTS.md#L163)).
 
-The recorded command line, verbatim from the run's `cmd.txt`:
+The command line this runbook prescribes; the archived 2026-12-04 `e2e/cmd.txt` predates the root re-point and still names the old root:
 
 ```
 set "PATH=C:\Program Files\nodejs;%PATH%" && set "PG_BIN=C:\Program Files\PostgreSQL\18\bin" && set "DEV_PG_PORT=5487" && set "DEV_PG_ROOT=C:\tmp\novel-orch\pg" && cd /d C:\projects\novel && npm --prefix client run e2e
@@ -91,7 +91,7 @@ The measured result of the recorded single run: 11 min 0 s of gate time, `  117 
 ## The sharded run
 
 Four shards run the same 19 spec files in parallel, each with its own server-dev, its own preview, its own database and
-its own PostgreSQL cluster. The recorded command line, verbatim from the sharded gate's `cmd.txt`:
+its own PostgreSQL cluster. The command line to run it on this machine; the archived 2026-12-04 `e2e-shards-gate/cmd.txt` predates the root re-point:
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\tmp\novel-orch\kit\shards.ps1 -Out C:\tmp\novel-orch\e2e-shards -Shards 4 -BudgetSec 3600
@@ -118,8 +118,8 @@ archived `log-*`), and the shards' `-Out` - the one the command line above names
 | 3 | `animation.spec.ts`, `puzzles.spec.ts`, `lazy-recovery.spec.ts`, `smoke.spec.ts`, `handover.spec.ts` | 170 s | 8803 | 4203 | 5493 | `C:/tmp/novel-orch/pg-shard3` | 30 |
 
 The four rows are the four `=== shard N (est Xs): ...` lines of the recorded gate log; the ports are the four
-`=== shard N started, pid ..., api ..., web ...` lines; the cluster ports and roots are what each `shard-N.cmd` sets
-(`DEV_PG_PORT`, `DEV_PG_ROOT`); the passed counts are the four shard logs' summary lines (23 + 35 + 29 + 30 = 117).
+`=== shard N started, pid ..., api ..., web ...` lines and what each `shard-N.cmd` sets (`DEV_PG_PORT`); the roots are this
+machine's (the archived shards predate the root re-point); the passed counts are the four shard logs' summary lines (23 + 35 + 29 + 30 = 117).
 
 **Every shard needs its own PostgreSQL cluster** (`RULINGS.md`, RULING 16). `server-dev` brings the cluster its
 environment names up on demand and recreates its own database empty on every launch
