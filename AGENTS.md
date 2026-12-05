@@ -123,6 +123,20 @@ doc-writer / narrative-designer (frontmatter + the lane script's `EFFORT` map); 
 role to a cheaper model or effort without the owner because it looks "mechanical"; optimise batch size and
 redundant arms instead. (rationale: docs/WORKFLOW.md#model-routing)
 
+**MiniMax Code routing (owner, 2026-12-05; supersedes the split above on this machine — RULING 86, live file
+`C:/tmp/novel-orch/RULINGS.md`).** `minimax/MiniMax-M4` with effort `xhigh` runs architect, architecture-critic and
+developer. `minimax/MiniMax-M3.1-Flash` with effort `high` runs code-reviewer, results-analyst, project-analyst
+(including the per-round context-pack scout), tester, researcher, doc-writer and narrative-designer. **Loop
+throughput:** a new round is opened only by a blocker — a Critical finding from the critic or the reviewer, or a
+tester RED. Important findings do not open a round; they become binding constraints in the next stage's brief and
+the reviewer verifies them in its own round. Minor findings are recorded as remainders and never block, and a lane
+may finish with recorded remainders. Plan stage: one full critique round plus at most one delta round. Implementation
+stage: one review and one test per round; after a fix round only a delta check (the gates the fix touched plus a
+reviewer pass over the fix diff). The final verdict comes from `results-analyst` only for lanes that touch payments,
+entitlements, auth or paid-content delivery (principles 0-3); every other lane is closed by the orchestrator from the
+tester's and the reviewer's reports. The `model:` frontmatter of `.claude/agents/*.md` stays the Claude-side contract
+and is not rewritten.
+
 **MiniMax Code port:** the same ten roles are installed as MiniMax Code agents
 (`novel-architect`, `novel-critic`, `novel-developer`, `novel-reviewer`, `novel-results-analyst`, `novel-analyst`,
 `novel-tester`, `novel-researcher`, `novel-doc-writer`, `novel-narrative-designer`) and the lane driver is the

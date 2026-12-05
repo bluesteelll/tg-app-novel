@@ -53,6 +53,16 @@ README lists this project's gate lines and budgets. The lane header's TOKEN ECON
 
 ## Model routing
 
+**On MiniMax Code (this machine, owner 2026-12-05).** The split below is the Claude-side contract; what actually runs
+here is RULING 86 in the live file `C:/tmp/novel-orch/RULINGS.md`. `minimax/MiniMax-M4` / `xhigh` for architect,
+architecture-critic and developer; `minimax/MiniMax-M3.1-Flash` / `high` for code-reviewer, results-analyst,
+project-analyst (context-pack scout included), tester, researcher, doc-writer and narrative-designer. A round is opened
+only by a blocker (a Critical finding or a tester RED); Important findings become binding constraints for the next
+stage and Minor findings are recorded remainders, so a lane may finish with remainders. One full critique round plus at
+most one delta round per plan; one review and one test per implementation round, and after a fix round only a delta
+check. `results-analyst` runs only for lanes that touch payments, entitlements, auth or paid-content delivery; the
+orchestrator closes every other lane from the tester's and the reviewer's reports.
+
 **The split** (owner, 2026-11-16: "a bit less Opus, a bit more Sonnet"; before it, every role but the tester ran
 on Opus, the owner rule inherited from boyko-engine, RULINGS 2):
 
