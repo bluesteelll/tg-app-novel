@@ -1094,6 +1094,30 @@ function puzzleProblems(raw: unknown, chapter: string): string[] {
     title: Text;
     hints: Text[];
   };
+  /** The largest value of a `u16` field. */
+  const U16_MAX = 65_535;
+  /** A number `serde` reads as a `u16`. */
+  const isU16 = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= U16_MAX;
+  /**
+   * What `serde_json` refuses an entry for before `load_puzzle_file` runs a rule: `answer_len: usize` /
+   * `answer_max: u16` (content.rs:452-453) and `DomainFile`'s u16 domain values (puzzles/values.rs:41-48). Null when
+   * the entry holds no number its fields cannot hold. The reads are `unknown`: this is the emitted file's raw JSON.
+   */
+  const serdeProblem = (p: Entry): string | null => {
+    const len: unknown = p.answerLen;
+    const max: unknown = p.answerMax;
+    if (!(typeof len === 'number' && Number.isInteger(len) && len >= 0)) {
+      return 'answerLen is not a usize';
+    }
+    if (!isU16(max)) {
+      return `answerMax is not a u16 (0..=${U16_MAX})`;
+    }
+    const d = p.perPlayer;
+    if (d !== undefined && ![...d.positions.flat(), ...d.exclude.flat()].every(isU16)) {
+      return `perPlayer: a domain value is not a u16 (0..=${U16_MAX})`;
+    }
+    return null;
+  };
   const file = raw as { format: number; chapterId: string; puzzles: Record<string, Entry> }; // the shape test compares the keys
   const out: string[] = [];
   if (file.format !== 1 && file.format !== 2) {
@@ -1103,6 +1127,12 @@ function puzzleProblems(raw: unknown, chapter: string): string[] {
     out.push(`chapterId is not ${chapter}`);
   }
   for (const [local, p] of Object.entries(file.puzzles)) {
+    // serde reads the whole file before any rule below runs: a number its fields cannot hold refuses the file outright.
+    const serde = serdeProblem(p);
+    if (serde !== null) {
+      out.push(`${local}: ${serde}`);
+      continue;
+    }
     if (!/^[a-z][a-z0-9_]*$/.test(local)) {
       out.push(`${local}: not a puzzle id`);
     }
@@ -1718,6 +1748,56 @@ test('emit: a static-only chapter stays format 1', () => {
   const emitted: unknown = JSON.parse(planned(plan, 'server/content/puzzles/ch1.json'));
   expect((emitted as { format: number }).format).toBe(1);
   expect(puzzleProblems(emitted, 'ch1')).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mirror's serde half: what the file's own field types refuse before load_puzzle_file runs a rule
+
+/** A per-player `code` entry the server loads: four dials of 0..9 less the start shown, `maxAttempts` null. */
+const MIRROR_DOMAIN = { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [[0, 0, 0, 0]] };
+const MIRROR_ENTRY = {
+  type: 'code',
+  answerLen: 4,
+  answerMax: 9,
+  perPlayer: MIRROR_DOMAIN,
+  maxAttempts: null,
+  title: { ru: 'Ящик стола', en: 'Drawer' },
+  hints: [],
+};
+
+/** `puzzleProblems` over one entry of a format-2 ch1 file, as the mirror reads it: raw JSON, never a decoded world. */
+function mirrorProblems(entry: unknown): string[] {
+  return puzzleProblems({ format: 2, chapterId: 'ch1', puzzles: { drawer: entry } }, 'ch1');
+}
+
+test('emit: the server mirror refuses a domain value serde cannot hold', () => {
+  // The mirror's input is the emitted file's raw JSON, so the decoder's bound does not reach it: `DomainFile` is
+  // `Vec<(u16, u16)>` / `Vec<Vec<u16>>` (server/src/puzzles/values.rs:41-48) and serde refuses the file before
+  // `Domain::parse` runs. The upper bound is unreachable through `domainShapeProblem` (the only `domainFits` type is
+  // `code` with `shape.max = 9`), so the named red is a negative `lo` and a negative exclude entry.
+  expect(mirrorProblems(MIRROR_ENTRY)).toEqual([]);
+  const negativeLo = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, positions: [[-1, 9], [0, 9], [0, 9], [0, 9]] } };
+  expect(mirrorProblems(negativeLo)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  const negativeExclude = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, exclude: [[0, 0, 0, -1]] } };
+  expect(mirrorProblems(negativeExclude)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  const aboveU16 = { ...MIRROR_ENTRY, perPlayer: { ...MIRROR_DOMAIN, positions: [[0, 9], [0, 9], [0, 9], [0, 65536]] } };
+  expect(mirrorProblems(aboveU16)).toEqual(['drawer: perPlayer: a domain value is not a u16 (0..=65535)']);
+  // The edges a u16 holds pass every rule the mirror mirrors.
+  const edges = { ...MIRROR_ENTRY, perPlayer: { positions: [[0, 9], [0, 9], [0, 9], [0, 9]], distinct: false, exclude: [[0, 0, 0, 0]] } };
+  expect(mirrorProblems(edges)).toEqual([]);
+});
+
+test('emit: the server mirror refuses an answer field serde cannot hold', () => {
+  // `answer_len: usize` and `answer_max: u16` (server/src/content.rs:452-453): the mirror bounded `answerLen` from
+  // above only (`content.rs:1041`) and never `answerMax`, so a negative `answerMax`, one above 65535 and a negative
+  // `answerLen` each passed every rule it mirrors.
+  expect(mirrorProblems(MIRROR_ENTRY)).toEqual([]);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: -1 })).toEqual(['drawer: answerMax is not a u16 (0..=65535)']);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: 65536 })).toEqual(['drawer: answerMax is not a u16 (0..=65535)']);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerLen: -1 })).toEqual(['drawer: answerLen is not a usize']);
+  // The rule bounds stay where they were: 0 and 65535 are numbers serde holds, and the rules refuse them.
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerMax: 65535 })).toEqual([]);
+  expect(mirrorProblems({ ...MIRROR_ENTRY, answerLen: 0 })).toEqual(['drawer: perPlayer: answerLen is outside 1..=MAX_ANSWER_LEN']);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
