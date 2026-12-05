@@ -21,6 +21,7 @@ import { halfFits, renderResolution, stageBound, tierFor } from './layout.ts';
 import type { PerfClass } from './layout.ts';
 import { createImageLoader, probeAvif } from './loader.ts';
 import type { MotionKit } from './motion/animator.ts';
+import type { ShotMotionKit } from './motion/index.ts';
 import { SKIP_PIXI_ENV } from './pixi-env.ts';
 import { ENSURE_HOLDER, createAssetScheduler, windowDeps } from './preload.ts';
 import type { AssetScheduler, StageWindow, WindowStats } from './preload.ts';
@@ -637,7 +638,7 @@ export function createSceneController(): SceneController {
   let staleFrames = 0;
   let visibleReviveMs: number | null = null;
   /** The motion kit once it landed (D1): handed to the executor then, or at a later mount. */
-  let motion: MotionKit | null = null;
+  let motion: ShotMotionKit | null = null;
   const loader = createMotionLoader({
     load: loadMotionKit,
     install: (kit) => {

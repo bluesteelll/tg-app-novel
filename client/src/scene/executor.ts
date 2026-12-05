@@ -16,7 +16,8 @@ import { patchPlan, snapshotPlan } from './flatten.ts';
 import type { FlatPlan } from './flatten.ts';
 import { backdropPlacement, charPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
-import type { FaceAnimator, FaceState, MotionKit } from './motion/animator.ts';
+import type { FaceAnimator, FaceState } from './motion/animator.ts';
+import type { ShotMotionKit } from './motion/index.ts';
 import type { AssetError, AssetRegistry, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { CAM_MS, camFraming, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
@@ -147,7 +148,7 @@ export interface Executor<T> {
    * The motion kit landed (D1): the logical stage's motion slots are taken (unawaited) and each face of the shot on stage
    * gains its motion group, hidden until its source is stepped. Once; nothing waits on it.
    */
-  setMotion(kit: MotionKit): void;
+  setMotion(kit: ShotMotionKit): void;
   /**
    * A line's talk (D5, B9): `char`'s face flaps, every other face stops and, unless the line is a thought, hears it (a
    * speaker not in the shot's cast is off-screen: nobody flaps, the faces hear). `char` null: narration, every face stops
@@ -450,7 +451,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   let world: WorldDelta = REST_WORLD;
   let drawnCam: CamState = REST_CAM;
   /** The motion kit once it landed (D1): until then faces stay at rest and no motion slot is taken. */
-  let kit: MotionKit | null = null;
+  let kit: ShotMotionKit | null = null;
   /** The motion groups of the shot on stage, by character. */
   const groups = new Map<CharId, MotionGroup<T>>();
   let blinks = 0;
@@ -793,7 +794,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * Built hidden, asking for no frame (A15). A throw anywhere in the build leaves the face at rest: what was made is
    * dropped and the group is registered only once its source is (triage r4 L2), so every other face is still built.
    */
-  const buildMotion = (root: BackdropView<T>, shot: NonNullable<BackdropView<T>['shot']>, char: CharId, k: MotionKit): void => {
+  const buildMotion = (root: BackdropView<T>, shot: NonNullable<BackdropView<T>['shot']>, char: CharId, k: ShotMotionKit): void => {
     let node: GroupRef | null = null;
     const members: MotionMember<T>[] = [];
     let off = (): void => {};
@@ -869,7 +870,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       console.error('scene: motion failed', e);
     }
   };
-  const syncGroups = (k: MotionKit): void => {
+  const syncGroups = (k: ShotMotionKit): void => {
     const root = bg;
     const shot = root?.shot;
     let shown = false;
