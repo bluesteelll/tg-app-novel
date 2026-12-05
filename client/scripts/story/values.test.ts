@@ -210,14 +210,18 @@ test('story: the values lint codes are registered once', () => {
 
 test('values: values.ts imports no node module', () => {
   // The build's values.ts is compiled by the app program too (mechanics/index.ts registers its entries), where
-  // node:* and a type edge into world.ts / graph.ts / emit.ts / locales.ts turn `npm run check` red (§3.3).
-  const IMPORT_RE = /\b(?:from|import)\s*\(?\s*'([^']+)'/g;
-  const FORBIDDEN = ['./world.ts', './graph.ts', './emit.ts', './locales.ts'];
-  for (const path of ['client/scripts/story/values.ts', 'client/src/world/values.ts']) {
+  // node:* and a type edge into world.ts / graph.ts / emit.ts / locales.ts turn `npm run check` red (§3.3). The pin
+  // reads both quote styles and any spelling of the four modules, so a re-quoted or re-based specifier cannot slip
+  // past it, and it covers every file of this lane's app-program graph: `puzzles/code.ts` is one of them (N1).
+  const IMPORT_RE = /\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g;
+  const FORBIDDEN = ['world', 'graph', 'emit', 'locales'];
+  /** The module a specifier names, however it is reached: `./world.ts`, `../world`, `../../src/world.ts`. */
+  const moduleOf = (specifier: string): string => (specifier.split('/').pop() ?? '').replace(/\.(?:ts|js|mjs)$/, '');
+  for (const path of ['client/scripts/story/values.ts', 'client/src/world/values.ts', 'client/scripts/story/puzzles/code.ts']) {
     const specifiers = [...readRepo(path).matchAll(IMPORT_RE)].map((m) => m[1] ?? '');
     expect(specifiers.filter((s) => s.startsWith('node:')), path).toEqual([]);
     if (path.startsWith('client/scripts/')) {
-      expect(specifiers.filter((s) => FORBIDDEN.includes(s)), path).toEqual([]);
+      expect(specifiers.filter((s) => FORBIDDEN.includes(moduleOf(s))), path).toEqual([]);
     }
   }
 });
