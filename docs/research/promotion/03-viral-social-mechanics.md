@@ -326,6 +326,6 @@ is sender-weighted (5 vs 2).
 [23] https://www.musicbusinessworldwide.com/spotify-wrapped-campaign-hit-200m-engaged-users-in-24-hours-a-19-yoy-increase — MBW 2025-12-08, Spotify figures. CLAIMED.
 [24] https://www.inquirer.com/philly/living/20140312_Quizzes_go_pop.html — Philadelphia Inquirer 2014-03-12, Livingly Media VP on quiz share rates. CLAIMED.
 [25] https://publishersweekly.com/pw/by-topic/international/Frankfurt-Book-Fair/article/93471-frankfurt-book-fair-2023-tracking-trends-in-international-book-sales.html — Publishers Weekly 2023-10-19, NielsenIQ statement. Vendor panel.
-[M2] D:/tmp/novel-orch/design/choices/research_M2.md — prior research (sharing, 2026-10-31), re-used; Bot API facts re-verified above.
-[M4] D:/tmp/novel-orch/design/choices/research_M4.md §2c, §3 — prior research (affiliate, referral practice, signals), re-used.
+[M2] C:/tmp/novel-orch/design/choices/research_M2.md — prior research (sharing, 2026-10-31), re-used; Bot API facts re-verified above.
+[M4] C:/tmp/novel-orch/design/choices/research_M4.md §2c, §3 — prior research (affiliate, referral practice, signals), re-used.
 [META-PLAN] docs/META-PLAN.md §D M10-M16, §E M22-M23 — planned features (read-only).

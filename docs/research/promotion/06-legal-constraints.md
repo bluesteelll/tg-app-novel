@@ -557,7 +557,7 @@ Guides FAQ (Guides revised 2023); official.
 page (rule text 2025-04-22; policy statement 2026-02-25); official.
 [58] https://www.asa.org.uk/resource/influencers-guide.html — ASA/CAP influencers' guide, 4th ed., page dated
 2026-10-23; official regulator.
-[59] D:/tmp/novel-orch/design/choices/research_M3.md, research_M4.md (§2, §4), research_M2.md (§5.2) — internal prior
+[59] C:/tmp/novel-orch/design/choices/research_M3.md, research_M4.md (§2, §4), research_M2.md (§5.2) — internal prior
 research of 2026-10-31.
 [60] https://vitvet.com/articles/koap/otrasli/reklama-v-internete-narusheniya-shtraf-2026/ — law-firm marketing page
 (fines; internally inconsistent with the KoAP text; registration claim); CLAIMED, used only as a contrast.

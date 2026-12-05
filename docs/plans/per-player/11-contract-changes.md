@@ -15,7 +15,7 @@ the critic's r2 check).
 ### 11.1 Where LFL changes a contract this design relies on (reconcile P4; RULINGS 145, 152)
 
 This file is designed against main `acc4e0d`. LFL (`lfl-first-line`, cut
-`D:/tmp/novel-orch/lfl-first-line/cut.md:94-153`) was in flight when this revision started and merged as main
+`C:/tmp/novel-orch/lfl-first-line/cut.md:94-153`) was in flight when this revision started and merged as main
 `cec347c` while it was written (lane HEAD `7338d77`, test round 2 GREEN, `test_r2.md`); RULINGS 145 ordered it before
 the first lane that adds first-line bytes, so every client lane of this file cuts on a parent that holds it. Where it
 changes what this file relies on (cites on `cec347c` marked so):

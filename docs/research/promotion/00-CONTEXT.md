@@ -49,7 +49,7 @@ Read-only reference: `docs/META-PLAN.md` §D (lines ~335-560),
 
 ## 3. Prior research to REUSE (do not redo; re-verify only what your area depends on)
 
-All under `D:/tmp/novel-orch/design/choices/`:
+All under `C:/tmp/novel-orch/design/choices/`:
 - `research_M2.md` — sharing and friends: `shareMessage`/`savePreparedInlineMessage` (Bot API 8.0), `start_param`
   limits, `chat_instance`, Games platform (`setGameScore`), Bot Developer Terms §5.2 (spam, "social growth
   manipulation"), share-card images. TL;DR at lines 13-36.

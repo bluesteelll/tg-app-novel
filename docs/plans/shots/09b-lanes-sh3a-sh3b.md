@@ -24,7 +24,7 @@ then adds the rows. A separate predicate for derived kinds (critique option 2) w
 `:814` reading a sheet as not-an-image (the audio path) between SH3a and SH3b, so it is rejected.
 
 **Carried from SH2 (RULINGS 207):** SH2's cut Q7: a declared catalog-less shot passes `story` and fails `npm run
-assets` until this lane's effective catalog (SH2 merged `7f45dee`; `D:/tmp/novel-orch/carry.md` "SH2 carries").
+assets` until this lane's effective catalog (SH2 merged `7f45dee`; `C:/tmp/novel-orch/carry.md` "SH2 carries").
 
 **Lock (12; rev. 4: − `encode.ts`, − the `src` fixture (both SH3c), + `placeholder.ts`, + `budget.ts`):**
 - `client/src/story/catalog.ts` (namespaces `sheet` / `face` / `talk` in the id lists `:78`, `ASSET_ID_RE` `:390`,

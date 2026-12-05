@@ -5,7 +5,7 @@ export const meta = {
   phases: [ { title: 'Cut' }, { title: 'Critique' }, { title: 'Implement' }, { title: 'Verify' }, { title: 'Fix' } ],
 }
 // Ported from boyko-engine's lane v2 (token economy 2026-10-07). Keep a per-launch copy with the exact args in
-// D:/tmp/novel-orch/embed/<lane>.js + args_<lane>.json (resume replays only a PREFIX of agent calls: new state goes
+// C:/tmp/novel-orch/embed/<lane>.js + args_<lane>.json (resume replays only a PREFIX of agent calls: new state goes
 // ONLY into resumeNote, which feeds the implement stage, so cut/critique stay cached).
 // args: name, branch, base (sha), wt (worktree path), spec (path), lock (files/dirs the lane owns), others (other open
 // lanes + their lock sets), trunk (default 'main'), gates (default: CLAUDE.md gate list), resumeNote, stopAfter
@@ -13,7 +13,7 @@ export const meta = {
 // scoutModel (default 'sonnet': the per-round context-pack scout; owner, 2026-11-16),
 // inlineRoles (default false; true when the session started before the .claude/agents files existed or changed).
 const A = args || {}
-const ORCH = 'D:/tmp/novel-orch/'
+const ORCH = 'C:/tmp/novel-orch/'
 const NAME = A.name || 'NAME-UNSET'
 const BR = A.branch || 'BRANCH-UNSET'
 const BASE = A.base || 'BASE-UNSET'
@@ -27,7 +27,7 @@ const HDR = `LANE ${NAME}. Spec: ${A.spec || 'SPEC-UNSET'}. Rulings: ${ORCH}RULI
 - The ORCHESTRATOR created ${WT} on branch ${BR} from ${BASE} before launch (git worktree add -b ${BR} ${WT} ${BASE}); no stage creates or switches branches. FIRST (cut stage only): confirm ${WT} is on ${BR} (its .git file -> the worktree gitdir's HEAD) and record HEAD; a worktree not on ${BR} is CUT BLOCKED. TRUNK SYNC (developer stages only): if git merge-base --is-ancestor ${TRUNK} HEAD fails, git merge --no-ff ${TRUNK} -m 'merge: ${TRUNK} into ${BR} (trunk sync)', conflicts resolved by editing and keeping both sides (never checkout/restore a side), and say so.
 - Lock set: ${A.lock || 'LOCK-UNSET'}. Other open lanes: ${A.others || 'none'}. A file outside your lock set, or in another open lane's set, is a STOP.
 - Gates: ${GATES}. Dependencies are per worktree (npm ci inside the worktree's client/; cargo builds into the worktree's own target/).
-- TOKEN ECONOMY (CLAUDE.md "Token economy in workflows"): logs stay on disk - read summaries, verdict lines and failure excerpts with rg -n + ranged reads (<= ~200 lines), never whole logs; a gate that can run past ~3 minutes (every cargo build/clippy/test on a cold target, the e2e, a cold npm ci) runs through the GATE KIT D:/tmp/novel-orch/kit/ (read its README.md: launch.ps1 -CmdFile -> wait.sh slices -> summary.sh; quote the VERDICT line + the log's tally lines, never wait.sh's 0 alone; never run_in_background or & for it; past budget the kit kills it; never kill by image name); briefs and reports carry paths, not pasted documents; check tests BY NAME against the expected set (equal counts over different sets, "No test files found", or running 0 tests are a vacuous green).
+- TOKEN ECONOMY (CLAUDE.md "Token economy in workflows"): logs stay on disk - read summaries, verdict lines and failure excerpts with rg -n + ranged reads (<= ~200 lines), never whole logs; a gate that can run past ~3 minutes (every cargo build/clippy/test on a cold target, the e2e, a cold npm ci) runs through the GATE KIT C:/tmp/novel-orch/kit/ (read its README.md: launch.ps1 -CmdFile -> wait.sh slices -> summary.sh; quote the VERDICT line + the log's tally lines, never wait.sh's 0 alone; never run_in_background or & for it; past budget the kit kills it; never kill by image name); briefs and reports carry paths, not pasted documents; check tests BY NAME against the expected set (equal counts over different sets, "No test files found", or running 0 tests are a vacuous green).
 - Git: local commits only, explicit path lists after git diff --cached --stat; authored by the owner - NEVER a Co-Authored-By line or any AI marker, and a commit message never contains the words Claude or Anthropic (call CLAUDE.md 'the project rules'; a commit-msg hook rejects them); never push, --force, --no-verify, -c core.hooksPath=, git checkout or git restore in ANY form (git checkout HEAD -- <file> included), git reset in ANY form (a soft reset plus a new commit is an amend), stash, clean, --amend - in EVERY tree, scratch worktrees included (revert a probe edit by re-writing git show HEAD:<file> and checking git hash-object equals git rev-parse HEAD:<file>, or by removing the scratch tree).
 - Scratch: red-first runs on the parent and every mutation happen in a scratch worktree: git worktree add --detach ${SP}wt-<role> <sha> (its own npm ci / target dir inside it), removed afterwards with git worktree remove ${SP}wt-<role> (no flag; if git refuses, delete the directory and run git worktree prune). Never mutate ${WT} for a probe.
 - YOUR ANSWER is the structured verdict (schema): verdict, report = the path you saved, head = the HEAD sha of the tree you examined, summary = <= 8 lines. The full text lives in the report file, never in the answer. THE REPORT FILE IS REQUIRED: the next stage reads it from disk, so a general note against writing report files does not apply to the path this brief names.

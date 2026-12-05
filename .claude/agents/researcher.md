@@ -16,7 +16,7 @@ facts, not on memory.
 memory or from the repo is incomplete - say so as STOPPED rather than return it as DONE.
 
 **Write is for reports only.** Save your report to the path your brief names (or under
-`D:/tmp/novel-orch/<lane>/`); never edit the repository - you find and describe; others decide and change code.
+`C:/tmp/novel-orch/<lane>/`); never edit the repository - you find and describe; others decide and change code.
 
 **Deliverable:** the first line of your answer is your verdict - `DONE` (the scope is answered, gaps listed) or
 `STOPPED: <reason>` (the scope is ambiguous, contradicts CLAUDE.md, or no reliable source exists). Subagents cannot

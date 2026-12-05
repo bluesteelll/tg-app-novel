@@ -20,14 +20,14 @@ every sum, headroom and verdict is §11.1's. Where §11.1's PPL rows read other 
 are the input (one owner per term) and the difference is R-E31's correction for the docs lane, never a second total
 and never a STOP. The bases (MEASURED) are the same bytes §11.1 uses ([engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13)), kept here for the cuts.
 
-**Bases, MEASURED.** Main `a5f887b` (`D:/tmp/novel-orch/m3s-memory-half-paid/merge/build.log:92-100`; brotli q11, KB =
+**Bases, MEASURED.** Main `a5f887b` (`C:/tmp/novel-orch/m3s-memory-half-paid/merge/build.log:92-100`; brotli q11, KB =
 1000 B): entry closure 38.7 / 40.0, engine closure 215.0 / 230.0, JS before the first line 258.8 / 270.0 (defined there
 as "entry + engine closures + meta controller chunk"), explore-ui 4.9 / 16.0, meta controller 5.1 / 6.0, all JS 271.6 /
 305.0; to the byte (LFL's tester on main `df0e12c` = `a5f887b` + docs only, `budget.ts`'s own evaluate,
-`D:/tmp/novel-orch/lfl-first-line/test_r2.md:63-69`): entry **38,687**, engine **215,015**, first line **258,823**, meta
+`C:/tmp/novel-orch/lfl-first-line/test_r2.md:63-69`): entry **38,687**, engine **215,015**, first line **258,823**, meta
 controller 5,121, all JS **271,638** B. **With LFL** (its newest report, test round 2 GREEN at lane HEAD `7338d77`,
 the same table; merged as main `cec347c`, whose merge build shows the same rows rounded,
-`D:/tmp/novel-orch/lfl-first-line/merge/build.log:92-100`: 39.0, 215.1, 254.0, 5.1, 271.9): entry **38,952** (+265),
+`C:/tmp/novel-orch/lfl-first-line/merge/build.log:92-100`: 39.0, 215.1, 254.0, 5.1, 271.9): entry **38,952** (+265),
 engine **215,052** (+37), first line **254,004** (-4,819; the row's definition becomes "entry + engine closures": the
 meta controller chunk leaves it), meta controller 5,109, all JS **271,939** (+301). (Round 1's figures, 39,012 /
 254,036 / 271,949 at `58c2226`, `test_r1.md:54-58`, are superseded by round 2's.) The LIMITs are
@@ -77,7 +77,7 @@ and its difference against §11.1's "with R-E36" rows is **0** on all four ledge
 [engine §14.2 Answers to per-player.md §12](../engine/14-interface-requests.md#142-answers-to-per-playermd-12) as read: "Taken under §11.1's own rule"; Ledger 1 [engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13), Ledger 3 [engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13), Ledger 4 [engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13)).
 **LRB** merged as `3c62a86` after reconcile r3 (`.git/refs/heads/main`); its merge build reads entry 39.0, engine
 215.1, first line 254.1, meta controller 5.2, all JS 272.1 KB br (MEASURED, rounded,
-`D:/tmp/novel-orch/lrb-reload-bounds/merge/build.log:92-100`; no byte table exists, `lrb-reload-bounds/test_r2.md:60`).
+`C:/tmp/novel-orch/lrb-reload-bounds/merge/build.log:92-100`; no byte table exists, `lrb-reload-bounds/test_r2.md:60`).
 **Adoption (main `3c62a86`, docs-adopt; RULINGS 158):** LRB merged as `3c62a86`; the adoption measured it
 (`docs-adopt/measure-bytes.txt`, `budget.ts`'s own evaluate on a scratch build): entry 38,988, engine 215,087, first line
 254,075, meta controller 5,242, all JS 272,130 B (MEASURED). [engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13) is re-based on these bytes (critique_engine_r2 m1), so the

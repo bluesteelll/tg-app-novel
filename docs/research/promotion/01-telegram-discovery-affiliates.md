@@ -488,5 +488,5 @@ the search-result summary; page not opened separately); pointer.
 [31] https://kod.ru/icons-telegram-mini-apps — home-screen shortcuts, 2024-12-29 (updated 2025-05-23); CLAIMED.
 [32] https://adsgram.ai/blog/adsgram/vsyo-o-telegram-apps-center — AdsGram on tApps Center, 2024-12-15; CLAIMED.
 [33] https://core.telegram.org/api/links — referral link formats, Main Mini App links; read 2026-10-31; primary.
-Prior research reused: D:/tmp/novel-orch/design/choices/research_M4.md §2c (lines 131-155),
-D:/tmp/novel-orch/design/choices/research_M2.md (Games, `web_app` button scope).
+Prior research reused: C:/tmp/novel-orch/design/choices/research_M4.md §2c (lines 131-155),
+C:/tmp/novel-orch/design/choices/research_M2.md (Games, `web_app` button scope).

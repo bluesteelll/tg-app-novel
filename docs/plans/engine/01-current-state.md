@@ -34,7 +34,7 @@
 | Arch: pure-world files (`client/src/arch.test.ts:96-137`), lazy dirs (`:144-150`), `import-gsap` only in `scene/executor.ts` (`:164-165`), `texture-create` (`:176-177`), `ui-imports` (`:170-171`, `:610-614`), tests outside the scan (`:838`), registry pin (`:929-932`) | |
 | Reduced motion read once at boot | `client/src/app/boot.ts:276` |
 | UI controls today (every `onclick`) | §8.2 table |
-| MEASURED rows at `48bc82a`: entry 38.9 / 40.0, engine 214.2 / 230.0, first line 257.2 / 270.0, puzzle-type 1.6 / 8.0, puzzle-host 2.5 / 10.0, explore-ui 4.9 / 16.0 KB br; world ch1 1.7 KB br, raw 10.8 KB; room-set study 18.8, hall 16.9 MiB | `D:/tmp/novel-orch/lfu3-client-followups/k/final-build.log:92-97`, `:120`, `:170-172` (the tree equals `48bc82a`, RULINGS 121) |
+| MEASURED rows at `48bc82a`: entry 38.9 / 40.0, engine 214.2 / 230.0, first line 257.2 / 270.0, puzzle-type 1.6 / 8.0, puzzle-host 2.5 / 10.0, explore-ui 4.9 / 16.0 KB br; world ch1 1.7 KB br, raw 10.8 KB; room-set study 18.8, hall 16.9 MiB | `C:/tmp/novel-orch/lfu3-client-followups/k/final-build.log:92-97`, `:120`, `:170-172` (the tree equals `48bc82a`, RULINGS 121) |
 | ch1: 11 hotspots, 2 puzzles; its section proves at 406 states | `story/ch1/world.json` (11 `"kind"`), `RULINGS.md:1198` (MEASURED) |
 | One hint tier price for every puzzle | `server/src/catalog.rs:516` (`spend.hint_tier`) |
 | (round 3) App's frame layer is a full-bleed `.layer` after the stage layer, inert only under OWN / META overlays; the explore sheets are children of ExploreView inside the stage layer; no `pointer-events` rule exists in either | `App.svelte:24-26`, `:34`, `:103-115`, `:294-297`; `ui/explore/ExploreView.svelte:41-82` |

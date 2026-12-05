@@ -435,5 +435,5 @@ items listed under Gaps were not searched. Pages I fetched directly after that p
 [34] https://github.com/ton-play/playdeck-integration-guide/wiki — PlayDeck wiki; last edited 2025-02-03; vendor.
 [35] https://telemetr.me/research2025/user/ — Telemetr survey of Russian-speaking Telegram users; 2025, no method; CLAIMED.
 [36] https://3dnews.ru/1117896/telegram-v-yanvare-vpervie-oboshel-youtube-po-mesyachnomu-ohvatu — Mediascope Jan 2025 reach 90.6 M; 2025-02-07; press.
-[37] D:/tmp/novel-orch/design/choices/research_M2.md — prior project research: `startapp`/`start_param` (no official charset/length); read 2026-10-31.
+[37] C:/tmp/novel-orch/design/choices/research_M2.md — prior project research: `startapp`/`start_param` (no official charset/length); read 2026-10-31.
 Pointers, not opened: sravni.ru and novayagazeta.eu (2026-02-10, RKN restricts Telegram); ppc.world (Yandex Direct Telegram exchange, 2025); techora.ru (Feb 2026 CPM cut); habr.com/en/articles/912204 (bot ads for bots with 1000+ users).
