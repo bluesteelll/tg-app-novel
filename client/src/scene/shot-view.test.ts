@@ -8,7 +8,7 @@ import type { Box, CastRig, Member, MotionSet, ShotRig } from '../story/shots.ts
 import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../story/staging.ts';
 import type { SceneSnapshot } from './executor.ts';
 import { backdropPlacement } from './layout.ts';
-import { camFraming, chapterRigs, faceLayers, overscan, restFraming, shotSlots, slack, zoomRange } from './shot-view.ts';
+import { camFraming, chapterRigs, driveWorld, faceLayers, overscan, restFraming, shotSlots, slack, zoomRange } from './shot-view.ts';
 import type { StageXform } from './shot-view.ts';
 
 // Fixture rigs as the manifest decoder types them; the brands are earned by the decoder in production.
@@ -332,4 +332,35 @@ test('shot-view: a push with no zoom range pans to its target inside the slack',
   expect(d.y).toBe(0);
   expect(d0.y).toBeLessThan(-1);
   expectInside(d, desk, '787 x 1400');
+});
+
+// The drive's world part (05a §5.4, lane SH8 C2): the g0 share of c(t), never past the slack of the framing it is
+// drawn at, so the far content never uncovers an edge.
+test('shot-view: the world part of the drive stays inside the slack', () => {
+  const c: readonly [number, number] = [8, 5];
+  for (const { stage, r, half } of TABLE) {
+    for (const x of [restFraming(CU, stage, r, half), camFraming(CU, stage, r, half, { kind: 'pan', to: 'left' })]) {
+      const { sx, sy } = slack(CU, stage, x);
+      const at = `${stage.w} x ${stage.h} at ${r}`;
+      for (const g0 of [0.4, 0]) {
+        for (const sign of [1, -1]) {
+          const w = driveWorld(CU, stage, x, [sign * c[0], sign * c[1]], g0);
+          expect(Math.abs(w.x), at).toBeLessThanOrEqual(sx + 1e-9);
+          expect(Math.abs(w.y), at).toBeLessThanOrEqual(sy + 1e-9);
+          // Inside the slack it is exactly the g0 share of c(t).
+          expect(w.x, at).toBeCloseTo(Math.min(sx, Math.max(-sx, g0 * sign * c[0])), 12);
+          expect(w.y, at).toBeCloseTo(Math.min(sy, Math.max(-sy, g0 * sign * c[1])), 12);
+        }
+      }
+    }
+  }
+  // A room's framing is cover() exactly: the axis the cover decides has no slack, so nothing moves on it.
+  const room = rig('room');
+  const stage = { w: 390, h: 844 };
+  const rest = restFraming(room, stage, 2, false);
+  const { sx, sy } = slack(room, stage, rest);
+  expect(Math.min(sx, sy)).toBe(0);
+  const w = driveWorld(room, stage, rest, c, 0.4);
+  expect(Math.min(Math.abs(w.x), Math.abs(w.y))).toBe(0);
+  expect(Math.max(Math.abs(w.x), Math.abs(w.y))).toBeCloseTo(Math.min(Math.max(sx, sy), 3.2), 12);
 });

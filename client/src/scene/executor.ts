@@ -201,6 +201,11 @@ export type ExecutorDeps<T> = {
    * motion keep their time. Never through `instant`, which would end every transition.
    */
   reduced?: boolean;
+  /**
+   * Whether the loop is frozen (SH8, H4): read at every drive registration and at every reconcile; absent means not
+   * frozen. The executor cannot read the loop's own flag - `addAmbient` adds a source and only then modes it.
+   */
+  frozen?(): boolean;
 };
 type Rigs = ReadonlyMap<BgId, ShotRig> | null;
 
@@ -384,6 +389,8 @@ type MotionGroup<T> = {
   readonly animator: FaceAnimator;
   off: () => void;
 };
+/** A shot's drive (SH8, 05a §5.4): its source's removal from the loop, for the shot root whose groups keep it alive. */
+type ShotDrive<T> = { readonly root: BackdropView<T>; readonly off: () => void };
 /** A group is built only with its eyes and brows (C3); the joint pair and the mouths are drawn when live. */
 const REQUIRED: ReadonlySet<MotionPlan['role']> = new Set(['accent', 'blink.half', 'blink.closed']);
 /** A planned motion member whose own slot's record is live, with its frame. */
@@ -708,12 +715,56 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     g.off();
     g.members.forEach((m) => destroyView(m.view));
     adapter.dropGroup(g.node);
+    // The shot's drive goes when its last group does.
+    reconcileDrive(g.root);
   };
   const dropMotionOf = (v: BackdropView<T>): void => {
     for (const g of [...groups.values()]) {
       if (g.root === v) {
         dropMotion(g);
       }
+    }
+  };
+
+  // The drive (lane SH8, 05a §5.4): one source per shot whose rig carries a cast, refcounted on the shot's live motion
+  // groups. It is made with the shot's first group, after that group's own face source, and dropped with the last one;
+  // while the loop is frozen none is made, and a live -> frozen flip drops it at the next sync (H4, H8).
+  const drives = new Map<BackdropView<T>, ShotDrive<T>>();
+  const hasLiveGroup = (root: BackdropView<T>): boolean => [...groups.values()].some((g) => g.root === root);
+  const dropDrive = (root: BackdropView<T>): void => {
+    const have = drives.get(root);
+    if (have !== undefined) {
+      drives.delete(root);
+      have.off();
+    }
+  };
+  /**
+   * The drive's source: a `'stage'` source whose next change is never due (no discrete timer, M3) and that reports no
+   * pixel change when the loop's mode changes (H8: between a live -> frozen flip and the next sync nothing steps). It
+   * asks for no frame of its own while it has nothing to write - the plate mesh (C4) and the depth nodes (C6) are what
+   * it writes - so a sync that changes no pixel still draws none.
+   */
+  const driveSource = (): AmbientSource => ({
+    layer: 'stage',
+    continuous: () => false,
+    step: () => {},
+    nextChangeMs: () => null,
+    setMode: () => false,
+  });
+  /** The refcount and the frozen flag: at 0, or under a frozen loop, the drive goes; at 1 or more without one it is made. */
+  const reconcileDrive = (root: BackdropView<T>): void => {
+    if (!hasLiveGroup(root) || deps.frozen?.() === true) {
+      dropDrive(root);
+      return;
+    }
+    if (!drives.has(root)) {
+      drives.set(root, { root, off: loop.addAmbient(driveSource()) });
+    }
+  };
+  /** Every drive, with the stage it was made on (`rebind`): the new stage's sync makes the live shot's own. */
+  const dropDrives = (): void => {
+    for (const root of [...drives.keys()]) {
+      dropDrive(root);
     }
   };
   /**
@@ -798,6 +849,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     let node: GroupRef | null = null;
     const members: MotionMember<T>[] = [];
     let off = (): void => {};
+    let built: MotionGroup<T> | null = null;
     try {
       const x = motionExpr(shot, char);
       const drawn = x === null ? null : liveMotion(shot, char, x);
@@ -825,6 +877,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
       }
       const g: MotionGroup<T> = { root, char, expr: x, node: made, members, animator, off: () => {} };
+      built = g;
       const source: AmbientSource = {
         layer: 'stage',
         continuous: () => false,
@@ -835,8 +888,18 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       off = loop.addAmbient(source);
       g.off = off;
       groups.set(char, g);
+      // The shot's drive comes with its first group, after that group's own face source: a throw here is a second
+      // throw point, so the catch takes the group out of `groups` again.
+      reconcileDrive(root);
     } catch (e) {
       off();
+      if (built !== null && groups.get(char) === built) {
+        groups.delete(char);
+        // The drive goes only when this leaves the shot with no live group; a catch never makes one.
+        if (!hasLiveGroup(root)) {
+          dropDrive(root);
+        }
+      }
       members.forEach((m) => destroyView(m.view));
       if (node !== null) {
         adapter.dropGroup(node);
@@ -899,6 +962,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         buildMotion(root, shot, m.char, k);
       }
     }
+    // The drive against the groups this sync left: a live -> frozen flip drops it here.
+    reconcileDrive(root);
   };
 
   // Placement in the current stage size (layout.ts): backdrops cover ROOM_SOURCE, props take the same transform. An
@@ -1845,6 +1910,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         g.off();
       }
       groups.clear();
+      dropDrives();
       adapter = a;
       fxAlpha = 0;
       // The new stage's world is at identity.

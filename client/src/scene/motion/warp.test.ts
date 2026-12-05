@@ -6,7 +6,8 @@ import { expect, test } from 'vitest';
 
 import type { Box, CastRig, Member, ShotRig } from '../../story/shots.ts';
 import type { CharId, ExprId } from '../../story/staging.ts';
-import { IDENTITY, PLATE_COLS, PLATE_ROWS, REST_HEAD, REST_IDLE, apply, figureWeight, groupAffine, isIdentity, latticeOffsets, meshOffset, plateauVertices, vertexAt, warpFields, warpOffset } from './warp.ts';
+import { restFraming } from '../shot-view.ts';
+import { DRIVE_CG, DRIVE_ROOM, DRIVE_SHOT, IDENTITY, PLATE_COLS, PLATE_ROWS, REST_HEAD, REST_IDLE, apply, borderShift, driveCenter, elementShift, figureWeight, groupAffine, isIdentity, latticeOffsets, layerPart, meshOffset, plateauVertices, sourceShift, vertexAt, warpFields, warpOffset, worldPart } from './warp.ts';
 import type { Affine, WarpFields, WarpMotion } from './warp.ts';
 
 const PLATE = { w: 1080, h: 2048 };
@@ -263,4 +264,75 @@ test('warp: every motion ends at the identity', () => {
     // The identity is the affine every motion returns to.
     expect(isIdentity(IDENTITY)).toBe(true);
   }
+});
+
+// The drive (docs/plans/shots §5.4, lane SH8 C2): c(t) in CSS px, an element's share of it by depth, the source px a
+// plate vertex takes, and the border clamp that keeps an edge covered.
+
+/** Two shifts are the same shift. */
+function near(got: readonly [number, number], want: readonly [number, number]): void {
+  expect(got[0]).toBeCloseTo(want[0], 12);
+  expect(got[1]).toBeCloseTo(want[1], 12);
+}
+
+test('warp: the drive moves the nearest layer by A and the far layer by g0 · A', () => {
+  // The two axes peak a quarter of their own period in: 11 s across, 13 s down.
+  expect(driveCenter(DRIVE_SHOT, 2_750)[0]).toBeCloseTo(DRIVE_SHOT.ax, 12);
+  expect(driveCenter(DRIVE_SHOT, 3_250)[1]).toBeCloseTo(DRIVE_SHOT.ay, 12);
+  // A room's amplitude is half as large; a CG has the shot's.
+  expect(driveCenter(DRIVE_ROOM, 2_750)[0]).toBeCloseTo(4, 12);
+  expect(driveCenter(DRIVE_ROOM, 3_250)[1]).toBeCloseTo(3, 12);
+  expect(driveCenter(DRIVE_CG, 2_750)[0]).toBeCloseTo(8, 12);
+  for (const t of [0, 2_750, 3_250, 9_100]) {
+    const c = driveCenter(DRIVE_SHOT, t);
+    // The nearest layer (n = 1) takes the whole of c(t); the far one (n = 0) its g0 share.
+    near(elementShift(DRIVE_SHOT, c, 1), c);
+    near(elementShift(DRIVE_SHOT, c, 0), [c[0] * 0.4, c[1] * 0.4]);
+    near(worldPart(DRIVE_SHOT, c), [c[0] * 0.4, c[1] * 0.4]);
+    near(layerPart(DRIVE_SHOT, c, 1), [c[0] * 0.6, c[1] * 0.6]);
+    // The world's part and the layer's own part add up to the element's whole shift.
+    near(elementShift(DRIVE_SHOT, c, 0.5), [c[0] * 0.7, c[1] * 0.7]);
+  }
+  // A CG has no grid: every element is the far one and the world takes it all.
+  const cg = driveCenter(DRIVE_CG, 2_750);
+  near(elementShift(DRIVE_CG, cg, 0), cg);
+  near(layerPart(DRIVE_CG, cg, 1), [0, 0]);
+  // A room's far layer does not move: the world stays at rest and each layer takes its own depth's share.
+  const room = driveCenter(DRIVE_ROOM, 2_750);
+  near(elementShift(DRIVE_ROOM, room, 0), [0, 0]);
+  near(elementShift(DRIVE_ROOM, room, 1), room);
+});
+
+test("warp: the drive's amplitude is the same in CSS px at resolution 1 and 2", () => {
+  // The framing's k is the CSS px a source px shows at; the render resolution is device px per CSS px and never
+  // enters an amplitude given in CSS px (05a §5.4's table: 8 x 5 CSS px is 16 x 10 device px at r 2).
+  const c = driveCenter(DRIVE_SHOT, 2_750);
+  const own = layerPart(DRIVE_SHOT, c, 1);
+  for (const stage of [{ w: 390, h: 844 }, { w: 787, h: 1400 }]) {
+    for (const r of [1, 2]) {
+      const k = restFraming(SOLO, stage, r, false).k;
+      const src = sourceShift(own, k * r, r);
+      near([src[0] * k, src[1] * k], own);
+      near([src[0] * k * r, src[1] * k * r], [own[0] * r, own[1] * r]);
+    }
+  }
+});
+
+test('warp: border vertices clamp to the slack of their axis', () => {
+  // The desktop row of 05a §5.4's table: 6 x 35.5 CSS px of slack per side.
+  const slack = { sx: 6, sy: 35.5 };
+  const world = worldPart(DRIVE_SHOT, [8, 5]);
+  const own = layerPart(DRIVE_SHOT, [8, 5], 1);
+  // An interior vertex takes its own part as it is.
+  near(borderShift(own, world, [540, 1024], PLATE, slack), own);
+  // The left edge clamps x: the whole shift (3.2 + 4.8 = 8) stops at the 6 px of slack; y is not that vertex's axis.
+  near(borderShift(own, world, [0, 1024], PLATE, slack), [slack.sx - world[0], own[1]]);
+  // The bottom edge clamps y only, and 2 + 3 is inside 35.5, so it stays its own part.
+  near(borderShift(own, world, [540, 2048], PLATE, slack), own);
+  // A slack smaller than the world's own part still holds the whole shift: the vertex takes back what the world gave.
+  near(borderShift(own, world, [1080, 1024], PLATE, { sx: 2, sy: 35.5 }), [2 - world[0], own[1]]);
+  // A room's cover axis has no slack at all: nothing moves on it.
+  near(borderShift(own, world, [0, 1024], PLATE, { sx: 0, sy: 12 }), [-world[0], own[1]]);
+  // A corner clamps on both axes.
+  near(borderShift(own, world, [0, 2048], PLATE, { sx: 6, sy: 4 }), [slack.sx - world[0], 4 - world[1]]);
 });

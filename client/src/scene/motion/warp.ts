@@ -306,3 +306,86 @@ export function meshOffset(offsets: Float32Array, plate: { readonly w: number; r
   }
   return [o11x + (1 - fx) * (o01x - o11x) + (1 - fy) * (o10x - o11x), o11y + (1 - fx) * (o01y - o11y) + (1 - fy) * (o10y - o11y)];
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The drive (05a §5.4): c(t) in CSS px on the loop's continuous clock, an element's share of it by depth, the source
+// px a plate vertex takes, and the border clamp that keeps an edge covered. No clock of its own: the executor reads
+// the loop's `tc` and hands it here.
+
+/** A shot's drive values: the amplitude in CSS px, and the far layer's share `g0` of it. */
+export type Drive = { readonly ax: number; readonly ay: number; readonly g0: number };
+/** Dialogue shots and inserts. */
+export const DRIVE_SHOT: Drive = { ax: 8, ay: 5, g0: 0.4 };
+/** Rooms and views, during explore and in events. */
+export const DRIVE_ROOM: Drive = { ax: 4, ay: 3, g0: 0 };
+/** A CG: no grid, so every element is the far one and the world takes the whole drive. */
+export const DRIVE_CG: Drive = { ax: 8, ay: 5, g0: 1 };
+
+/** c(t) in CSS px: the two axes breathe on their own periods, 11 s and 13 s, on the loop's `tc`. */
+export function driveCenter(d: Drive, tc: number): readonly [number, number] {
+  return [d.ax * Math.sin((2 * Math.PI * tc) / 11_000), d.ay * Math.sin((2 * Math.PI * tc) / 13_000)];
+}
+
+/** The world's own part of the drive, in CSS px: g0 · c(t). */
+export function worldPart(d: Drive, c: readonly [number, number]): readonly [number, number] {
+  return [c[0] * d.g0, c[1] * d.g0];
+}
+
+/** An element's own part at normalised depth `n`, in CSS px: (1 - g0) · n · c(t). */
+export function layerPart(d: Drive, c: readonly [number, number], n: number): readonly [number, number] {
+  const share = (1 - d.g0) * n;
+  return [c[0] * share, c[1] * share];
+}
+
+/** An element's whole shift at depth `n`, in CSS px: c(t) · (g0 + (1 - g0) · n) - the world's part and its own. */
+export function elementShift(d: Drive, c: readonly [number, number], n: number): readonly [number, number] {
+  const share = d.g0 + (1 - d.g0) * n;
+  return [c[0] * share, c[1] * share];
+}
+
+/**
+ * A CSS px shift as the source px a plate vertex takes: the stage shows a source px over `devPerSource` device px and
+ * a CSS px over `resolution` device px, so s = devPerSource / resolution (05a §5.6). An amplitude given in CSS px
+ * never becomes device px: 8 x 5 CSS px is 16 x 10 device px at r 2.
+ */
+export function sourceShift(css: readonly [number, number], devPerSource: number, resolution: number): readonly [number, number] {
+  const s = devPerSource / resolution;
+  return [css[0] / s, css[1] / s];
+}
+
+/**
+ * A plate vertex's own parallax in CSS px, with the border clamp of 05a §5.4: a vertex on the plate's left or right
+ * edge keeps its whole x shift - the world's `world` part and its own - inside the x slack, one on the top or bottom
+ * edge its y shift inside the y slack (0 on a room's cover axis); an interior vertex takes its own part as it is.
+ */
+export function borderShift(
+  own: readonly [number, number],
+  world: readonly [number, number],
+  at: readonly [number, number],
+  plate: { readonly w: number; readonly h: number },
+  slack: { readonly sx: number; readonly sy: number },
+): readonly [number, number] {
+  const keep = (part: number, moved: number, room: number): number => Math.min(room, Math.max(-room, moved + part)) - moved;
+  return [at[0] <= 0 || at[0] >= plate.w ? keep(own[0], world[0], slack.sx) : own[0], at[1] <= 0 || at[1] >= plate.h ? keep(own[1], world[1], slack.sy) : own[1]];
+}
+
+/** A rig's depth grid: 13 x 24 u8 values, rows top to bottom (`ShotRig.depth`, base64). */
+export const DEPTH_COLS = 13;
+export const DEPTH_ROWS = 24;
+
+/** The bytes of a rig's base64 depth grid. */
+export function depthGrid(depth: string): Uint8Array {
+  return decodeBase64(depth);
+}
+
+/** The grid's bilinear read at a plate point, as n in [0, 1] (assets/shots.ts `depthAt`, re-implemented here). */
+export function depthAt(grid: Uint8Array, plate: { readonly w: number; readonly h: number }, x: number, y: number): number {
+  const gx = Math.min(1, Math.max(0, x / plate.w)) * (DEPTH_COLS - 1);
+  const gy = Math.min(1, Math.max(0, y / plate.h)) * (DEPTH_ROWS - 1);
+  const i = Math.min(Math.floor(gx), DEPTH_COLS - 2);
+  const j = Math.min(Math.floor(gy), DEPTH_ROWS - 2);
+  const fx = gx - i;
+  const fy = gy - j;
+  const v = (c: number, r: number): number => grid[r * DEPTH_COLS + c] ?? 0;
+  return ((1 - fx) * (1 - fy) * v(i, j) + fx * (1 - fy) * v(i + 1, j) + (1 - fx) * fy * v(i, j + 1) + fx * fy * v(i + 1, j + 1)) / 255;
+}

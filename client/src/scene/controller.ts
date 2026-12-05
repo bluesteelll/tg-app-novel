@@ -454,6 +454,8 @@ export type SceneHolds = {
   /** True when the held pause changed. */
   resume(): boolean;
   paused(): boolean;
+  /** Whether the held animation is frozen (SH8's drive reads it at every registration and reconcile). */
+  frozen(): boolean;
   setCovered(reason: CoverReason, on: boolean): void;
   setAnimation(a: { readonly frozen?: boolean; readonly reduced?: boolean }): void;
   attach(loop: HeldLoop): void;
@@ -483,6 +485,7 @@ export function createSceneHolds(): SceneHolds {
       return true;
     },
     paused: () => paused,
+    frozen: () => frozen,
     setCovered(reason, on) {
       if (on) {
         covers.add(reason);
@@ -885,6 +888,7 @@ export function createSceneController(): SceneController {
         ...windowDeps(scheduler),
         wantMotion: () => loader.want(),
         reduced: o.reducedMotion === true,
+        frozen: () => holds.frozen(),
       });
       if (motion !== null) {
         executor.setMotion(motion);

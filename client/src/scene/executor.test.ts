@@ -319,7 +319,7 @@ function harness(
   shots?: { rigs(): ReadonlyMap<BgId, ShotRig> | null; half(): boolean },
   seat?: Pick<ExecutorDeps<Tex>, 'swapped' | 'released'>,
   targets?: 'draw' | 'refuse',
-  extra?: Pick<ExecutorDeps<Tex>, 'wantMotion' | 'reduced'>,
+  extra?: Pick<ExecutorDeps<Tex>, 'wantMotion' | 'reduced' | 'frozen'>,
 ) {
   const freed = new Set<Tex>();
   const stage = recordingStage(size, freed, targets);
@@ -3370,7 +3370,7 @@ test('executor: a shot built before the motion kit shows rest faces and gains it
   // O1: the logical stage's motion slot is taken now, once for both faces, and each face gains its group and source.
   expect(h.loadsOf('sheet/lamp')).toBe(1);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   expect(faces.map((f) => f.set.talk.length)).toEqual([1, 1]);
   // Built hidden (A15): the rest's members from the sheet's record and the mouth from the talk file.
   expect(membersOf(h, 'ally').map((m) => [m.frame, m.alpha])).toEqual(ALLY_REST.map((f) => [f, 0]));
@@ -3393,7 +3393,7 @@ test('executor: a shot built before the motion kit shows rest faces and gains it
   g.ex.setMotion(fakeKit().kit);
   await flush();
   expect(motionNodes(g).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   g.ex.destroy();
 });
 
@@ -3403,14 +3403,14 @@ test("executor: a face's animator leaves with its shot", async () => {
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // A cut: the old shot's groups go with its root; the new shot's one face gains its own.
   h.log.length = 0;
   await h.ex.apply([bg('lamp_cu', 'cut')], NOW);
   await flush();
   expect(h.log.indexOf('drop:motion:ally')).toBeLessThan(h.log.indexOf('drop:bg/lamp'));
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally']);
-  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(d.loop.stats().ambientSources).toBe(2);
   // A legacy bg: no shot, no face, no source.
   await h.ex.apply([scene('cafe', 'cut')], NOW);
   await flush();
@@ -3546,7 +3546,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // The production order (W2): a failed revive with no rebind (a restored context), then the flow's reacquire, before
   // the resume frame: no group sprite stays over the ended record, and the sources go.
   await failOnRevive(h, 'sheet/lamp');
@@ -3559,7 +3559,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   expect(h.loadsOf('sheet/lamp')).toBe(2);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
   expect(membersOf(h, 'ally').filter((m) => m.node.tex !== null && h.freed.has(m.node.tex))).toEqual([]);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // While a batch still waits on its loads (the groups' own sync waits for its end), the reacquire still takes them off
   // at once.
   const go = h.deferLoad('face/lamp/ally/smile');
@@ -3598,7 +3598,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   const fresh = recordingStage(S390, g.freed);
   g.ex.rebind(fresh.adapter);
   expect(fresh.liveNodes().filter((x) => x.role === 'node').map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   // Arm: a relayout keeps the group and its source, and its members move with the root's framing.
   const member = fresh.liveNodes().find((x) => x.role === 'sprite' && x.tex?.url.endsWith('#300,0,80,30') === true);
   const box = member === undefined ? undefined : fresh.worldBox(member);
@@ -3606,7 +3606,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   g.ex.relayout();
   expect(member?.alive).toBe(true);
   expect(member === undefined ? undefined : fresh.worldBox(member)).not.toEqual(box);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   // Arm: a rebind after a failed revive of the sheet leaves no group, and no source.
   await failOnRevive(g, 'sheet/lamp');
   const other = recordingStage(S390, g.freed);
@@ -3618,7 +3618,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
 
 test("executor: frozen holds a face's motion and leaves a camera move, a cut and a dissolve running", async () => {
   const d = drivenLoop();
-  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw', { frozen: () => true });
   const { kit, faces } = fakeKit();
   h.ex.setMotion(kit);
   d.loop.setAnimation({ frozen: true });
@@ -3696,7 +3696,7 @@ test('executor: a failed kit is retried at the next shot build, at most 3 times 
   await flush();
   expect([imports, loader.state()]).toEqual([5, 'ready']);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // With the kit, a shot build asks for nothing more.
   await h.ex.apply([scene('lamp_cu', 'cut')], NOW);
   await flush();
@@ -3870,7 +3870,7 @@ test("executor: a face's mouths join its group when its talk file lands after th
     expect.soft(membersOf(h, 'ally').map((m) => [m.frame, m.alpha]), '(a) the mouth after the landing').toEqual(ALLY_REST.map((f) => [f, 0]));
     expect.soft(counts(faces), '(a) a new face for ally, the stranger kept').toEqual([0, 1, 1]);
     expect.soft(d.loop.stats().frames - drawn, '(a) the dropped member drawn away').toBe(1);
-    expect(d.loop.stats().ambientSources).toBe(2);
+    expect(d.loop.stats().ambientSources).toBe(3);
     // A whole group is not rebuilt by a later sync.
     h.ex.relayout();
     await flush();
@@ -3961,7 +3961,7 @@ test("executor: a build that throws on one face's part still takes another chang
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 2]);
+  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 3]);
   throwOn(h, 'face/lamp/ally/smile');
   await applyFailing(h, [face('ally', 'smile'), face('stranger', 'smile')]);
   expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([[], 0]);
@@ -3977,7 +3977,7 @@ test('executor: a batch end between a failed revive and its reacquire drops the 
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 2]);
+  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 3]);
   await failOnRevive(h, 'sheet/lamp');
   // No reacquire yet: the pass has not settled.
   await h.ex.apply([face('stranger', 'neutral')], { instant: true });
@@ -3993,7 +3993,7 @@ test('executor: the kit landing and a talk landing ask for no frame when no memb
   // The kit lands under frozen over a drawn shot: its groups are built and held.
   {
     const d = drivenLoop();
-    const h = harness(S390, d.loop, MOTION);
+    const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => true });
     d.loop.setAnimation({ frozen: true });
     await h.ex.apply([scene('lamp', 'cut')], NOW);
     await flush();
@@ -4009,7 +4009,7 @@ test('executor: the kit landing and a talk landing ask for no frame when no memb
   // live before the face's first change).
   for (const frozen of [true, false]) {
     const d = drivenLoop();
-    const h = frozen ? harness(S390, d.loop, MOTION, undefined, 'draw') : harness(S390, d.loop, MOTION);
+    const h = frozen ? harness(S390, d.loop, MOTION, undefined, 'draw', { frozen: () => true }) : harness(S390, d.loop, MOTION);
     const { kit, faces } = fakeKit();
     h.ex.setMotion(kit);
     if (frozen) {
@@ -4163,7 +4163,7 @@ test('executor: a throw in the motion path leaves its face at rest and settles e
       const b = track(h.ex.apply([], NOW));
       await flush();
       expect.soft([a.done, b.done], '(a) both batches settled').toEqual([true, true]);
-      expect.soft([motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(a) the groups').toEqual([['motion:stranger'], 1]);
+      expect.soft([motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(a) the groups').toEqual([['motion:stranger'], 2]);
       expect.soft(logged(from), '(a) the log').toEqual(["scene: ally's motion was not built"]);
       h.ex.destroy();
     }
@@ -4202,7 +4202,7 @@ test('executor: a throw in the motion path leaves its face at rest and settles e
       const a = track(h.ex.apply([scene('lamp', 'cut')], NOW));
       await flush();
       h.ex.talk('ally' as CharId);
-      expect.soft([a.done, motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(c) the groups').toEqual([true, ['motion:stranger'], 1]);
+      expect.soft([a.done, motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(c) the groups').toEqual([true, ['motion:stranger'], 2]);
       expect.soft(faces.map((f) => f.talks), '(c) the talk').toEqual([[], [{ on: false }]]);
       expect.soft(logged(from), '(c) the log').toEqual(["scene: ally's motion was not built"]);
       h.ex.destroy();
