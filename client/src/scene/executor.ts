@@ -55,6 +55,11 @@ export type SpriteRef = { readonly sprite: number };
 /** An adapter-owned container: one character's sprites (≤ 2 during an expression swap), or a node of an anchor. */
 export type GroupRef = { readonly group: number };
 /**
+ * An adapter-owned plate mesh (SH8, shots §5.6): `write` takes every lattice vertex's offset in plate px - x then y, index
+ * j x cols + i - on top of the mesh's rest positions.
+ */
+export type MeshRef = { readonly mesh: number; write(offsets: Float32Array): void };
+/**
  * One anchor (per-player §6.1, reconcile P2): four nested nodes, each with one writer. `anchor`: the executor
  * (placement, batch fades); `depth`: SH8's parallax; `motion`: SH10's cue tweens (both identity until then); `content`:
  * the art.
@@ -104,6 +109,16 @@ export interface StageAdapter<T> {
   flatten?(plan: FlatPlan, place: FlatPlace): FlatRef | null;
   /** The sprite, then the target with its source: the only path that frees a target. */
   dropTarget?(f: FlatRef): void;
+  /**
+   * A plate mesh over `tex` on `parent` (a shot root's `content`, beside the plate sprite), its lattice over the plate
+   * `rig` px; null when the stage draws no mesh. Absent: a stage that draws sprites only.
+   */
+  mesh?(parent: GroupRef, tex: TextureHandle<T>, rig: ShotRig): MeshRef | null;
+  /**
+   * The mesh's only way out (SH8, RULING 81 e): detached from its anchor, then destroyed, then its geometry's buffers
+   * freed - the order the GPU ledger counts the mesh family down on.
+   */
+  dropMesh?(parent: GroupRef, m: MeshRef): void;
 }
 
 export interface Executor<T> {
