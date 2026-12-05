@@ -2611,3 +2611,8 @@ its control; the lock is unchanged, `world.ts` and `world.test.ts` are already i
 PROTOTYPE-PLAN.md sections changed in this revision (each body edit marked "changed by PUZZLES-PLAN revision 6";
 PP revision 10): the status line; the seen-red "puzzle extension" row (LW3); the lane LW3 (commit 1: the new red and
 its control; the lock is unchanged, `world.ts` and `world.test.ts` are already in it); the revision log (row 10).
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).

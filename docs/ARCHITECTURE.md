@@ -1299,3 +1299,8 @@ Principle 5, as far as it is built:
 - [AUTHORING.md](AUTHORING.md) - the writers' side of the story tool.
 - [STAGING-DSL.md](STAGING-DSL.md) - the tag language and the lint table.
 - [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md) - open owner questions.
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).

@@ -86,6 +86,12 @@ count is not stated here: it lives in `docs/PROTOTYPE-PLAN.md` and is corrected 
 rows: engine GM9d (no lock recorded) and GM8d, shots SH8, per-player GM6c1a (implementing on its own branch from `79a3e37`, not on main);
 the rest is planned, in the one order below.
 
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` inside `docs/plans/**` refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the same
+number means a different thing there, so a plan citation must never be resolved against it. The numbers are kept as the historical
+record and are never re-pointed and never renumbered. This note covers every file under `docs/plans/**`, including
+`per-player/00-decision-table.md` and `engine/11-budgets-and-validation.md`, whose unqualified citations this lane leaves in place. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).
+
 - [engine](engine/README.md) — the mechanics engine: module contract, world data, puzzle types, the cue union and bus, lanes GM1a-GM9r.
 - [per-player](per-player/README.md) — per-player codes and labels on the art: the server half, the values store, labels, lanes GM6a-GM6d2.
 - [shots](shots/README.md) — drawn-shot staging: the shot model, story DSL, asset pipeline, runtime, lanes SH1-SH12b.

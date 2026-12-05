@@ -759,12 +759,12 @@ the table is the error to fix (the rule of this section's first paragraph).
   `mechanics/devices.test.ts`). No new ordering fact. **Lanes in flight on main (RULINGS 137, 139):** LEL holds
   `client/src/app/boot.ts`, new `client/src/api/meta.ts`, `client/src/arch.test.ts` (two closure guards),
   `client/src/app/game.test.ts` (one import hunk) and, only if its probe needs it, `client/scripts/budget.ts` /
-  `budget.test.ts`; LBI holds `boot.ts`, `game.test.ts` (shared with LEL, `RULINGS.md:2965-2967`), the http module
+  `budget.test.ts`; LBI holds `boot.ts`, `game.test.ts` (shared with LEL, `RULINGS.md:2965-2967` (the retired rulings file; historical)), the http module
   and server files. GM3m and GM3s (`arch.test.ts`), GM3w (`game.test.ts`) and GM3s (`budget.ts`, `budget.test.ts`)
   start after LEL and LBI merge, never beside them, and re-locate its
   lines at their cuts; no GM lane holds `boot.ts`. LEL's measured entry drop (a STOP under 1.0 KB br,
-  `RULINGS.md:2971`) widens the entry row this design plans at 39.80 / 40.0; its first-line row is unchanged by that
-  split (`RULINGS.md:2972-2975`), so §11's 262.86 stands (round 11: 262.91, re-read below).
+  `RULINGS.md:2971` (the retired rulings file; historical)) widens the entry row this design plans at 39.80 / 40.0; its first-line row is unchanged by that
+  split (`RULINGS.md:2972-2975` (the retired rulings file; historical)), so §11's 262.86 stands (round 11: 262.91, re-read below).
   **Round 11:** still 29 lanes and GM5q; every lock unchanged (GM3m 12, GM3s 14, GM3u 13, GM3p 11 with 9 commits, GM8h
   11 with 10): the work sits in files those lanes already hold (GM3m: `cues/stage/motions.ts` for `until`,
   `CHECKING_ENDS` and the `inventory` target, `cues/stage/player.ts` for the loop, the box rule, the edge skip and the
@@ -775,15 +775,15 @@ the table is the error to fix (the rule of this section's first paragraph).
   and the e2e for `holdLoad`, the close-up's hold, the drop order and the class guard; GM8h: `yields.test.ts` for
   the view steps). No new ordering fact among GM lanes. **The tree moved during this round** (found at its end):
   `.git/refs/heads/main` reads `a9f28e3da456d3d4e7d6e73075733dde3f61e819`, LEL merged at `7b37278` (RULINGS 141,
-  `RULINGS.md:2995-3002`) with the files `client/src/api/{meta,decode,endpoints}.ts`, `client/src/app/{boot,meta}.ts`,
+  `RULINGS.md:2995-3002` (the retired rulings file; historical)) with the files `client/src/api/{meta,decode,endpoints}.ts`, `client/src/app/{boot,meta}.ts`,
   `client/src/meta/{card,social,wallet}.ts`, their tests, `client/src/app/game.test.ts` and `client/src/arch.test.ts`
   (`lel-entry-lever/impl.md:146-157`), none a file this round cites, so every citation stands; the GM rule "after LEL
   and LBI merge" now waits on LBI only, and the next `arch.test.ts` holder (GM1a, first in its row) takes LEL's review
-  carry M1 (`RULINGS.md:3001-3002`). LHJ is in flight (RULINGS 144) on
+  carry M1 (`RULINGS.md:3001-3002` (the retired rulings file; historical)). LHJ is in flight (RULINGS 144) on
   `client/src/scene/{preload,preload.test,registry,registry.test}.ts`: no GM lane holds them, and the `scene/*` holder
   row above gains LHJ before GM2a's field; this file's `registry.ts` citations (the caps and the admission lines) are
   re-located at the first cut after LHJ merges. LFL, the first-line lever lane (RULINGS 142,
-  `RULINGS.md:3008-3014`), starts after LBI and holds `client/src/app/{boot,game}.ts`: no GM lane holds `boot.ts`, and
+  `RULINGS.md:3008-3014` (the retired rulings file; historical)), starts after LBI and holds `client/src/app/{boot,game}.ts`: no GM lane holds `boot.ts`, and
   `game.ts`'s holder row above (GM2a -> GM3w -> ...) gains LFL first, so GM2a and GM3w start after LFL merges, never
   beside it, and re-locate its lines at their cuts; its measured gain is the first-line row's only planned relief.
   **Round 12:** still 29 lanes and GM5q; every lock unchanged (GM3w 10 with 5 commits, GM3s 14, GM3m 12, GM3p 11 with

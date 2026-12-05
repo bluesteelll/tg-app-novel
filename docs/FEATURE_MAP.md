@@ -336,3 +336,8 @@ the two merges changed re-pointed in every other row).
   [privacy-ops.md](runbooks/privacy-ops.md#answer-a-deletion-request-manual-erasure). Built since GM6k: the order it
   will run, as data (`ERASURE_ORDER`, the "Database and migrations" row); no command or route runs it yet.
 - **Paid assets from R2** (`worker/`): later, no lane yet.
+
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).

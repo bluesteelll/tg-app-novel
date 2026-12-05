@@ -111,7 +111,7 @@ clause) and §14 Q24.
   lanes), and STOPs if the projection crosses 270.0; the lever is the shots' (`flatten` + camera, I-13), never a
   narrowed motion (RULINGS 114, 122).
 - **Entry:** the entry terms agree (+0.35). With LFL the projection leaves **0.538** KB br, **0.038** above L1 / L2's
-  return line (RULINGS 142, `RULINGS.md:3008-3009`: L1 / L2 return when the entry headroom falls under 0.5 KB br), so
+  return line (RULINGS 142, `RULINGS.md:3008-3009` (the retired rulings file; historical): L1 / L2 return when the entry headroom falls under 0.5 KB br), so
   **L1 stays carried** (engine.md §15 item 15, [engine §15 Questions for the orchestrator](../engine/15-orchestrator-questions.md#15-questions-for-the-orchestrator-engineering-each-with-a-recommendation) as read in reconcile r4; reconcile r4, the note
   critique_engine_r2 left for this file: r1's "0.548 / 0.048", read before engine.md booked GM3w's +0.01, is
   superseded by the next sentence's figures). Reconcile r3: engine.md's reconcile r2 books GM3w's
@@ -119,7 +119,7 @@ clause) and §14 Q24.
   as last read; 0.508 at GM3w's bound, [engine §11.1 The shared ledgers](../engine/11-budgets-and-validation.md#111-the-shared-ledgers-reconcile-r1-r2-rulings-143-qo10-152-r4-153-155-design-shots-i-13)); this file's +0.35 is unchanged and W1 adds no entry byte (the job is in
   `yields.ts`, engine chunk); L1 stays carried. **If the line is crossed:** GM6s2 and GM6t (the
   only entry lanes of this file) quote the entry row at their cuts; the first lane whose measured projection leaves
-  < 0.5 KB br STOPs at its cut, L1 (entry -1.75 KB br, first line +0.07; RULINGS 140, `RULINGS.md:2988-2990`) runs
+  < 0.5 KB br STOPs at its cut, L1 (entry -1.75 KB br, first line +0.07; RULINGS 140, `RULINGS.md:2988-2990` (the retired rulings file; historical)) runs
   as the next lane on its files and merges first, then the stopped lane resumes; `entryJsBr` (`budget.ts:106`,
   40,000) is never raised; crossing 40.0 itself is a build-gate FAIL. L2 (-0.48) stays shelved with it.
   **Ruled since: RULINGS 158** — L1 is unshelved (RULINGS 142's return condition: 38,988 B + 510 B = 39,498 B, 502 B left against the 500 B line, inside the build's own churn) as lane `l1-entry-summary` (`summaryOf` into `saves/summary.ts`; entry -1.59, first line +0.21, CLAIM at `cdca9d4`); L2 stays shelved. The cut/build crossing rule above stands for every later entry-adding lane, read against the row after L1 merges. Changed by RULINGS 159 (as of `9a83251`; docs lane `docs-errata-10`, group A): L1 merged `eec24fe`; entry 37,338 B MEASURED, 2,662 B left; first line 254,288 B MEASURED.

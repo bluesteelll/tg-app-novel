@@ -9,7 +9,7 @@ of each free, saves per story, the player-statistics foundation). Every item tha
 "changed by STORIES-PLAN" here, and the lane cut below is re-cut for it (revision 11).
 Inputs:
 - spec `C:/tmp/novel-orch/design/spec.md`;
-- RULINGS 1–5 (`C:/tmp/novel-orch/RULINGS.md`);
+- RULINGS 1–5 (of the retired rulings file, which no longer exists; historical — never resolved against the live rulings file);
 - `C:/tmp/novel-orch/inventory.md`;
 - research R1–R4 (`C:/tmp/novel-orch/design/research_R*.md`);
 - the owner's stack research (repo root).
@@ -7655,3 +7655,7 @@ appended at the END of this file, after the table it qualifies: from this lane o
 file, so no existing line number of this file moves and the citations in `docs/MEMORY-PLAN.md:1652-1653`, `:1679` and `:1691`
 stay valid; the next docs lane may relocate this mark together with re-pointing those sites, never one without the other.
 
+**Citation note.** Every `RULINGS n` and every `RULINGS.md:<line>` in this file refers to the **retired** rulings file of
+the earlier orchestrator, which no longer exists; the live `C:/tmp/novel-orch/RULINGS.md` has a different numbering and the
+same number means a different thing there, so a citation in this file must never be resolved against it. The numbers are
+kept as the historical record and are never re-pointed and never renumbered. Cites RULINGS 29, 38 (live file, C:/tmp/novel-orch/RULINGS.md).
