@@ -1915,6 +1915,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         if (cg !== null) {
           destroyBackdrop(cg);
           cg = null;
+          // A timed dip runs this after the batch's own syncCg(): the cover mirrors cg !== null here too (review r1 I2).
+          syncCg();
         }
         const keptProps = new Set<string>(target.props.map((p) => p.at ?? p.prop));
         for (const [k, a] of [...anchors]) {

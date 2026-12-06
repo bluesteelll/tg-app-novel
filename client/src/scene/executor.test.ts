@@ -4962,3 +4962,43 @@ test('executor: a dropped drive leaves every node it wrote at rest', async () =>
   expect([lamp?.p.x ?? 0, lamp?.p.y ?? 0]).toEqual([0, 0]);
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review r1 I2: a timed scene's atBlack removes the CG after the batch's own syncCg(), so the cover has to be
+// re-derived there or it holds every stage source of the new scene for one batch.
+
+test('executor: a timed scene dip takes the CG cover off with its CG', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const stepped: string[] = [];
+  const add = d.loop.addAmbient;
+  d.loop.addAmbient = (s: AmbientSource) => {
+    const step = s.step;
+    return add({ ...s, step: (t) => {
+      stepped.push(s.layer);
+      step(t);
+    } });
+  };
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).not.toContain('stage');
+  expect(stepped).toContain('top');
+  // A timed scene dips through black onto a rig-carrying shot: atBlack removes the CG, after this batch's syncCg().
+  stepped.length = 0;
+  const dip = track(h.ex.apply([scene('lamp_cu', 'fade', 800)], NOW));
+  await flush();
+  advance(400);
+  await flush();
+  advance(400);
+  await flush();
+  expect(dip.done).toBe(true);
+  d.run(200);
+  // The cover mirrors cg === null: the new shot's stage sources step and the CG's own source is gone with its CG.
+  expect(stepped).toContain('stage');
+  expect(stepped).not.toContain('top');
+  h.ex.destroy();
+});
