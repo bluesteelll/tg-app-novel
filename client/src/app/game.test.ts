@@ -9,14 +9,15 @@ import { compileChapter } from '../../scripts/story/compile.ts';
 import { GLOBALS_PATH } from '../../scripts/story/lint.ts';
 import type { Decoder } from '../api/decode.ts';
 import { createEndpoints, puzzleId } from '../api/endpoints.ts';
-import type { Endpoints } from '../api/endpoints.ts';
+import type { Endpoints, PuzzleId } from '../api/endpoints.ts';
 import { createMetaEndpoints } from '../api/meta.ts';
 import samplesText from '../api/fixtures/dto-samples.json?raw';
-import type { AttemptResponse, ProductDto, PuzzleStatus, SaveFull, SaveListResponse, SaveSlot, SaveSummary } from '../api/generated/api.ts';
+import type { AttemptResponse, PlayerValue, ProductDto, PuzzleStatus, SaveFull, SaveListResponse, SaveSlot, SaveSummary, ValuesResponse } from '../api/generated/api.ts';
 import type { ApiError, ApiRequest, Clock, Http } from '../api/http.ts';
 import type { AudioCommand, AudioManager } from '../audio/manager.ts';
 import { createExploreController } from '../explore/controller.ts';
 import { EMPTY_WORLD_STATE } from '../explore/state.ts';
+import type { WorldState } from '../explore/state.ts';
 import type { ManualSlot, SaveService, SaveState, SaveWrite } from '../saves/service.ts';
 import type { SceneController } from '../scene/controller.ts';
 import type { SceneSnapshot, VisualCommand } from '../scene/executor.ts';
@@ -41,7 +42,7 @@ import { createPuzzleView } from '../ui/puzzle-view.svelte.ts';
 import type { PuzzleHostProps, PuzzleView } from '../ui/puzzle-view.svelte.ts';
 import { createScreens } from '../ui/screens.ts';
 import type { Screens, ScreensView } from '../ui/screens.ts';
-import { decodeWorldSource, toPublic } from '../world/decode.ts';
+import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { HotspotKey, ItemId, WorldPublic } from '../world/types.ts';
 import { createViewModel } from '../ui/state.svelte.ts';
 import type { OverlayUi, ViewModel } from '../ui/state.svelte.ts';
@@ -679,6 +680,10 @@ type Harness = {
   owned: Set<string>;
   /** The purchase calls in order: createInvoice, openInvoice, getOrder, getEntitlements, and the list's refresh. */
   readonly purchases: string[];
+  /** Every chapter `getValues` was asked for, in order (per-player §5.2). */
+  readonly valuesAsked: ChapterId[];
+  /** Every `restartPuzzle` the game posted, as `[puzzle id, from]` (per-player §5.2). */
+  readonly restarts: Array<readonly [PuzzleId, number]>;
   /** Every URL the game asked `fetchAsset` for, in order (LBI: the build-id probe). */
   readonly assetUrls: string[];
   /** How many times the game asked for the purchase module (lever P). */
@@ -707,6 +712,10 @@ type HarnessOptions = {
   chunks?: LazyChunks;
   /** postAttempt's answer; the default is a network error. */
   attempt?: () => Promise<Result<AttemptResponse, ApiError>>;
+  /** getValues' answer for the chapter asked; the default is a network error. */
+  values?: (chapter: ChapterId) => Promise<Result<ValuesResponse, ApiError>>;
+  /** restartPuzzle's answer; the default is a network error. */
+  restart?: () => Promise<Result<PlayerValue, ApiError>>;
   /** getPuzzle's answer; the default is a network error. */
   status?: () => Promise<Result<PuzzleStatus, ApiError>>;
   /** Also told every screens view, after the game (boot's `onView` tells the meta controller too). */
@@ -754,6 +763,8 @@ function harness(o: HarnessOptions = {}): Harness {
   };
   const fail: ApiError = { kind: 'network', detail: 'offline in the unit test' };
   const purchases: string[] = [];
+  const valuesAsked: ChapterId[] = [];
+  const restarts: Array<readonly [PuzzleId, number]> = [];
   const assetUrls: string[] = [];
   const answers = [...(o.invoice ?? [])];
   let product: string | null = null;
@@ -809,6 +820,14 @@ function harness(o: HarnessOptions = {}): Harness {
       },
       getPuzzle: () => o.status?.() ?? Promise.resolve({ ok: false, error: fail }),
       postAttempt: () => o.attempt?.() ?? Promise.resolve({ ok: false, error: fail }),
+      getValues: (chapter) => {
+        valuesAsked.push(chapter);
+        return o.values?.(chapter) ?? Promise.resolve({ ok: false, error: fail });
+      },
+      restartPuzzle: (id, from) => {
+        restarts.push([id, from]);
+        return o.restart?.() ?? Promise.resolve({ ok: false, error: fail });
+      },
     },
     catalog: catalog(),
     entitlements,
@@ -872,6 +891,8 @@ function harness(o: HarnessOptions = {}): Harness {
     loader,
     owned,
     purchases,
+    valuesAsked,
+    restarts,
     assetUrls,
     purchaseLoads: () => purchaseLoads,
     overlayLoads: () => overlayLoads,
@@ -6588,4 +6609,270 @@ test("game: a handover holds its first knot's art before the first window ends t
   await change;
   await settle();
   expect(g.scene.calls.filter((c) => c === 'preload:preload:study')).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c2 C4: the game's chapter hooks (`chapterEntered`, `activated`) over the per-player values (per-player §5.2)
+
+/** A per-player `code` puzzle: the server draws its answer, so the source carries no solution of its own. */
+const perPlayerCode = (): Json => ({
+  type: 'code',
+  title: wtxt('code'),
+  prompt: wtxt('prompt'),
+  closeup: null,
+  params: { dials: 4 },
+  maxAttempts: null,
+  giveUp: false,
+  perPlayer: { positions: null, distinct: false, exclude: [] },
+  hints: [wtxt('hint')],
+});
+
+/** The manor with one per-player puzzle, `safe`, in its hall. */
+function valuesWorld(): WorldPublic {
+  const raw = {
+    format: 1,
+    items: { medal: { name: wtxt('Медаль'), desc: wtxt('d'), glyph: 'sun' } },
+    docs: {},
+    puzzles: { safe: perPlayerCode() },
+    sections: {
+      manor: {
+        start: 'hall',
+        bgm: null,
+        rooms: {
+          hall: {
+            bg: 'hall',
+            title: wtxt('Hall'),
+            onEnter: [],
+            hotspots: [{ id: 'medal', kind: 'take', rect: WRECT, label: wtxt('medal'), gives: { item: 'medal' }, prop: 'medal', then: [] }],
+          },
+        },
+      },
+    },
+  };
+  const r = decodeWorldSource(raw);
+  if (!r.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes: ${JSON.stringify(r.error)}`);
+  }
+  // The runtime loads a DECODED public world (story/chapters.ts:138), which is where the decoder computes a per-player
+  // puzzle's answer shape; `toPublic`'s emitted body carries none.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '1111111111111111' });
+  if (!pub.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
+}
+
+/** ch1 over the per-player world: a line naming `$code(safe)`, then the ending knot. */
+function valuesCh1(): LoadedChapter {
+  return chapter(
+    'ch1',
+    [
+      '-> start',
+      '=== start ===',
+      '# scene: hall',
+      'The safe shows $code(safe). #id:ch1.start.l001',
+      '-> end',
+      '=== end ===',
+      'The hall is quiet. #id:ch1.end.l002',
+      '-> END',
+    ],
+    { start: { assets: ['bg/hall'], next: ['end'] }, end: { ending: true } },
+    { assets: ['bg/hall'], world: valuesWorld() },
+  );
+}
+
+/** ch2 over the same per-player world: its first step is a plain line, so entering it opens no puzzle. */
+function valuesCh2(): LoadedChapter {
+  return chapter(
+    'ch2',
+    ['-> study', '=== study ===', '# bg: study', 'Two begins. #id:ch2.study.l001', '-> END'],
+    { study: { assets: ['bg/study'], ending: true } },
+    { assets: ['bg/study'], world: valuesWorld() },
+  );
+}
+
+/** The server's body of one per-player value: `1847` at `run`, unspent, unless `over` says otherwise. */
+const valueBody = (run: number, over: Partial<PlayerValue> = {}): PlayerValue => ({ value: [1, 8, 4, 7], run, attemptsLeft: null, spent: false, ...over });
+/** A `getValues` answer holding `v` by puzzle. */
+const valuesAnswer = (v: Readonly<Record<string, PlayerValue>>): Result<ValuesResponse, ApiError> => ({ ok: true, value: { values: v } });
+
+/** A ch1 slot written by a first session, its world replaced by `world` (an empty one by default). */
+async function ch1Slot(world: WorldState = EMPTY_WORLD_STATE): Promise<SaveFull> {
+  const first = harness({ chapters: [valuesCh1(), valuesCh2()] });
+  await startManor(first);
+  const auto = first.save().slots.get('auto');
+  first.game.dispose();
+  const body = auto === undefined ? null : decodeSave(auto.body);
+  if (auto === undefined || body === null || !body.ok) {
+    throw new Error('invariant: the first session autosaved a readable body at its first knot');
+  }
+  return { summary: auto.summary, body: encodeSave({ ...body.value, world }) };
+}
+
+test('game: entering a chapter loads its values', async () => {
+  // Per-player §5.2: `chapterEntered()` starts a new generation of the chapter just entered, so the store's load
+  // sees that chapter and not the one before it.
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    owned: ['ch2'],
+    slots: new Map([['auto', await ch1Slot()]]),
+    values: async (ch) => valuesAnswer({ safe: valueBody(1, ch === 'ch2' ? { value: [2, 5, 0, 9] } : {}) }),
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']); // the resumed world installed ch1's values
+  await h.game.advance(); // l002, the ending knot
+  await h.game.advance(); // END: the change, then ch2's first line
+  await settle();
+  expect(lineOf(h.vm)).toBe('ch2.study.l001');
+  expect(h.valuesAsked).toEqual(['ch1', 'ch2']);
+  expect(sessionYields().render('$code(safe)', null).text).toBe('2509');
+  h.game.dispose();
+});
+
+test('game: activated refetches values', async () => {
+  // `activated()`: a background refetch that keeps every shown code.
+  const h = harness({
+    chapters: [valuesCh1()],
+    slots: new Map([['auto', await ch1Slot()]]),
+    values: async () => valuesAnswer({ safe: valueBody(1) }),
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  h.game.onLifecycle('activated');
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1', 'ch1']);
+  h.game.dispose();
+});
+
+test('game: an autosave after a values fetch holds templates only', async () => {
+  // The store's values are never saved (per-player §5.2): the body keeps the lines' templates and the world's runs.
+  const h = harness({
+    chapters: [valuesCh1()],
+    slots: new Map([['auto', await ch1Slot()]]),
+    values: async () => valuesAnswer({ safe: valueBody(1) }),
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  await settle();
+  expect(sessionYields().render('$code(safe)', null).text).toBe('1847');
+  await h.game.advance(); // the ending knot's line: its autosave
+  await settle();
+  const w = h.save().autosaves.at(-1);
+  if (w === undefined) {
+    throw new Error('invariant: the step autosaved');
+  }
+  const body = decodeSave(w.body);
+  expect(body.ok && body.value.backlog.some((e) => e.ru.includes('$code(safe)'))).toBe(true);
+  expect(w.body).not.toContain('1847');
+  expect(w.body).not.toContain('1,8,4,7');
+  h.game.dispose();
+});
+
+test('game: a language switch keeps the shown codes', async () => {
+  // Round 10 (r9 W1): the store is keyed by the chapter id, so `setLang`'s new chapter object keeps every code.
+  const h = harness({
+    chapters: [valuesCh1()],
+    slots: new Map([['auto', await ch1Slot()]]),
+    values: async () => valuesAnswer({ safe: valueBody(1) }),
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  await settle();
+  expect(sessionYields().render('$code(safe)', CH1).text).toBe('1847');
+  h.game.setSettings({ ...h.settings.current(), lang: 'en' }); // K49: the en table loads and `s.ch` becomes a new object
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  expect(sessionYields().render('$code(safe)', CH1).text).toBe('1847');
+  expect(toastKeys(h)).not.toContain('values_failed');
+  h.game.dispose();
+});
+
+test('game: entering a chapter requests no yield-runtime chunk', async () => {
+  // Lever Y's product claim at unit level (e2e: `a plain start requests no yield-runtime chunk before its first
+  // line`): the chapter hooks are the facade's, so entering a chapter asks for no runtime chunk - the first line's
+  // reveal does.
+  const h = harness({ chapters: [valuesCh1(), valuesCh2()], owned: ['ch2'], values: async () => valuesAnswer({ safe: valueBody(1) }) });
+  await startManor(h);
+  await settle();
+  expect(h.scene.cueSubs).toEqual([]);
+  h.game.lineShown();
+  await settle();
+  expect(h.scene.cueSubs).toHaveLength(1);
+  h.game.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c2 C5: the paywall's `chapterLeft()` (per-player §5.2)
+
+/** ch1's world with `safe` ended `failed`: a spent run that owes the world no restart. */
+const failedSafe: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { ['safe' as PuzzleLocalId]: { outcome: 'failed', attempts: 2, hintsOpened: 0 } } };
+
+/** `full` under another slot key, its summary naming that slot. */
+const underSlot = (full: SaveFull, slot: SaveSlot): SaveFull => ({ ...full, summary: { ...full.summary, slot } });
+
+/**
+ * `getValues` answering only after `release()`: a real fetch lands after the world it belongs to is installed, and the
+ * store reconciles a body against the world yields holds when the body arrives.
+ */
+function lateValues(answer: (chapter: ChapterId) => Result<ValuesResponse, ApiError>): {
+  values: (chapter: ChapterId) => Promise<Result<ValuesResponse, ApiError>>;
+  release: () => void;
+} {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  return {
+    values: async (chapter) => {
+      await gate;
+      return answer(chapter);
+    },
+    release,
+  };
+}
+
+test('game: a paywall resume of another chapter restarts nothing of the chapter left', async () => {
+  // Round 8 (r7 m3): a paywall took the chapter off screen, so the store holds no chapter and reconciles nothing;
+  // the empty world under the paywall must not restart the spent run the chapter left behind.
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(3, { attemptsLeft: 0, spent: true }) }));
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    slots: new Map([['auto', await ch1Slot(failedSafe)]]),
+    values: server.values,
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  server.release(); // the resumed world is installed; the body reconciles against it
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  expect(h.restarts).toEqual([]); // the resumed world holds `failed`: the spent run owes nothing
+  h.save().slots.set('s1', underSlot(pendingCh2(), 's1')); // ch2's saved start, unowned: the paywall
+  await h.game.load('s1');
+  await settle();
+  expect(overlayKinds(h)).toEqual(['paywall']);
+  expect(h.restarts).toEqual([]);
+  h.game.dispose();
+});
+
+test('game: a resume of the chapter left at a paywall loads its values again', async () => {
+  // Round 9 (r8 W1): the paywall dropped the store's generation, so resuming the chapter left loads its values
+  // again; `resumeBody` reuses `s.ch` and never calls `enterChapter`.
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    slots: new Map([['s2', underSlot(await ch1Slot(), 's2')]]),
+    values: async () => valuesAnswer({ safe: valueBody(1) }),
+  });
+  await startManor(h);
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  h.save().slots.set('s1', underSlot(pendingCh2(), 's1')); // ch2's saved start, unowned: the paywall
+  await h.game.load('s1');
+  await settle();
+  expect(overlayKinds(h)).toEqual(['paywall']);
+  await h.game.load('s2'); // the chapter left, resumed from its own slot
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1', 'ch1']);
+  const shown = sessionYields().render('$code(safe)', CH1);
+  expect([shown.text, (shown.runs ?? []).map((r) => (r.kind === 'value' ? r.state : 'text'))]).toEqual(['1847', ['shown']]);
+  expect(h.restarts).toEqual([]);
+  h.game.dispose();
 });

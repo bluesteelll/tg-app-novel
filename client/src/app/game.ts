@@ -139,7 +139,7 @@ export type GameDeps = {
   screens: Screens;
   /** `perfClass` picks the render resolution (lever F); a facade without it renders as 'AVERAGE' (telegram/perf.ts). */
   tg: Pick<TelegramClient, 'haptic' | 'setClosingConfirmation' | 'openInvoice' | 'close'> & Partial<Pick<TelegramClient, 'perfClass'>>;
-  api: Pick<Endpoints, 'listSaves' | 'createInvoice' | 'getOrder' | 'getEntitlements' | 'getPuzzle' | 'postAttempt'>;
+  api: Pick<Endpoints, 'listSaves' | 'createInvoice' | 'getOrder' | 'getEntitlements' | 'getPuzzle' | 'postAttempt' | 'getValues' | 'restartPuzzle'>;
   catalog: ChapterCatalog;
   entitlements: Entitlements;
   /** The saves list a session starts from: boot's own list once, then a fresh `GET /api/saves`. */
@@ -1027,6 +1027,7 @@ export function createGame(deps: GameDeps): Game {
     s.entry = 'entered'; // its first step and the restore before it load previews (shots §5.8 step 1)
     s.yields.chapterChanged(); // D11 / PZ F10: the puzzle session, then the controller; the world starts empty
     s.ch = ch;
+    s.yields.chapterEntered();
     s.assets = manifestIndex(ch.assets);
     s.lines = createLineText(ch.en);
     s.held.clear(); // setChapter releases every preload:* holder
@@ -1107,7 +1108,7 @@ export function createGame(deps: GameDeps): Game {
           vm.choices = null;
           s.step = null;
           s.shown = null;
-          s.yields.restore(EMPTY_WORLD_STATE, null, null); // no rooms under the paywall; a body's world returns with its resume
+          s.yields.chapterLeft(); // the store holds no chapter and restarts nothing of it; a body's world returns with its resume
           pendingPaid(s, body, false);
           // LFL T1 (fix_r1 I1): this paywall is the session's first screen and no step follows it, so the controller's
           // chunk is asked for here as at a step; its Terms -> policy link and the Menu's meta taps run on the first tap.
@@ -1594,6 +1595,8 @@ export function createGame(deps: GameDeps): Game {
         attemptsInFlight -= 1;
       }
     },
+    getValues: (chapter, o) => deps.api.getValues(chapter, o),
+    restartPuzzle: (id, from) => deps.api.restartPuzzle(id, from),
   };
 
   /** The session's side of its yields; every method runs after the session exists. */
@@ -2292,6 +2295,7 @@ export function createGame(deps: GameDeps): Game {
         void sound.resume(); // 'needs-gesture' reaches the chip through onNeedsGesture
       }
       s?.saves.onActivated();
+      s?.yields.activated();
       offer?.flow?.onActivated();
       if (autoHeld) {
         autoHeld = false;

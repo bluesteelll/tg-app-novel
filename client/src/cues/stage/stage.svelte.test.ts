@@ -1261,6 +1261,8 @@ function stageRig(): StageRig {
     api: {
       getPuzzle: async () => ({ ok: false, error: { kind: 'network', detail: 'none' } }),
       postAttempt: () => new Promise((resolve) => held.push(resolve)),
+      getValues: async () => ({ ok: false, error: { kind: 'network', detail: 'none' } }),
+      restartPuzzle: async () => ({ ok: false, error: { kind: 'network', detail: 'none' } }),
     },
     scene: { preload: () => {}, releasePreload: () => {}, snapshot: () => stage, stats: () => IDLE },
     explore: createExploreView(),

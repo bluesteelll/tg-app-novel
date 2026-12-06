@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
 import type { Endpoints } from '../api/endpoints.ts';
-import type { AttemptResponse, PuzzleStatus } from '../api/generated/api.ts';
+import type { AttemptResponse, PlayerValue, PuzzleStatus } from '../api/generated/api.ts';
 import type { ApiError } from '../api/http.ts';
 import type { ExploreAction } from '../explore/reduce.ts';
 import type { PuzzleRun } from '../explore/state.ts';
@@ -18,7 +18,7 @@ import type { ItemId, WorldPublic } from '../world/types.ts';
 import { PUZZLE_TYPES, puzzleInstance } from './rules/index.ts';
 import type { ParamsOf, PuzzleType, PuzzleTypeData, PuzzleTypes } from './rules/index.ts';
 import { createPuzzleSession } from './session.ts';
-import type { HintPort, HintPortError, PuzzleEnd, PuzzleMode, PuzzleSession } from './session.ts';
+import type { HintPort, HintPortError, PuzzleEnd, PuzzleMode, PuzzleSession, ValuePort } from './session.ts';
 
 // The Telegram facade with recording storage: a session that reached for CloudStorage or DeviceStorage would write
 // here (`hints: texts never written to storage`). session.ts imports nothing from it at runtime.
@@ -101,15 +101,40 @@ type FakePort = {
   use: Mock<HintPort['use']>;
   getMore: Mock<HintPort['getMore']>;
 };
-type Rig = { s: PuzzleSession; api: Api; dispatch: Mock<(a: ExploreAction) => void>; ends: PuzzleEnd[]; port: FakePort };
+/** The per-player store's port for one puzzle (per-player §5.5). */
+type FakeValue = {
+  run: Mock<ValuePort['run']>;
+  answered: Mock<ValuePort['answered']>;
+  learn: Mock<ValuePort['learn']>;
+  stale: Mock<ValuePort['stale']>;
+  ready: Mock<ValuePort['ready']>;
+};
+type Rig = { s: PuzzleSession; api: Api; dispatch: Mock<(a: ExploreAction) => void>; ends: PuzzleEnd[]; port: FakePort; value: FakeValue | null };
 
-/** The server's status: tier n unlocked iff `texts` names it. */
-function status(solved: boolean, texts: Readonly<Record<number, string>> = {}, tiers = 3): PuzzleStatus {
+/** The server's status: tier n unlocked iff `texts` names it; `valueRun` is the run its texts were rendered with. */
+function status(solved: boolean, texts: Readonly<Record<number, string>> = {}, tiers = 3, valueRun: number | null = null): PuzzleStatus {
   return {
     puzzleId: 'ch1.gate',
     solved,
     hints: Array.from({ length: tiers }, (_, i) => ({ tier: i + 1, unlocked: (i + 1) in texts, text: texts[i + 1] ?? null })),
-    valueRun: null,
+    valueRun,
+  };
+}
+
+/**
+ * The store as one session sees it: `run()` is the newest run the store knows, and a 409's value moves it (the store
+ * merges what it is told); `stale` only raises the floor, so it leaves the run alone.
+ */
+function fakeValue(run: number | null = 7): FakeValue {
+  let now = run;
+  return {
+    run: vi.fn<ValuePort['run']>(() => now).mockName('value.run'),
+    answered: vi.fn<ValuePort['answered']>().mockName('value.answered'),
+    learn: vi.fn<ValuePort['learn']>((v) => {
+      now = v.run;
+    }).mockName('value.learn'),
+    stale: vi.fn<ValuePort['stale']>().mockName('value.stale'),
+    ready: vi.fn<ValuePort['ready']>(() => Promise.resolve()).mockName('value.ready'),
   };
 }
 
@@ -130,6 +155,8 @@ type RigOptions = {
   mode?: PuzzleMode;
   run?: Partial<PuzzleRun>;
   port?: 'none' | FakePort;
+  /** The per-player store's port; none = a static puzzle. */
+  value?: FakeValue;
   lang?: Lang;
 };
 
@@ -139,6 +166,7 @@ function rig(o: RigOptions = {}): Rig {
     postAttempt: vi.fn<Endpoints['postAttempt']>(() => Promise.resolve(ok({ correct: false, solved: false, attemptsLeft: null, spent: false }))).mockName('postAttempt'),
   };
   const port = o.port === undefined || o.port === 'none' ? fakePort() : o.port;
+  const value = o.value ?? null;
   const dispatch = vi.fn<(a: ExploreAction) => void>().mockName('dispatch');
   const r = createPuzzleSession({
     api,
@@ -151,13 +179,14 @@ function rig(o: RigOptions = {}): Rig {
     run: { outcome: null, attempts: 0, hintsOpened: 0, ...o.run },
     lang: () => o.lang ?? 'ru',
     dispatch,
+    value,
   });
   if (!r.ok) {
     throw new Error(`invariant: the fixture puzzle exists: ${JSON.stringify(r.error)}`);
   }
   const ends: PuzzleEnd[] = [];
   r.value.onEnd((e) => ends.push(e));
-  return { s: r.value, api, dispatch, ends, port };
+  return { s: r.value, api, dispatch, ends, port, value };
 }
 
 const WRONG: Result<AttemptResponse, ApiError> = ok({ correct: false, solved: false, attemptsLeft: null, spent: false });
@@ -373,6 +402,7 @@ test('session: unknown puzzle is an error value', () => {
       run: { outcome: null, attempts: 0, hintsOpened: 0 },
       lang: () => 'ru',
       dispatch: () => {},
+      value: null,
     });
     expect(r, id).toEqual({ ok: false, error: { kind: 'unknown-puzzle', puzzle: id } });
   }
@@ -475,6 +505,7 @@ test('session: a fixture type passed as types opens a session', async () => {
     run: { outcome: null, attempts: 0, hintsOpened: 0 },
     lang: () => 'ru',
     dispatch: () => {},
+    value: null,
   });
   expect(r).toEqual({ ok: false, error: { kind: 'unknown-puzzle', puzzle: 'gate' } });
 });
@@ -809,4 +840,115 @@ test('session: a view session ignores a saved work that does not fit', () => {
     const { s } = rig({ world: knobsWorld(), types: VIEW_TYPES, run: { work } });
     expect([work, s.answer()]).toEqual([work, [0, 0, 0]]);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Per-player values (per-player §5.5): the run an attempt names, what the server counted, the run-tagged texts
+
+test('session: a per-player attempt sends its run', async () => {
+  // The answer names the newest run the store knows, and the server counts it, so the count comes from the answer.
+  const value = fakeValue(7);
+  const { s, api, dispatch, ends } = rig({ value });
+  const answer: AttemptResponse = { correct: false, solved: false, attemptsLeft: 2, spent: false };
+  api.postAttempt.mockResolvedValueOnce(ok(answer));
+  s.setAnswer([1, 2, 3, 4]);
+  const result = await s.attempt();
+  expect(api.postAttempt.mock.calls).toEqual([['ch1.gate', [1, 2, 3, 4], { signal: expect.any(AbortSignal), run: 7 }]]);
+  expect(result).toEqual(ok({ kind: 'wrong', attemptsLeft: 2 }));
+  expect(value.answered.mock.calls).toEqual([[7, answer]]);
+  // No local count: nothing dispatched and nothing ended (the limit is the server's).
+  expect([dispatch.mock.calls, ends]).toEqual([[], []]);
+});
+
+test('session: a try while superseded sends the last known run', async () => {
+  // M-P8a: a status named a newer run (the store is fetching it), and a Try still names the run the store shows.
+  const value = fakeValue(7);
+  const { s, api } = rig({ value });
+  api.getPuzzle.mockResolvedValueOnce(ok(status(false, { 1: 'one' }, 3, 9)));
+  await s.hints();
+  s.setAnswer([1, 2, 3, 4]);
+  await s.attempt();
+  expect(api.postAttempt.mock.calls).toEqual([['ch1.gate', [1, 2, 3, 4], { signal: expect.any(AbortSignal), run: 7 }]]);
+  // The status named its newer run to the store; the Try still names the run the store shows.
+  expect(value.stale.mock.calls).toEqual([[9]]);
+});
+
+test('session: a spent answer ends the run failed', async () => {
+  // The server's final wrong answer spent the run: the session ends `failed`, with nothing counted here.
+  const value = fakeValue(7);
+  const { s, api, dispatch, ends } = rig({ value });
+  const spent: AttemptResponse = { correct: false, solved: false, attemptsLeft: 0, spent: true };
+  api.postAttempt.mockResolvedValueOnce(ok(spent));
+  expect(await s.attempt()).toEqual(ok({ kind: 'failed' }));
+  expect(ends).toEqual([{ outcome: 'failed', hintsOpened: 0 }]);
+  expect(value.answered.mock.calls).toEqual([[7, spent]]);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(await s.attempt()).toEqual(err({ kind: 'closed' }));
+});
+
+test('session: value_changed counts nothing and learns the value', async () => {
+  const value = fakeValue(7);
+  const { s, api, dispatch, ends } = rig({ value });
+  const current: PlayerValue = { value: [4, 3, 2, 1], run: 8, attemptsLeft: 3, spent: false };
+  const changed = err<ApiError>({ kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: current }, retryAfter: null });
+  api.postAttempt.mockResolvedValueOnce(changed);
+  expect(await s.attempt()).toEqual(err({ kind: 'value-changed' }));
+  expect(value.learn.mock.calls).toEqual([[current]]);
+  expect([value.answered.mock.calls, dispatch.mock.calls, ends]).toEqual([[], [], []]);
+  // A static session meets the same 409 with nothing to learn and nothing counted.
+  const still = rig();
+  still.api.postAttempt.mockResolvedValueOnce(changed);
+  expect(await still.s.attempt()).toEqual(err({ kind: 'value-changed' }));
+  expect([still.dispatch.mock.calls, still.ends]).toEqual([[], []]);
+});
+
+test('session: value_changed on a spent run restarts and keeps the frame open', async () => {
+  // The 409's value is a spent run: the store learns it (and owes its restart), the session is not over, and the next
+  // Try names the run the store now knows.
+  const value = fakeValue(7);
+  const { s, api, ends } = rig({ value });
+  const spent: PlayerValue = { value: [4, 3, 2, 1], run: 8, attemptsLeft: 0, spent: true };
+  api.postAttempt.mockResolvedValueOnce(err<ApiError>({ kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: spent }, retryAfter: null }));
+  expect(await s.attempt()).toEqual(err({ kind: 'value-changed' }));
+  expect([value.learn.mock.calls, ends]).toEqual([[[spent]], []]);
+  s.setAnswer([4, 3, 2, 1]);
+  expect(await s.attempt()).toEqual(ok({ kind: 'wrong', attemptsLeft: null }));
+  expect(api.postAttempt.mock.calls[1]).toEqual(['ch1.gate', [4, 3, 2, 1], { signal: expect.any(AbortSignal), run: 8 }]);
+  expect(ends).toEqual([]);
+});
+
+test('session: a stale-run hint text is fetched again', async () => {
+  // W3: a text rendered for another run is dropped, and the next status brings the run's own text.
+  const value = fakeValue(3);
+  const { s, api } = rig({ value });
+  api.getPuzzle.mockResolvedValueOnce(ok(status(false, { 1: 'OLD' }, 3, 3)));
+  const first = await s.hints();
+  expect(first.ok && first.value.tiers[0]).toEqual({ tier: 1, text: 'OLD', state: 'unlocked' });
+  expect(s.valueChanged(4)).toEqual([1]);
+  expect(s.ladder().tiers[0]).toEqual({ tier: 1, text: null, state: 'unlocked' });
+  api.getPuzzle.mockResolvedValueOnce(ok(status(false, { 1: 'NEW' }, 3, 4)));
+  const again = await s.hints();
+  expect(again.ok && again.value.tiers[0]).toEqual({ tier: 1, text: 'NEW', state: 'unlocked' });
+});
+
+test('session: a value change drops the tier texts of another run', async () => {
+  // A status's texts carry the run they came with; a hint-use text's run is unknown, so a change drops it too.
+  const value = fakeValue(3);
+  const { s, api, port } = rig({ value });
+  api.getPuzzle.mockResolvedValueOnce(ok(status(false, { 1: 'ONE' }, 3, 3)));
+  await s.hints();
+  port.use.mockResolvedValueOnce(ok({ text: 'TWO', balance: 1 }));
+  await s.useHint(2);
+  expect(s.ladder().tiers.map((t) => [t.state, t.text])).toEqual([
+    ['unlocked', 'ONE'],
+    ['unlocked', 'TWO'],
+    ['usable', null],
+  ]);
+  expect(s.valueChanged(3)).toEqual([2]);
+  // The tier stays unlocked (this session used it) with no text: the next status brings the new run's.
+  expect(s.ladder().tiers.map((t) => [t.state, t.text])).toEqual([
+    ['unlocked', 'ONE'],
+    ['unlocked', null],
+    ['usable', null],
+  ]);
 });

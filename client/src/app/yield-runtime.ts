@@ -16,10 +16,11 @@ import type { PuzzleOutcome, PuzzleRun, WorldState } from '../explore/state.ts';
 import type { Box } from '../geom/cover.ts';
 import { t } from '../i18n/index.ts';
 import { mechT } from '../i18n/mechanics.ts';
+import { vt } from '../i18n/values.ts';
 import type { AnchorKey, Cause, CauseVerb, MechanicId, PropView, SectionAction, StateName } from '../mechanics/contract.ts';
 import type { MECHANIC_RULES } from '../mechanics/rules/index.ts';
 import { createPuzzleSession } from '../puzzles/session.ts';
-import type { AttemptResult, HintPort, PuzzleEnd, PuzzleError, PuzzleMode, PuzzleSession } from '../puzzles/session.ts';
+import type { AttemptResult, HintPort, PuzzleEnd, PuzzleError, PuzzleMode, PuzzleSession, ValuePort } from '../puzzles/session.ts';
 import type { VisualCommand } from '../scene/executor.ts';
 import type { Result } from '../story/catalog.ts';
 import type { KnotName, PropPlacement, PuzzleLocalId, SectionId, VarName } from '../story/staging.ts';
@@ -29,8 +30,9 @@ import type { HintLadderUiView, PuzzleFrameView, PuzzleHostCallbacks } from '../
 import type { ScreenKind } from '../ui/screens.ts';
 import type { CueStageSlot } from '../ui/state.svelte.ts';
 import type { Gift, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
+import type { ValuesStore } from './values.ts';
 import { CLOSEUP_FADE_MS, DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, cueEvent, heldBy, waitCue } from './yields.ts';
-import type { ShownFrame, Yields, YieldsHost } from './yields.ts';
+import type { RuntimeYields, ShownFrame, YieldsHost } from './yields.ts';
 
 /** A section's music fades in over this long when a room batch starts it. */
 const SECTION_BGM_FADE_MS = 1000;
@@ -112,6 +114,14 @@ type Open = {
   room: RoomId | null;
   /** The demonstration's next step while one runs (§7.5 "Demonstration"; D8): its timer, else null. */
   demo: number | null;
+  /** The frame opened (or re-entered) the values wait: its end writes the frame and plays one cue (per-player §5.5). */
+  waiting: boolean;
+  /** The run the frame last showed; null before any body. */
+  shownRun: number | null;
+  /** The digits the frame's spans last showed, across masks: a change of code tells the player (per-player §5.5). */
+  seenDigits: readonly number[] | null;
+  /** An attempt is in flight (per-player §5.5): a store change writes nothing until that attempt's reply settles the frame. */
+  trying: boolean;
 };
 
 /** The end cue of a dropped frame (`dropPuzzle`): the session's end, `closed` for a no-outcome drop, null at `dispose`. */
@@ -209,7 +219,7 @@ const causeOf = (a: SectionAction, w: WorldPublic | null): Cause =>
             'puzzle' in a && w !== null ? (worldIndex(w).puzzleLock.get(a.puzzle) ?? null) : null,
           );
 
-export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
+export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: ValuesStore): RuntimeYields {
   const { vm, screens, explore, puzzle } = h;
   let world: WorldState = seed;
   let controller: ExploreController | null = null;
@@ -840,6 +850,95 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
     }
   };
   /**
+   * What a store change means for `o`'s frame (per-player §5.5 `valuesPatch`): the patch, its cue, whether the digits
+   * the frame's spans show changed, and what the frame then shows. Read against the frame, never against the entry's
+   * previous value, so an attempt whose own answer already wrote its count finds nothing to change.
+   */
+  type ValuesPatch = {
+    readonly patch: Partial<PuzzleFrameView>;
+    readonly cue: 'renewed' | 'ready' | null;
+    readonly recoded: boolean;
+    readonly run: number | null;
+    readonly digits: readonly number[] | null;
+    readonly ended: boolean;
+  };
+  const valuesPatch = (o: Open, frame: PuzzleFrameView): ValuesPatch => {
+    const e = values.entry(o.local);
+    if (e.kind !== 'ready') {
+      // A failed wait ends `idle` with `ready` (a Try is answered by the run it carries, or by the 409 that loads the
+      // code); every other state keeps the frame as it is.
+      const ends = e.kind === 'failed' && o.waiting;
+      return { patch: ends ? { busy: false, line: 'idle' } : {}, cue: ends ? 'ready' : null, recoded: false, run: null, digits: null, ended: ends };
+    }
+    const v = e.v;
+    const renewed = o.shownRun !== null && v.run !== o.shownRun;
+    const seen = o.seenDigits;
+    const recoded = seen !== null && (seen.length !== v.value.length || seen.some((n, i) => n !== v.value[i]));
+    const base = { recoded, run: v.run, digits: v.value };
+    if (renewed || o.waiting) {
+      return { ...base, patch: { busy: false, line: 'idle', attemptsLeft: v.attemptsLeft }, cue: renewed ? 'renewed' : 'ready', ended: true };
+    }
+    // Another device's answer seen at a refresh: the attempts line moves, and that is the frame's one cue.
+    if (v.attemptsLeft !== frame.attemptsLeft) {
+      return { ...base, patch: { attemptsLeft: v.attemptsLeft }, cue: 'ready', ended: false };
+    }
+    return { ...base, patch: {}, cue: null, ended: false };
+  };
+
+  /**
+   * The one pass back to input (per-player §5.5 `settle`): the values patch under the writer's, then the cues of that
+   * return - an outcome's own, then `renewed` when the run changed; otherwise `renewed` in place of `ready`.
+   */
+  const settle = (o: Open, writerPatch: Partial<PuzzleFrameView>, writerCue: 'wrong' | 'ready' | null): void => {
+    const frame = frameOf();
+    if (frame === null || frame.id !== o.id) {
+      return;
+    }
+    const v = valuesPatch(o, frame);
+    if (v.run !== null && v.run !== o.shownRun) {
+      renewLadder(o, v.run);
+    }
+    setFrame(o, { ...v.patch, ...writerPatch });
+    if (v.run !== null) {
+      o.shownRun = v.run;
+      o.seenDigits = v.digits;
+    }
+    if (v.ended) {
+      o.waiting = false;
+    }
+    if (v.recoded) {
+      vm.showToast({ kind: 'note', key: 'puzzle_value_changed', message: vt(vm.lang, 'values.changed'), sticky: false });
+    }
+    if (writerCue === 'wrong') {
+      puzzleCue(o, 'wrong');
+      if (v.cue === 'renewed') {
+        puzzleCue(o, 'renewed');
+      }
+      return;
+    }
+    const cue = v.cue === 'renewed' ? 'renewed' : (writerCue ?? v.cue);
+    if (cue !== null) {
+      puzzleCue(o, cue, puzzle.frame?.attemptsLeft ?? null);
+    }
+  };
+
+  /** The store's change for `o`'s frame (per-player §5.5 `syncValues`): nothing while a countdown owns the frame. */
+  const syncValues = (o: Open): void => {
+    const f = frameOf();
+    if (open !== o || f === null || f.id !== o.id || f.retryAfter !== null || o.trying) {
+      return;
+    }
+    settle(o, {}, null);
+  };
+
+  /** The store's frame half: the facade, which owns the store, registers the prompt's half on the same store. */
+  const offValues = values.onChange((c) => {
+    const o = open;
+    if (o !== null && c.entries.includes(o.local)) {
+      syncValues(o);
+    }
+  });
+  /**
    * The one writer of `puzzle.ladder` (engine plan §8.1 "The hint ladder"; pinned by `yields: the ladder has one
    * writer`): writes `next`, emits its hold's edge when `busy` turns (`ui-state:waiting` / `waited`, `panel: 'hints'`; a
    * null `next` over a busy ladder is a `waited`, so Back during a request ends the hold), then each `[name, index]` of
@@ -857,6 +956,22 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
         puzzleCue(o, name, index);
       }
     }
+  };
+  /**
+   * W3: a run change drops the ladder's texts of the old run - their tiers stay unlocked with no text, each dropped tier
+   * playing `hint-renewing` - and the server's next status brings the new run's texts with `hint-shown`.
+   */
+  const renewLadder = (o: Open, run: number): void => {
+    const dropped = o.session.valueChanged(run);
+    if (dropped.length === 0 || puzzle.ladder === null) {
+      return;
+    }
+    setLadder(o, { ...o.session.ladder(), busy: true, failed: false }, dropped.map((tier) => ['hint-renewing', tier] as const));
+    void o.session.hints().then((r) => {
+      if (open === o && puzzle.ladder !== null) {
+        setLadder(o, { ...(r.ok ? r.value : o.session.ladder()), busy: false, failed: !r.ok }, [r.ok ? ['hint-shown', null] : ['hint-failed', null]]);
+      }
+    });
   };
   /** The shown ladder's alert, kept by a new request until it answers (a repeat Hint, a use's start). */
   const ladderFailed = (): boolean => puzzle.ladder?.failed ?? false;
@@ -1023,6 +1138,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       }
     }
     act({ kind: 'puzzle-ended', puzzle: local, outcome });
+    values.reconcile(); // the outcome is in the world now: a spent run it plays again owes its restart
     if (mode === 'linear' && then !== null) {
       await enterKnot(then);
       return;
@@ -1071,14 +1187,32 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       return;
     }
     const run = runOf(world, local);
-    if (p.maxAttempts !== null && run.attempts >= p.maxAttempts) {
+    const perPlayer = p.perPlayer === true;
+    if (perPlayer) {
+      // (a) per-player §5.5: a run the world already ended failed opens no session and waits for nothing.
+      values.sync();
+      if (run.outcome === 'failed') {
+        await ended(local, 'failed', mode, then, false);
+        return;
+      }
+    } else if (p.maxAttempts !== null && run.attempts >= p.maxAttempts) {
       // D18: a run at its limit is over; the server does not enforce the limit, so no session sends an attempt.
       await ended(local, 'failed', mode, then, false);
       return;
     }
     dropPuzzle('closed'); // at most one session
     const port = h.hints?.() ?? null;
-    const made = createPuzzleSession({ api: h.api, hints: port, world: w, chapter: ch.id, puzzle: local, mode, run, lang: () => vm.lang, dispatch: act, types: h.puzzleTypes });
+    // The store as this session sees it (per-player §5.5): the five members below and nothing else - no `render`.
+    const value: ValuePort | null = perPlayer
+      ? {
+          run: () => values.run(local),
+          answered: (sent, r) => values.answered(local, sent, r),
+          learn: (v) => values.learn(local, v),
+          stale: (valueRun) => values.stale(local, valueRun),
+          ready: () => values.ready(local),
+        }
+      : null;
+    const made = createPuzzleSession({ api: h.api, hints: port, world: w, chapter: ch.id, puzzle: local, mode, run, lang: () => vm.lang, dispatch: act, value, types: h.puzzleTypes });
     if (!made.ok) {
       h.storyError({ kind: 'load', message: `puzzle ${made.error.puzzle} has no session` });
       return;
@@ -1100,9 +1234,17 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       present,
       room: present === 'view' ? world.room : null,
       demo: null,
+      waiting: false,
+      shownRun: null,
+      seenDigits: null,
+      trying: false,
     };
     open = o;
     o.session.onEnd((e) => onEnd(o, e));
+    if (perPlayer) {
+      // (b) per-player §5.5: a spent run this world plays owes its restart here (a fresh world's was owed at its body).
+      values.reconcile();
+    }
     if (o.session.instance.commit === 'full' && o.session.answer().length === o.session.instance.shape.len) {
       // A full sequence saved whole (its reply never came: a zoom-out, a reload) is no answer to post: it starts over,
       // before any frame shows it, so with no cue and no post.
@@ -1114,6 +1256,12 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
         return;
       }
     }
+    // The values wait the frame opens with (per-player §5.5), read here so a body that landed meanwhile counts.
+    const entry = perPlayer ? values.entry(local) : null;
+    const pending = perPlayer && entry !== null && entry.kind !== 'ready' && entry.kind !== 'failed';
+    o.waiting = perPlayer && entry !== null && entry.kind !== 'ready';
+    o.shownRun = perPlayer ? values.run(local) : null;
+    o.seenDigits = perPlayer ? values.lastShown(local) : null;
     const frame: PuzzleFrameView = {
       id: o.id,
       mode,
@@ -1122,9 +1270,9 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       prompt: h.text(p.prompt),
       params: p.params,
       answer: o.session.answer(),
-      busy: false,
-      line: 'idle',
-      attemptsLeft: p.maxAttempts === null ? null : p.maxAttempts - run.attempts,
+      busy: pending,
+      line: pending ? 'checking' : 'idle',
+      attemptsLeft: perPlayer ? (entry?.kind === 'ready' ? entry.v.attemptsLeft : null) : p.maxAttempts === null ? null : p.maxAttempts - run.attempts,
       retryAfter: null,
       awaiting: o.session.check === 'reach' ? false : null,
       giveUp: p.giveUp,
@@ -1142,6 +1290,15 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       screens.push(overlay);
     }
     await loadPuzzleUis(o, p.type);
+    if (perPlayer) {
+      // (c) per-player §5.5: the wait ends by the table, and a late answer of a dropped open never lands. Not awaited
+      // here: a slow values fetch must never hold the job queue behind it. The prompt's half is the facade's listener.
+      void values.ready(local).then(() => {
+        if (open === o) {
+          syncValues(o);
+        }
+      });
+    }
   };
 
   /**
@@ -1161,8 +1318,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
     if (secs <= 0) {
       setFrame(o, { retryAfter: null }); // first: `post(o)` refuses while a countdown runs
       if (!ready(o)) {
-        setFrame(o, { line: 'idle' });
-        puzzleCue(o, 'ready', puzzle.frame?.attemptsLeft ?? null); // nothing posted: the frame takes input again
+        settle(o, { line: 'idle' }, 'ready'); // nothing posted: the frame takes input again, with its values patch
       }
       return;
     }
@@ -1177,6 +1333,8 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
     if (open !== o) {
       return; // the run ended with this answer (solved, failed) or was closed meanwhile
     }
+    // The attempt in flight owns the frame until its own reply settles it; a `busy` reply is another attempt's.
+    o.trying = !r.ok && r.error.kind === 'busy';
     if (r.ok) {
       // `correct` and `failed` end the session first (its listeners run inside `attempt`), so `open !== o` above: the end
       // cues are `dropPuzzle`'s, through `onEnd`.
@@ -1222,6 +1380,13 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
         puzzleCue(o, 'offline');
         restartFull(o);
         return;
+      case 'value-changed':
+        // Per-player §5.5: nothing was compared. The store learned the server's value, and the frame takes its values
+        // patch with the one cue (`renewed` when the run changed), or waits for the entry as an open does.
+        o.waiting = true;
+        settle(o, {}, null);
+        restartFull(o); // E-P12: a re-drawn value starts a full sequence over, so it never waits with nothing to post
+        return;
       case 'busy':
         return; // another attempt is in flight: its own reply settles the frame
       case 'closed':
@@ -1246,6 +1411,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
     if (open !== o || f === null || f.id !== o.id || f.busy || f.retryAfter !== null) {
       return false;
     }
+    o.trying = true; // E2: after the refusal guard, so a refused post never owns the frame
     setFrame(o, { busy: true, line: 'checking' });
     puzzleCue(o, 'checking');
     void o.session.attempt().then((r) => attempted(o, r)); // the session answers with a Result; the frame shows it
@@ -1598,6 +1764,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
     },
     lineShown: prefetch,
     world: () => world,
+    playing: () => open?.local ?? null,
     roomFor(bg) {
       const w = h.chapter()?.world ?? null;
       const rooms = w === null || world.section === null ? [] : [...indexOf(w).rooms].filter(([, e]) => e.section === world.section && e.room.bg === bg).map(([id]) => id);
@@ -1692,6 +1859,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState): Yields {
       dropPuzzle(null);
       disposeController();
       dead = true;
+      offValues(); // the store outlives this runtime: the facade disposes it
       jobs.length = 0;
       bus.dispose();
       if (slot !== null && vm.cueStage === slot) {

@@ -710,7 +710,14 @@ const publicPuzzle = (types: PuzzleTypes): Decoder<PublicPuzzle> => (v, path, re
   if (!keysOk || !flagOk || body === undefined || tiers === undefined) {
     return undefined;
   }
-  return typeof flag === 'boolean' ? { ...body, hintTiers: tiers, perPlayer: flag } : { ...body, hintTiers: tiers };
+  const out = typeof flag === 'boolean' ? { ...body, hintTiers: tiers, perPlayer: flag } : { ...body, hintTiers: tiers };
+  if (flag !== true) {
+    return out; // a static puzzle's decoded object keeps today's key set
+  }
+  // The shape is computed here, never read from the wire: `exactKeys` above refuses the key, so a world carrying it
+  // is refused rather than trusted, and `toPublic` never writes it.
+  const shape = puzzleInstance({ type: body.type, params: body.params }, types)?.shape;
+  return shape === undefined ? out : { ...out, answerShape: shape };
 };
 
 /** The kinds of `renamed` (engine plan §5.1, the kernel's key), in the order a decoded map keeps them. */

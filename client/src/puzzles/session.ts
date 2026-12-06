@@ -7,7 +7,7 @@
 // to a reach type's post is a `mismatch` (engine plan §7.4): the answer resets, and nothing is counted or dispatched.
 import { puzzleId } from '../api/endpoints.ts';
 import type { Endpoints, PuzzleId } from '../api/endpoints.ts';
-import type { PuzzleStatus } from '../api/generated/api.ts';
+import type { AttemptResponse, PlayerValue, PuzzleStatus } from '../api/generated/api.ts';
 import type { ApiError } from '../api/http.ts';
 import type { ExploreAction } from '../explore/reduce.ts';
 import type { PuzzleRun } from '../explore/state.ts';
@@ -40,7 +40,9 @@ export type PuzzleError =
   | { kind: 'not-entitled' }
   | { kind: 'busy' }
   | { kind: 'closed' }
-  | { kind: 'invalid' };
+  | { kind: 'invalid' }
+  /** Per-player §5.5: a 409 `value_changed`; the answer was not compared and nothing was counted. */
+  | { kind: 'value-changed' };
 /**
  * One tier, from server truth only. `unlocked`: the last status says so, or the port answered it in this session;
  * `unavailable`: not unlocked and the puzzle is solved; `usable`: tier 1 or the tier before it unlocked, unsolved.
@@ -101,6 +103,8 @@ export interface PuzzleSession {
   hints(): Promise<Result<HintLadder, PuzzleError>>;
   /** The ladder as last learned, with the port's current wallet; no request. */
   ladder(): HintLadder;
+  /** Per-player W3: drops every tier text not rendered at `run` and returns the dropped tiers. */
+  valueChanged(run: number): readonly number[];
   /** A re-read of an unlocked tier: dispatches `hint-opened` (the reducer counts the highest tier once). */
   openHint(tier: number): void;
   /** Single-flight through the port; a success dispatches `hint-opened`. Nothing is priced or bought here. */
@@ -114,6 +118,22 @@ export interface PuzzleSession {
   dispose(): void;
 }
 
+/**
+ * The per-player store as one session sees it (per-player §5.5); null for a static puzzle. `run()` is the newest run
+ * the store knows in every entry state, null only before any body.
+ */
+export type ValuePort = {
+  run(): number | null;
+  /** The server compared an answer given for the run `sent`. */
+  answered(sent: number, r: AttemptResponse): void;
+  /** A 409 `value_changed`: the server's current value. */
+  learn(v: PlayerValue): void;
+  /** A status named the run its hint texts were rendered with. */
+  stale(valueRun: number): void;
+  /** Resolves when the puzzle's entry is `ready` or `failed`. */
+  ready(): Promise<void>;
+};
+
 export type PuzzleSessionDeps = {
   api: Pick<Endpoints, 'getPuzzle' | 'postAttempt'>;
   hints: HintPort | null;
@@ -125,6 +145,8 @@ export type PuzzleSessionDeps = {
   run: PuzzleRun;
   lang: () => Lang;
   dispatch: (a: ExploreAction) => void;
+  /** The per-player store's port for this puzzle, or null for a static one. */
+  value: ValuePort | null;
   /** The puzzle type registry, `PUZZLE_TYPES` when absent; a test passes a fixture type beside them. */
   types?: PuzzleTypes;
 };
@@ -185,7 +207,7 @@ class Session implements PuzzleSession {
   #serverUnlocked: ReadonlySet<number> = new Set();
   readonly #usedHere = new Set<number>();
   #solved = false;
-  readonly #texts = new Map<number, string>();
+  readonly #texts = new Map<number, { run: number | null; text: string }>();
   readonly #listeners = new Set<(e: PuzzleEnd) => void>();
 
   constructor(deps: PuzzleSessionDeps, puzzle: PublicPuzzle, instance: PuzzleInstance) {
@@ -225,12 +247,14 @@ class Session implements PuzzleSession {
     }
     const abort = new AbortController();
     this.#attempt = abort;
-    const r = await this.#deps.api.postAttempt(this.id, answer, { signal: abort.signal });
+    // Per-player §5.5: the answer names the newest run the store knows; with none the server answers 409.
+    const sent = this.#deps.value?.run() ?? null;
+    const r = await this.#deps.api.postAttempt(this.id, answer, { signal: abort.signal, run: sent ?? undefined });
     this.#attempt = null;
     if (this.#disposed) {
       return err({ kind: 'closed' });
     }
-    const result = this.#settle(r);
+    const result = this.#settle(r, sent);
     const deferred = this.#deferred;
     this.#deferred = null;
     if (deferred !== null) {
@@ -239,15 +263,38 @@ class Session implements PuzzleSession {
     return result;
   }
 
-  #settle(r: Result<{ correct: boolean; solved: boolean }, ApiError>): Result<AttemptResult, PuzzleError> {
+  #settle(r: Result<AttemptResponse, ApiError>, sent: number | null): Result<AttemptResult, PuzzleError> {
+    const port = this.#deps.value ?? null;
     if (!r.ok) {
+      if (r.error.kind === 'http' && r.error.code === 'value_changed') {
+        // Per-player §5.5: the server's current value is learned and nothing is counted; a static session has
+        // nothing to learn (a tab whose world predates the content update).
+        const v = r.error.body?.value;
+        if (port !== null && v !== undefined) {
+          port.learn(v);
+        }
+        return err({ kind: 'value-changed' });
+      }
       return err(puzzleError(r.error));
     }
-    this.#solved ||= r.value.solved;
-    if (r.value.correct) {
+    const a = r.value;
+    this.#solved ||= a.solved;
+    if (port !== null) {
+      // Per-player §5.5: the server counts the run, so the count comes from the answer and a spent run ends it.
+      // A runless attempt is answered 409, so `sent` is a number on every compared answer.
+      port.answered(sent ?? 0, a);
+    }
+    if (a.correct) {
       this.#solved = true;
       this.#end('solved');
       return ok({ kind: 'correct' });
+    }
+    if (port !== null) {
+      if (a.spent) {
+        this.#end('failed');
+        return ok({ kind: 'failed' });
+      }
+      return ok({ kind: 'wrong', attemptsLeft: a.attemptsLeft });
     }
     if (this.instance.check === 'reach') {
       // `solved` above stays the server's truth (the ladder's locked tiers read unavailable); `correct: false` here is
@@ -309,12 +356,16 @@ class Session implements PuzzleSession {
   }
 
   #learn(s: PuzzleStatus): void {
+    // Per-player W3: a status names the run its texts were rendered with; the store masks a newer one.
+    if (s.valueRun !== null) {
+      this.#deps.value?.stale(s.valueRun);
+    }
     this.#solved ||= s.solved;
     this.#tiers = s.hints.map((h) => h.tier);
     this.#serverUnlocked = new Set(s.hints.filter((h) => h.unlocked).map((h) => h.tier));
     for (const h of s.hints) {
       if (h.unlocked && h.text !== null) {
-        this.#texts.set(h.tier, h.text);
+        this.#texts.set(h.tier, { run: s.valueRun, text: h.text });
       } else if (!this.#usedHere.has(h.tier)) {
         this.#texts.delete(h.tier); // revoked on the server (a refund)
       }
@@ -325,7 +376,7 @@ class Session implements PuzzleSession {
     const unlocked = (tier: number): boolean => this.#serverUnlocked.has(tier) || this.#usedHere.has(tier);
     const tiers = this.#tiers.map((tier): HintTierView => {
       if (unlocked(tier)) {
-        return { tier, text: this.#texts.get(tier) ?? null, state: 'unlocked' };
+        return { tier, text: this.#texts.get(tier)?.text ?? null, state: 'unlocked' };
       }
       if (this.#solved) {
         return { tier, text: null, state: 'unavailable' };
@@ -334,6 +385,17 @@ class Session implements PuzzleSession {
     });
     const port = this.#deps.hints;
     return { tiers, wallet: port === null ? null : { cost: port.tierCost(), balance: port.balance() } };
+  }
+
+  valueChanged(run: number): readonly number[] {
+    const dropped: number[] = [];
+    for (const [tier, t] of this.#texts) {
+      if (t.run !== run) {
+        this.#texts.delete(tier);
+        dropped.push(tier);
+      }
+    }
+    return dropped;
   }
 
   openHint(tier: number): void {
@@ -372,13 +434,17 @@ class Session implements PuzzleSession {
   }
 
   async #use(port: HintPort, tier: number): Promise<Result<HintLadder, HintError>> {
+    const run = this.#deps.value?.run() ?? null;
     const r = await port.use(this.id, tier, this.#deps.lang());
     if (this.#over()) {
       return err({ kind: 'closed' }); // the server's unlock stands: a repeat of the tier is free (M21)
     }
     if (r.ok) {
       this.#usedHere.add(tier);
-      this.#texts.set(tier, r.value.text);
+      // W3: a text that arrived after a run change it did not see is dropped; its own run is unknown.
+      if ((this.#deps.value?.run() ?? null) === run) {
+        this.#texts.set(tier, { run: null, text: r.value.text });
+      }
       this.#opened(tier);
       return ok(this.ladder());
     }
