@@ -92,6 +92,41 @@ test('flatten: the ledger drops a target only on its destroy event', () => {
   expect(ledger.stats()).toEqual({ targets: 0, targetBytes: 0, targetsCreated: 2, targetsDestroyed: 2 });
 });
 
+// The mesh family (lane SH8): a plate mesh's geometry buffers are counted beside the targets, never in them, and they
+// leave the ledger on the geometry's own `destroy`.
+test("flatten: a mesh's buffers never enter the targets family", () => {
+  const ledger = createGpuLedger();
+  const geometry = fakeGpuObject();
+  ledger.track('mesh', 45_296, geometry);
+  // The targets family keeps its exact shape whether or not a mesh exists (the out-of-lock e2e pins read it).
+  expect(ledger.stats()).toEqual({ targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0 });
+  expect(ledger.meshStats()).toEqual({ meshes: 1, meshBytes: 45_296, meshesCreated: 1, meshesDestroyed: 0 });
+  // A target tracked beside it stays in its own family.
+  const target = fakeGpuObject();
+  ledger.track('target', 1_000, target);
+  expect(ledger.stats()).toEqual({ targets: 1, targetBytes: 1_000, targetsCreated: 1, targetsDestroyed: 0 });
+  expect(ledger.meshStats()).toEqual({ meshes: 1, meshBytes: 45_296, meshesCreated: 1, meshesDestroyed: 0 });
+});
+
+test("flatten: a dropped mesh's buffers leave the ledger", () => {
+  const ledger = createGpuLedger();
+  const a = fakeGpuObject();
+  const b = fakeGpuObject();
+  ledger.track('mesh', 9_400, a);
+  ledger.track('mesh', 26_496, b);
+  expect(ledger.meshStats()).toEqual({ meshes: 2, meshBytes: 35_896, meshesCreated: 2, meshesDestroyed: 0 });
+  // Geometry.destroy(true) emits `destroy` before it unloads its buffers (pixi.js 8.22.0 Geometry.mjs:171, :177); it
+  // is synchronous, so a dropMesh that destroys and then reads the count is still correct.
+  a.emit('destroy');
+  expect(ledger.meshStats()).toEqual({ meshes: 1, meshBytes: 26_496, meshesCreated: 2, meshesDestroyed: 1 });
+  // A second destroy of the same geometry changes nothing.
+  a.emit('destroy');
+  expect(ledger.meshStats()).toEqual({ meshes: 1, meshBytes: 26_496, meshesCreated: 2, meshesDestroyed: 1 });
+  b.emit('destroy');
+  expect(ledger.meshStats()).toEqual({ meshes: 0, meshBytes: 0, meshesCreated: 2, meshesDestroyed: 2 });
+  expect(ledger.stats()).toEqual({ targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0 });
+});
+
 // Every form that loads a module: `... from '<spec>'` (import, import type, export ... from), a bare side-effect
 // `import '<spec>'` (it evaluates the module), and a dynamic `import('<spec>')` (a runtime path to its values). A type
 // query `import('<spec>').X` matches the last form too: erased, but caught conservatively.

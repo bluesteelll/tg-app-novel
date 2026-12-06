@@ -5,7 +5,7 @@
 // (principle 7); input belongs to the DOM overlay (`stage.eventMode = 'none'`). After a GPU context change it drives
 // the revive (MEMORY-PLAN M2, section 8): frames and target renders happen only while the context is live and the flow
 // lets them.
-import { Application, Container, Graphics, Matrix, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
+import { Application, Container, Graphics, Matrix, Mesh, MeshGeometry, Rectangle, RenderTexture, Sprite, Texture } from 'pixi.js';
 import type { ApplicationOptions, ImageSource } from 'pixi.js';
 
 import type { CueBus } from '../cues/bus.ts';
@@ -21,6 +21,7 @@ import { halfFits, renderResolution, stageBound, tierFor } from './layout.ts';
 import type { PerfClass } from './layout.ts';
 import { createImageLoader, probeAvif } from './loader.ts';
 import type { MotionKit } from './motion/animator.ts';
+import type { ShotMotionKit } from './motion/index.ts';
 import { SKIP_PIXI_ENV } from './pixi-env.ts';
 import { ENSURE_HOLDER, createAssetScheduler, windowDeps } from './preload.ts';
 import type { AssetScheduler, StageWindow, WindowStats } from './preload.ts';
@@ -88,6 +89,9 @@ export type SceneStats = {
   ambientSources?: number;
   /** Blink members shown on a live texture since mount (D8's counter). */
   blinks?: number;
+  // The plate mesh (lane SH8): optional in the type only, as above; the controller always reports it.
+  /** Live plate-mesh geometries, as the GPU ledger's mesh family counts them - never inside the targets family. */
+  meshBuffers?: number;
 };
 
 export interface SceneController {
@@ -253,8 +257,11 @@ export function targetKit(app: { readonly renderer: { render(o: TargetRender): v
 }
 
 /**
- * The executor's stage over Pixi: every display object it creates is destroyed through destroy / dropGroup, and every
- * target through dropTarget. Without a `kit` it draws no target (`flatten` answers null and makes nothing).
+ * The executor's stage over Pixi: every display object it creates is destroyed through destroy / dropGroup, every
+ * target through dropTarget and every mesh through dropMesh. Without a `kit` it draws no target and no mesh (`flatten`
+ * and `mesh` answer null and make nothing). The lattice a mesh is made over comes from the executor (SH8): the plate's
+ * 25 x 47 over the plate, a hair lock's 5 x 8 over its member's box, so `scene-lazy`'s motion directory stays a lazy root
+ * and the controller reaches no value of it.
  */
 export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, kit?: TargetKit): StageAdapter<Texture> {
   let n = 0;
@@ -264,6 +271,8 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
   const inner = new Map<number, readonly number[]>();
   /** A target's sprite id -> the target, freed only by dropTarget. */
   const targets = new Map<number, Texture>();
+  /** A plate mesh's id -> the mesh, its geometry, the node it sits on and its rest positions; only dropMesh frees one. */
+  const meshes = new Map<number, { mesh: Mesh; geometry: MeshGeometry; parent: Container; rest: Float32Array }>();
   /**
    * The world's delta as last written: a target's transform is built from it, since the world's matrix is refreshed
    * only by a frame (review O2).
@@ -403,6 +412,81 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
       // With its source: TextureSource.destroy() frees the GPU copy, then emits the event the ledger counts down on.
       target?.destroy(true);
     },
+    mesh(parent, tex, grid) {
+      const p = groups.get(parent.group);
+      // Without a kit there is no ledger to own the buffers: the plate stays the sprite it already is.
+      if (kit === undefined || p === undefined) {
+        return null;
+      }
+      const { cols, rows } = grid;
+      const count = cols * rows;
+      const rest = new Float32Array(count * 2);
+      const uvs = new Float32Array(count * 2);
+      const indices = new Uint32Array((cols - 1) * (rows - 1) * 6);
+      for (let j = 0; j < rows; j += 1) {
+        for (let i = 0; i < cols; i += 1) {
+          const k = j * cols + i;
+          rest[2 * k] = grid.x + (i * grid.w) / (cols - 1);
+          rest[2 * k + 1] = grid.y + (j * grid.h) / (rows - 1);
+          uvs[2 * k] = i / (cols - 1);
+          uvs[2 * k + 1] = j / (rows - 1);
+        }
+      }
+      for (let j = 0, at = 0; j < rows - 1; j += 1) {
+        for (let i = 0; i < cols - 1; i += 1) {
+          const v00 = j * cols + i;
+          const v10 = v00 + 1;
+          const v01 = v00 + cols;
+          const v11 = v01 + 1;
+          // Two triangles split along the (i, j + 1)-(i + 1, j) diagonal: the split the warp's own mesh read takes.
+          indices[at] = v00;
+          indices[at + 1] = v10;
+          indices[at + 2] = v01;
+          indices[at + 3] = v10;
+          indices[at + 4] = v11;
+          indices[at + 5] = v01;
+          at += 6;
+        }
+      }
+      // The positions buffer is written in place every frame, so the rest positions stay a separate array.
+      const geometry = new MeshGeometry({ positions: rest.slice(), uvs, indices });
+      const mesh = new Mesh({ geometry, texture: tex.texture });
+      // The plate's mesh sits over the plate sprite (z 0) and under every part (z >= 1): a sibling in the root's content,
+      // never a new level. A hair lock's mesh is on its face node, which does not sort: it draws in creation order.
+      mesh.zIndex = 0.5;
+      p.addChild(mesh);
+      kit.ledger.track('mesh', rest.byteLength + uvs.byteLength + indices.byteLength, geometry);
+      n += 1;
+      meshes.set(n, { mesh, geometry, parent: p, rest });
+      return {
+        mesh: n,
+        write(offsets) {
+          const data = geometry.positions;
+          const len = Math.min(data.length, rest.length, offsets.length);
+          for (let k = 0; k < len; k += 1) {
+            data[k] = (rest[k] ?? 0) + (offsets[k] ?? 0);
+          }
+          geometry.getBuffer('aPosition').update();
+        },
+      };
+    },
+    dropMesh(_parent, m) {
+      const entry = meshes.get(m.mesh);
+      if (entry === undefined) {
+        return;
+      }
+      meshes.delete(m.mesh);
+      // RULING 81 e: off its anchor, then the mesh (which never destroys its geometry), then the geometry with its
+      // buffers - the ledger counts the mesh family down on that last destroy event.
+      entry.parent.removeChild(entry.mesh);
+      entry.mesh.destroy();
+      entry.geometry.destroy(true);
+    },
+    matrix(target, m) {
+      // A head node's affine (05a §5.6): position, scale, rotation and skew from one matrix, so what it holds rides the
+      // warped plate under it.
+      node(target)?.setFromMatrix(new Matrix(m.a, m.b, m.c, m.d, m.tx, m.ty));
+    },
   };
 }
 
@@ -453,6 +537,8 @@ export type SceneHolds = {
   /** True when the held pause changed. */
   resume(): boolean;
   paused(): boolean;
+  /** Whether the held animation is frozen (SH8's drive reads it at every registration and reconcile). */
+  frozen(): boolean;
   setCovered(reason: CoverReason, on: boolean): void;
   setAnimation(a: { readonly frozen?: boolean; readonly reduced?: boolean }): void;
   attach(loop: HeldLoop): void;
@@ -482,6 +568,7 @@ export function createSceneHolds(): SceneHolds {
       return true;
     },
     paused: () => paused,
+    frozen: () => frozen,
     setCovered(reason, on) {
       if (on) {
         covers.add(reason);
@@ -637,7 +724,7 @@ export function createSceneController(): SceneController {
   let staleFrames = 0;
   let visibleReviveMs: number | null = null;
   /** The motion kit once it landed (D1): handed to the executor then, or at a later mount. */
-  let motion: MotionKit | null = null;
+  let motion: ShotMotionKit | null = null;
   const loader = createMotionLoader({
     load: loadMotionKit,
     install: (kit) => {
@@ -884,6 +971,7 @@ export function createSceneController(): SceneController {
         ...windowDeps(scheduler),
         wantMotion: () => loader.want(),
         reduced: o.reducedMotion === true,
+        frozen: () => holds.frozen(),
       });
       if (motion !== null) {
         executor.setMotion(motion);
@@ -977,7 +1065,7 @@ export function createSceneController(): SceneController {
       if (core === null) {
         const none = { liveTextures: 0, liveBytes: 0, pendingLoads: 0, activeTimelines: 0, overCap: 0 };
         const windows = { window: { pending: 0, ids: [] }, rooms: [], warm: 0, warmBytes: 0, previews: 0 };
-        const flats = { targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0, reservations: 0, reservedBytes: 0, flatRefused: 0 };
+        const flats = { targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0, reservations: 0, reservedBytes: 0, flatRefused: 0, meshBuffers: 0 };
         const faces = { motion: loader.state(), frames: 0, ambientFrames: 0, ambientSources: 0, blinks: 0 };
         return { ...none, openBitmaps: 0, stale: 0, reviveFailed: 0, reviving: false, ...counters, ...windows, ...flats, ...faces };
       }
@@ -1001,6 +1089,8 @@ export function createSceneController(): SceneController {
         ...core.registry.warmStats(),
         previews: core.registry.previews().length,
         ...core.ledger.stats(),
+        // The mesh family is its own (SH8): the targets' shape never carries a plate mesh's buffers.
+        meshBuffers: core.ledger.meshStats().meshes,
         ...core.registry.reserveStats(),
         flatRefused: ex.flatRefused,
         motion: loader.state(),
