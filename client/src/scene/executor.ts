@@ -7,6 +7,8 @@
 // members over its part, an animator, and a discrete source on the render loop that shows their states.
 import { gsap } from 'gsap/gsap-core';
 
+import type { SceneMotionId } from '../cues/stage/motions.ts';
+import type { CueEvent } from '../cues/types.ts';
 import { ROOM_SOURCE } from '../geom/cover.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
@@ -18,6 +20,7 @@ import { backdropPlacement, charPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import type { FaceAnimator, FaceState } from './motion/animator.ts';
 import type { ShotMotionKit } from './motion/index.ts';
+import type { FaceTerm, MotionCommand, MotionNode, MotionProp, MotionTarget, SceneTargets, WorldTerm } from './motion/scene-motions.ts';
 import type { Affine } from './motion/warp.ts';
 import type { AssetError, AssetRegistry, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
@@ -171,12 +174,18 @@ export interface Executor<T> {
    */
   propRects(): ReadonlyArray<{ prop: PropId } & Box>;
   /** `flatRefused` (cumulative): dissolves and patches that fell back to the container-alpha crossfade (CH D15). */
-  stats(): { activeTimelines: number; flatRefused: number };
+  stats(): { activeTimelines: number; flatRefused: number; cueTweens: number; cueTargets: readonly string[] };
   /**
    * The motion kit landed (D1): the logical stage's motion slots are taken (unawaited) and each face of the shot on stage
    * gains its motion group, hidden until its source is stepped. Once; nothing waits on it.
    */
   setMotion(kit: ShotMotionKit): void;
+  /**
+   * A cue arrived on the bus (SH10, D8): its scene motion plays on the stage's targets, resolved now. A target that is
+   * not on stage defers the whole cue to the end of the next build's `syncProps`, where it is applied or dropped. A
+   * no-op until `setMotion` landed a kit with `sceneMotions`.
+   */
+  cue(e: CueEvent): void;
   /**
    * A line's talk (D5, B9): `char`'s face flaps, every other face stops and, unless the line is a thought, hears it (a
    * speaker not in the shot's cast is off-screen: nobody flaps, the faces hear). `char` null: narration, every face stops
@@ -279,6 +288,10 @@ function slotsOf(s: SceneSnapshot, rigs: Rigs, motion = false): Map<string, Asse
 /** The world at rest: no camera move. */
 const REST_WORLD: WorldDelta = Object.freeze({ x: 0, y: 0, scale: 1 });
 const REST_CAM: CamState = Object.freeze({ kind: 'rest' });
+/** SH10: what a cue tween writes at rest - an anchor's `motion` node, the camera term and a head term are identity. */
+const REST_NODE: MotionNode = Object.freeze({ x: 0, y: 0, scale: 1, alpha: 1 });
+const REST_TERM: WorldTerm = Object.freeze({ x: 0, y: 0 });
+const REST_FACE: FaceTerm = Object.freeze({ nod: 0, shake: 0 });
 const sameWorld = (a: WorldDelta, b: WorldDelta): boolean => a.x === b.x && a.y === b.y && a.scale === b.scale;
 
 /** The smallest box holding both (plate px). */
@@ -505,6 +518,19 @@ type PropAnchor<T> = { readonly node: AnchorRef; readonly rect: Rect; views: Pro
 /** A visual on its way out: destroyed when its transition ends, when its batch finishes, or by destroy(). */
 type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null; readonly locks: readonly HairLock<T>[] };
 type Timeline = ReturnType<typeof gsap.timeline>;
+/**
+ * A cue tween in flight (SH10, D10): the group whose drop sweeps it (null for the camera and head terms), its timeline
+ * and the write that puts what it animates back at rest.
+ */
+type CueTween = { readonly owner: GroupRef | null; readonly tl: Timeline; readonly rest: () => void };
+/** A resolved cue target: the proxy its tween writes, the write that flushes it and the rest it goes back to. */
+type CueSlot = {
+  readonly key: string;
+  readonly owner: GroupRef | null;
+  readonly proxy: MotionNode | WorldTerm | FaceTerm;
+  readonly flush: () => void;
+  readonly zero: MotionNode | WorldTerm | FaceTerm;
+};
 /** A live transition target: its sprite, its reservation and the GPU generation it was rendered under. */
 type Flat = { readonly ref: FlatRef; readonly rid: ReservationId; readonly gen: number };
 type Batch<T> = {
@@ -554,6 +580,17 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   let shake = { x: 0, y: 0 };
   /** The drive's world part (05a §5.4, stage px), drawn on top of the camera's world; zero while no drive steps. */
   let drift = { x: 0, y: 0 };
+  /** SH10 (D8, D10): the camera term a cue writes, drawn on top of the camera's world; zero at rest. */
+  const cueWorld: WorldTerm = { x: 0, y: 0 };
+  /** The head term a cue writes per cast member (plate px), added to the plateau affine (D4); zero at rest. */
+  const cueFaces = new Map<CharId, FaceTerm>();
+  /** The cue tweens in flight, keyed by the node they write. */
+  const cueTweens = new Map<string, CueTween>();
+  /** The cues whose target was not on stage at `cue(e)`: applied or dropped at the end of the next build's `syncProps`. */
+  const pendingCues: Array<{ readonly e: CueEvent; readonly id: SceneMotionId }> = [];
+  /** `stats()` (RULING 124 b): the tweens started and the distinct keys requested since the executor was made. */
+  let cueTweensStarted = 0;
+  const cueTargets: MotionTarget[] = [];
   let drawnCam: CamState = REST_CAM;
   /** The motion kit once it landed (D1): until then faces stay at rest and no motion slot is taken. */
   let kit: ShotMotionKit | null = null;
@@ -772,11 +809,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     v.shot?.parts.forEach(destroyPart);
     v.shot?.parts.clear();
     destroyView(v);
+    sweepCues(v.node.anchor);
     adapter.dropGroup(v.node.anchor);
   };
   /** Its sprites, then the anchor. */
   const destroyAnchor = (a: PropAnchor<T>): void => {
     a.views.forEach(destroyView);
+    sweepCues(a.node.anchor);
     adapter.dropGroup(a.node.anchor);
   };
   const retireNow = (r: Retiree<T>): void => {
@@ -787,6 +826,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       destroyView(v);
     }
     if (r.group !== null) {
+      sweepCues(r.group);
       dropLocks(r.group, r.locks);
       adapter.dropGroup(r.group);
     }
@@ -889,14 +929,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * A frame's motion (05a §5.6): every cast member's idle state at `tc` - breathing 0.006 on 3.8 s, sway 0.35 deg on
    * 7.3 s, SH8's defaults - scaled by its `anim:` state, and that state as the head motion.
    */
-  const motionOf = (anims: readonly Anim[], tc: number) => ({
+  const motionOf = (anims: readonly Anim[], tc: number, faces: readonly FaceTerm[]) => ({
     idle: anims.map((a) => ({
       breath: 1 + 0.006 * a.breath * Math.sin((2 * Math.PI * tc) / 3_800),
       sway: ((0.35 * Math.PI) / 180) * Math.sin((2 * Math.PI * tc) / 7_300),
       dy: a.tremble * Math.sin((2 * Math.PI * TREMBLE_HZ * tc) / 1_000),
       lean: a.lean,
     })),
-    head: anims.map((a) => ({ nod: a.nod, shake: a.shake })),
+    head: anims.map((a, i) => ({ nod: a.nod + (faces[i]?.nod ?? 0), shake: a.shake + (faces[i]?.shake ?? 0) })),
   });
   /**
    * Fork 6: the depth list - one entry per `depth` node with the plate px point its depth is read at. Prop anchors
@@ -917,7 +957,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     if (w === undefined || shot === undefined) {
       return;
     }
-    const motion = motionOf(shot.anims, tc);
+    const motion = motionOf(shot.anims, tc, shot.rig.cast.map((m) => cueFaces.get(m.char) ?? REST_FACE));
     const fields = (d.fields ??= w.warpFields(shot.rig));
     d.mesh?.write(w.latticeOffsets(fields, motion, PLATE_COLS, PLATE_ROWS));
     // The drift: one drive c(t) in CSS px - the world takes its g0 part, every layer the rest by depth.
@@ -1235,13 +1275,147 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     adapter.set(v.sprite, { w: ROOM_SOURCE.w * c.scale, h: ROOM_SOURCE.h * c.scale });
   };
   /** The world container as drawn: the camera, the drive's world part and an `fx: shake` in flight (stage px). */
-  const pushWorld = (): void => adapter.world?.({ x: world.x + drift.x + shake.x, y: world.y + drift.y + shake.y, scale: world.scale });
+  const pushWorld = (): void => adapter.world?.({ x: world.x + cueWorld.x + drift.x + shake.x, y: world.y + cueWorld.y + drift.y + shake.y, scale: world.scale });
   /** The world to `p` (shots §5.4): written only when it changes, with the drift and an `fx: shake` drawn on top. */
   const writeWorld = (p: WorldDelta): void => {
     if (!sameWorld(world, p)) {
       world = { x: p.x, y: p.y, scale: p.scale };
       pushWorld();
     }
+  };
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Cue motions (lane SH10, D8 / D10): a cue's `MotionCommand`s become GSAP tweens on plain proxies, written through
+  // `set` (K7) on the `motion` node a tween owns, on the camera term `pushWorld` composes and on the head term
+  // `motionOf` adds to a cast member's plateau affine (D4: never a tween on a node a per-frame writer owns).
+
+  /** The cast member a face command writes (D2): the named one, else the first on stage with a face. */
+  const faceOnStage = (char: CharId | null): CharId | null =>
+    bg?.shot?.rig.cast.find((c) => c.face !== null && (char === null || c.char === char))?.char ?? null;
+  /** The stage's cue targets; each is null when its target is not on stage, which defers the cue (D8). */
+  const cueTargetsOf = (): SceneTargets => ({
+    world: () => (adapter.world === undefined ? null : cueWorld),
+    bg: () => (bg === null ? null : REST_NODE),
+    closeup: () => (cg === null ? null : REST_NODE),
+    prop: (at) => (anchors.has(at) ? REST_NODE : null),
+    face: (char) => {
+      const c = faceOnStage(char);
+      return c === null ? null : (cueFaces.get(c) ?? REST_FACE);
+    },
+  });
+  /** What a command's target resolves to on stage; null when it is not (D8). */
+  const cueSlot = (key: MotionTarget): CueSlot | null => {
+    if (key === 'world') {
+      return adapter.world === undefined ? null : { key, owner: null, proxy: cueWorld, flush: pushWorld, zero: REST_TERM };
+    }
+    if (key === 'face' || key.startsWith('face:')) {
+      const char = faceOnStage(key === 'face' ? null : (key.slice(5) as CharId));
+      if (char === null) {
+        return null;
+      }
+      let term = cueFaces.get(char);
+      if (term === undefined) {
+        term = { ...REST_FACE };
+        cueFaces.set(char, term);
+      }
+      return { key: `face:${char}`, owner: null, proxy: term, flush: () => loop.requestRender(), zero: REST_FACE };
+    }
+    const node = key === 'bg' ? bg?.node : key === 'closeup' ? cg?.node : anchors.get(key.slice(5))?.node;
+    if (node === undefined) {
+      return null;
+    }
+    const proxy: MotionNode = { ...REST_NODE };
+    // A fresh placement per write: GSAP keeps its own cache on the proxy, which is no part of what the stage draws.
+    return { key, owner: node.anchor, proxy, flush: () => adapter.set(node.motion, { x: proxy.x, y: proxy.y, scale: proxy.scale, alpha: proxy.alpha }), zero: REST_NODE };
+  };
+  /** Ends a cue tween: out of the list and `active`, killed, its loop arm closed; `settle` jumps it to its end first. */
+  const endCue = (key: string, mode: 'settle' | 'kill' | 'drop'): void => {
+    const c = cueTweens.get(key);
+    if (c === undefined) {
+      return;
+    }
+    cueTweens.delete(key);
+    if (mode === 'settle') {
+      c.tl.progress(1);
+    }
+    active.delete(c.tl);
+    c.tl.kill();
+    loop.end();
+    // A dropped node is gone: only a live one can be put back at rest.
+    if (mode !== 'drop') {
+      c.rest();
+    }
+  };
+  /** Starts one tween per target key; false when a target is not on stage, so nothing of the cue plays (D8). */
+  const playCue = (cmds: readonly MotionCommand[]): boolean => {
+    const slots = new Map<string, { readonly slot: CueSlot; readonly cmds: MotionCommand[] }>();
+    for (const c of cmds) {
+      const slot = cueSlot(c.target);
+      if (slot === null) {
+        return false;
+      }
+      const have = slots.get(slot.key);
+      if (have === undefined) {
+        slots.set(slot.key, { slot, cmds: [c] });
+      } else {
+        have.cmds.push(c);
+      }
+    }
+    for (const { slot, cmds: list } of slots.values()) {
+      // A cue on a target that is still moving ends the older tween first.
+      endCue(slot.key, 'kill');
+      const tl = gsap.timeline({ paused: true, defaults: { ease: 'none', lazy: false } });
+      const ends = new Map<MotionProp, number>();
+      for (const c of list) {
+        const at = ends.get(c.prop) ?? 0;
+        const d = c.ms / 1000;
+        if (at === 0) {
+          // A `to` renders nothing until it plays: the command's own start value is written before the first frame.
+          Object.assign(slot.proxy, { [c.prop]: c.from });
+        }
+        // The commands of one prop run in order, those of different props together (`MotionCommand` has no offset).
+        tl.to(slot.proxy, { [c.prop]: c.to, duration: d, ease: c.ease, onUpdate: slot.flush }, at);
+        ends.set(c.prop, at + d);
+      }
+      slot.flush();
+      cueTweens.set(slot.key, { owner: slot.owner, tl, rest: () => { Object.assign(slot.proxy, slot.zero); slot.flush(); } });
+      cueTweensStarted += 1;
+      active.add(tl);
+      loop.begin();
+      tl.eventCallback('onComplete', () => endCue(slot.key, 'settle'));
+      tl.play();
+    }
+    return true;
+  };
+  /** D3: the camera term and the head term are licensed only while an executor batch is in flight. */
+  const licensed = (cmds: readonly MotionCommand[]): readonly MotionCommand[] =>
+    unfinished.length === 0 ? cmds.filter((c) => c.target !== 'world' && !c.target.startsWith('face')) : cmds;
+  /**
+   * D10: every pending cue is re-resolved against the anchors this pass made final; one that still has no target is
+   * dropped here, so the list is empty after every build that reaches `syncProps`.
+   */
+  const drainCues = (): void => {
+    for (const p of pendingCues.splice(0)) {
+      const table = kit?.sceneMotions;
+      if (table !== undefined) {
+        playCue(licensed(table.SCENE_MOTIONS[p.id].build(p.e, cueTargetsOf())));
+      }
+    }
+  };
+  /** D10 (I6): a dropped group takes the cue tweens that write to its nodes with it. */
+  const sweepCues = (g: GroupRef): void => {
+    for (const [key, c] of [...cueTweens]) {
+      if (c.owner === g) {
+        endCue(key, 'drop');
+      }
+    }
+  };
+  /** A lifecycle site: every cue tween ends and nothing stays pending (D10). */
+  const clearCues = (mode: 'settle' | 'kill' | 'drop'): void => {
+    for (const key of [...cueTweens.keys()]) {
+      endCue(key, mode);
+    }
+    pendingCues.length = 0;
   };
   /**
    * The CG on stage (05a §5.3-5.4, RULING 66): the `'cg'` cover mirrors `cg !== null` - it holds every `'stage'` source
@@ -1522,6 +1696,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const destroyChar = (cv: CharView<T>): void => {
     chars.delete(cv.char);
     destroyView(cv.view);
+    sweepCues(cv.group);
     adapter.dropGroup(cv.group);
   };
   /** Character groups in the snapshot's z-order (array order). */
@@ -1900,6 +2075,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         placeAnchor(a);
       }
       orderProps();
+      // D10: the pending cues meet the anchors this pass made final; the list is empty after it.
+      drainCues();
     };
 
     const scene = find(b.cmds, 'scene');
@@ -2308,6 +2485,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       .catch((e: unknown) => {
         // A bug in a build: the batch still settles, so GameSession never waits forever, and later batches run.
         finish(b);
+        // D10: this batch finalised no anchors, so a cue waiting for them is dropped here (the named drop point).
+        pendingCues.length = 0;
         console.error('scene: batch failed', e);
       });
     return done;
@@ -2358,7 +2537,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     return done;
   };
 
-  const complete = (): void => {
+  /** What a tap does to the batches alone: `apply` and `restore` settle through it, so a pending cue lives until the
+   *  build that produces its target (D10, RULING 120 d). */
+  const settleBatches = (): void => {
     for (const b of [...unfinished]) {
       if (b.tl !== null) {
         b.tl.progress(1);
@@ -2368,6 +2549,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
     }
   };
+  /** A tap during a transition: every running batch and every cue tween jumps to its end, and nothing stays pending. */
+  const complete = (): void => {
+    settleBatches();
+    clearCues('settle');
+  };
 
   return {
     apply(cmds, o) {
@@ -2375,7 +2561,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         return Promise.resolve();
       }
       loop.activity();
-      complete();
+      settleBatches();
       const rigs = deps.shots?.rigs() ?? null;
       return enqueue(cmds, reduce(logical, cmds, rigs !== null), o.instant, rigs, o.window ?? null);
     },
@@ -2390,7 +2576,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       for (const g of groups.values()) {
         g.animator.talk(false);
       }
-      complete();
+      settleBatches();
       // A CG covers the stage: the restore waits for it alone (a covered plate loading late shows nothing new).
       return enqueue([], copy(s), true, deps.shots?.rigs() ?? null, null, s.cg !== null, true);
     },
@@ -2556,11 +2742,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           a.views = a.views.filter((v) => !ended(v.handle));
           if (a.views.length === 0) {
             anchors.delete(k);
+            sweepCues(a.node.anchor);
             adapter.dropGroup(a.node.anchor);
           }
         }
         loop.requestRender();
       }
+      // D10: whatever the loops above did not sweep ends here, and no cue waits for a stage that is being re-taken.
+      clearCues('kill');
       const want = slots(logical, logicalRigs);
       const takes = new Map<string, Hold<T>>();
       const again: Array<[string, AssetId]> = [];
@@ -2592,7 +2781,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return [...anchors.values()].flatMap((a) => a.views.map((v) => ({ prop: v.prop, ...v.box })));
     },
     stats() {
-      return { activeTimelines: active.size, flatRefused };
+      return { activeTimelines: active.size, flatRefused, cueTweens: cueTweensStarted, cueTargets: [...cueTargets] };
     },
     setMotion(k) {
       if (destroyed || kit !== null) {
@@ -2607,6 +2796,22 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
       }
       syncMotion();
+    },
+    cue(e) {
+      const table = kit?.sceneMotions;
+      if (destroyed || table === undefined) {
+        return;
+      }
+      const id = table.sceneMotionIdOf(e);
+      const cmds = table.SCENE_MOTIONS[id].build(e, cueTargetsOf());
+      for (const c of cmds) {
+        if (!cueTargets.includes(c.target)) {
+          cueTargets.push(c.target);
+        }
+      }
+      if (!playCue(licensed(cmds))) {
+        pendingCues.push({ e, id });
+      }
     },
     talk(char, o) {
       if (destroyed) {
@@ -2636,6 +2841,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         return;
       }
       destroyed = true;
+      // D10: the stage is going: no cue tween may write to a node that is about to be dropped.
+      clearCues('drop');
       for (const b of unfinished) {
         if (b.tl !== null) {
           b.tl.kill();
