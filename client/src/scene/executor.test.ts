@@ -5466,6 +5466,26 @@ test('executor: a cue lifts no prop anchor while a pointer is down', async () =>
   h.ex.destroy();
 });
 
+/**
+ * SH10's remainder (RULING 143 (c)): the appear branch opens the held window for the puzzle panel only. An overlay
+ * panel's `panel-open` cue - the screens diff speaks `inventory`, `document`, `lock` and `hints` - leaves it closed,
+ * so a fact cue still lifts its anchor. M-C5b (dropping `e.cue.panel === 'puzzle'`) reddens it.
+ */
+test('executor: a non-puzzle panel does not open the anchor guard', async () => {
+  const h = harness();
+  h.ex.cue({ ...frameAppearCue(), cue: { kind: 'ui-state', name: 'panel-open', panel: 'inventory', item: null } });
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  h.ex.cue(factCue('room.lamp'));
+  expect([h.ex.stats().cueTweens, h.ex.stats().activeTimelines]).toEqual([1, 1]);
+  advance(150);
+  expect(node.p.y).toBeCloseTo(-5, 1);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // Labels on the art (per-player §6.2, lane GM6d1): a label view is a node in the `content` of the anchor its `on`
 // names, holding one sprite; the model is keyed by (room, id) and keeps its holds outside the executor's `holds`.
