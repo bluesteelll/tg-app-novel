@@ -22,7 +22,7 @@ import type { StageWindow } from './preload.ts';
 import { REVIVE_DEADLINE_MS, TRANSIENT_CAP_BYTES, createAssetRegistry } from './registry.ts';
 import type { AssetError, Decoded, FrameCut, LoadError, LoadImage, TextureHandle } from './registry.ts';
 import { IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
-import type { RenderLoop, Ticker } from './render-loop.ts';
+import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
 import { camFraming, restFraming, worldOf } from './shot-view.ts';
 import type { WorldDelta } from './shot-view.ts';
@@ -4761,5 +4761,156 @@ test('executor: hop without a figure plane is skipped and logged', async () => {
   expect(spy.errors).toEqual([['scene: ally has no figure plane, so hop was skipped']]);
   expect(batch.done).toBe(true);
   expect(h.ex.stats().activeTimelines).toBe(0);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Planes, props, rooms and the CG cover (lane SH8, 05a §5.1, §5.4): a shot's planes draw in its root and in the props
+// layer, a prop's depth node takes the grid depth at its rect centre, a room's world holds cover() while its nearest
+// layer drifts, and a CG holds the stage's sources while its own drift keeps running.
+
+/** A rig's depth grid (13 x 24 u8, rows top to bottom) as base64: `at(col, row)` in 0..255. */
+const gridOf = (at: (c: number, r: number) => number): string => {
+  const bytes = Uint8Array.from({ length: warp.DEPTH_COLS * warp.DEPTH_ROWS }, (_, k) => at(k % warp.DEPTH_COLS, Math.floor(k / warp.DEPTH_COLS)));
+  let text = '';
+  for (const b of bytes) {
+    text += String.fromCharCode(b);
+  }
+  return btoa(text);
+};
+/** The plate's top half is its nearest layer (255) and its bottom half the farthest (0): a rect centre reads 1 or 0. */
+const HALF_DEPTH = gridOf((_c, r) => (r < 12 ? 255 : 0));
+/** A shot dep over one rig on the wide's bg id. */
+const shotsOf = (rig: ShotRig): typeof MOTION => ({ rigs: () => new Map([['lamp' as BgId, rig]]), half: () => false });
+/** The wide with a far back plane over the plate and a near front plane in the props layer. */
+const PLANES_RIG: ShotRig = {
+  ...wide().rig,
+  planes: [
+    { member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), depth: 0.2, pivot: [750, 1200], front: false },
+    { member: mem('sheet/lamp', [100, 0, 100, 100], [100, 100, 200, 200]), depth: 0.8, pivot: [200, 300], front: true },
+  ],
+};
+/** The wide with a depth grid, and the same wide as a room (its framing is cover() exactly). */
+const DEPTH_RIG: ShotRig = { ...wide().rig, depth: HALF_DEPTH };
+const ROOM_RIG: ShotRig = { ...DEPTH_RIG, frame: 'room' };
+const PLANES = shotsOf(PLANES_RIG);
+const DEPTH = shotsOf(DEPTH_RIG);
+const ROOM_SHOTS = shotsOf(ROOM_RIG);
+
+/** The `depth` node of the prop anchor `key`. */
+const depthNode = (h: ReturnType<typeof harness>, key: string): Node | undefined => {
+  const a = h.liveNodes().find((x) => x.role === 'anchor' && x.key === key);
+  return a === undefined ? undefined : h.liveNodes().find((x) => x.role === 'depth' && x.parent === a.id);
+};
+
+test('executor: a front plane draws above the props and leaves with its shot', async () => {
+  const h = harness(S390, quietLoop(), PLANES);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  const f = restFraming(PLANES_RIG, S390, 2, false);
+  // The back plane is a node in the shot root's content, over the plate (z 0) and under every cast part (z >= 1).
+  const back = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'plane:0'));
+  expect([back.p.z, back.parent]).toEqual([0.5, h.contentOf(one(h.anchors('bg'))).id]);
+  // The front plane is a shot-owned anchor in the props layer, drawn above every prop anchor, at the shot's framing so
+  // its art sits at plate px.
+  expect(h.anchors('props').map((a) => a.key).sort()).toEqual(['lamp', 'plane:1']);
+  expect(h.drawOrder('props').map((a) => a.key)).toEqual(['lamp', 'plane:1']);
+  const front = one(h.anchors('props').filter((a) => a.key === 'plane:1'));
+  expect(front.p).toMatchObject({ x: f.x, y: f.y, scale: f.k });
+  const art = one(h.liveNodes().filter((x) => x.role === 'sprite' && x.parent === h.contentOf(front).id));
+  expect(art.p).toMatchObject({ x: 100, y: 100, w: 200, h: 200 });
+  expect(art.tex?.url).toBe('/assets/sheet_lamp.avif#100,0,100,100');
+  // And both leave with their shot.
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(h.liveNodes().filter((x) => x.key.startsWith('plane:'))).toEqual([]);
+  h.ex.destroy();
+});
+
+test("executor: a prop's depth node shifts by the grid depth at its rect centre", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, DEPTH);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP], ['key', KEY])], NOW);
+  await flush();
+  d.run(500);
+  const c = warp.driveCenter(warp.DRIVE_SHOT, 500);
+  // The lamp's rect centre reads the plate's nearest half (n = 1) and the key's its farthest (n = 0): the depth node of
+  // each takes (1 - g0) * n * c(t), in stage px.
+  const lamp = depthNode(h, 'lamp')?.p;
+  const key = depthNode(h, 'key')?.p;
+  expect(lamp?.x).toBeCloseTo(0.6 * c[0], 9);
+  expect(lamp?.y).toBeCloseTo(0.6 * c[1], 9);
+  expect(key?.x).toBeCloseTo(0, 9);
+  expect(key?.y).toBeCloseTo(0, 9);
+  h.ex.destroy();
+});
+
+test('executor: a room holds cover() during explore while its nearest layer moves at most 4 CSS px', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, ROOM_SHOTS, undefined, 'draw');
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  // Asserted first: a room's framing is cover() exactly, so its plate reaches past the stage on one axis only.
+  expect(restFraming(ROOM_RIG, S390, 2, false).k).toBeCloseTo(backdropPlacement(S390).scale, 9);
+  // A room's drive gives the world no part of the drift (g0 = 0): the plate never leaves cover().
+  const at: Array<[number, number]> = [];
+  for (let t = 0; t < 26_000; t += 1_000) {
+    d.run(1_000);
+    const p = depthNode(h, 'lamp')?.p;
+    at.push([p?.x ?? 0, p?.y ?? 0]);
+  }
+  expect(h.worlds.length).toBeGreaterThan(0);
+  expect(h.worlds.every((w) => w.x === 0 && w.y === 0 && w.scale === 1)).toBe(true);
+  const o = plateWrite(h);
+  for (let k = 0; k < warp.PLATE_COLS * warp.PLATE_ROWS; k += 1) {
+    const [x, y] = warp.vertexAt(k, warp.PLATE_COLS, warp.PLATE_ROWS, ROOM_RIG);
+    if (x === 0 || y === 0 || x === ROOM_RIG.w || y === ROOM_RIG.h) {
+      expect([o[2 * k], o[2 * k + 1]], `border vertex ${k}`).toEqual([0, 0]);
+    }
+  }
+  // Its nearest layer (n = 1) takes the whole drive: 4 x 3 CSS px at most, and it does move.
+  expect(Math.max(...at.map(([x]) => Math.abs(x)))).toBeLessThanOrEqual(4);
+  expect(Math.max(...at.map(([, y]) => Math.abs(y)))).toBeLessThanOrEqual(3);
+  expect(Math.max(...at.map(([x, y]) => Math.hypot(x, y)))).toBeGreaterThan(0);
+  h.ex.destroy();
+});
+
+test('executor: a CG on stage holds the stage sources and leaves the top one running', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  // Every source the executor registers records its layer when the loop steps it (the loop steps only live sources).
+  const stepped: string[] = [];
+  const add = d.loop.addAmbient;
+  d.loop.addAmbient = (s: AmbientSource) => {
+    const step = s.step;
+    return add({ ...s, step: (t) => {
+      stepped.push(s.layer);
+      step(t);
+    } });
+  };
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).toContain('stage');
+  // The CG comes up: the cover holds every stage source and the CG's own drift keeps running (M-SH8h).
+  stepped.length = 0;
+  const worlds = h.worlds.length;
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).not.toContain('stage');
+  expect(stepped).toContain('top');
+  expect(h.worlds.slice(worlds).some((w) => w.x !== 0)).toBe(true);
+  // It leaves: the stage sources step again and the CG's own does not.
+  stepped.length = 0;
+  await h.ex.apply([cg(null, 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).toContain('stage');
+  expect(stepped).not.toContain('top');
   h.ex.destroy();
 });

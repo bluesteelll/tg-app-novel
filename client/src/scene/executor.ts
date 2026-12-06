@@ -21,8 +21,8 @@ import type { ShotMotionKit } from './motion/index.ts';
 import type { Affine } from './motion/warp.ts';
 import type { AssetError, AssetRegistry, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
-import { CAM_MS, camFraming, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
-import type { LayerPlan, MotionPlan, WorldDelta } from './shot-view.ts';
+import { CAM_MS, camFraming, driveWorld, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
+import type { LayerPlan, MotionPlan, StageXform, WorldDelta } from './shot-view.ts';
 
 /** GSAP's ticker for the render loop: one clock for tweens and frames (K6); tweens update before the frame draws. */
 export const gsapTicker: Ticker = {
@@ -298,6 +298,11 @@ const PLATE_COLS = 25;
 const PLATE_ROWS = 47;
 
 /**
+ * A CG has no rig: its framing and its slack are the room source's, and the world takes the whole drive (05a §5.4).
+ */
+const CG_RIG = { w: ROOM_SOURCE.w, h: ROOM_SOURCE.h } as ShotRig;
+
+/**
  * A cast member's `anim:` state (05a §5.6, lane SH8): the nod's drop, the shake's rotation, the lean's scale, the
  * breath's gain and the tremble's amplitude. A batch's timelines tween it and the shot's drive reads it on every frame
  * it steps; it is identity at rest, and every motion ends at identity (CH D23).
@@ -428,7 +433,8 @@ type View<T> = { readonly slot: string; readonly handle: TextureHandle<T>; reado
 /**
  * A part of a shot root (shots §5.1): a face's expression group (`expr`) or a member's figure plane (null), one node
  * over the plate whose sprites draw frames of the records their views hold (the sheet, the face file). `area`: the
- * union of its sprites' plate boxes (a face patch covers it, S15).
+ * union of its sprites' plate boxes (a face patch covers it, S15). A plane of the shot is one too (`plane`), so it
+ * lives and dies with the root exactly as a part does.
  */
 /**
  * A hair lock of a face's part (S18): the sprite that draws it, the frame it draws, its box and its root pivot, and the
@@ -443,6 +449,11 @@ type Part<T> = {
   readonly views: readonly View<T>[];
   readonly locks: readonly HairLock<T>[];
   readonly area: Box4;
+  /**
+   * A plane of the shot (05a §5.1, §5.4): its declared depth, the node its parallax is written on (its own, or the
+   * anchor's `depth` node for a front plane), and whether it is a front one.
+   */
+  readonly plane?: { readonly depth: number; readonly shift: GroupRef; readonly front: boolean };
 };
 /**
  * One face's change on a shot root (K7, S15): the group it leaves (`out` destroys it, once) and the group it shows (none:
@@ -541,6 +552,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   let world: WorldDelta = REST_WORLD;
   /** An `fx: shake` in flight (stage px), drawn on top of the camera's world; zero at rest (CH D23). */
   let shake = { x: 0, y: 0 };
+  /** The drive's world part (05a §5.4, stage px), drawn on top of the camera's world; zero while no drive steps. */
+  let drift = { x: 0, y: 0 };
   let drawnCam: CamState = REST_CAM;
   /** The motion kit once it landed (D1): until then faces stay at rest and no motion slot is taken. */
   let kit: ShotMotionKit | null = null;
@@ -838,6 +851,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
     drives.delete(root);
     have.off();
+    drift = { x: 0, y: 0 };
+    pushWorld();
     if (have.mesh !== null) {
       adapter.dropMesh?.(root.node.content, have.mesh);
       if (restore) {
@@ -858,7 +873,19 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     })),
     head: anims.map((a) => ({ nod: a.nod, shake: a.shake })),
   });
-  /** One frame of the drive (05a §5.6): the plate's lattice, every head node's affine, every hair lock's bend. */
+  /**
+   * Fork 6: the depth list - one entry per `depth` node with the plate px point its depth is read at. Prop anchors
+   * today; decor and labels join it here, with no new level in the anchor chain.
+   */
+  const depthList = (size: Size, f: StageXform): Array<{ readonly node: GroupRef; readonly x: number; readonly y: number }> =>
+    [...anchors.values()].map((a) => {
+      const b = propPlacement(size, a.rect);
+      return { node: a.node.depth, x: (b.x + b.w / 2 - f.x) / f.k, y: (b.y + b.h / 2 - f.y) / f.k };
+    });
+  /**
+   * One frame of the drive (05a §5.4, §5.6): the world's part of the drift, the plate's lattice, every head node's
+   * affine, every plane's and prop's depth node, every hair lock's bend.
+   */
   const writeDrive = (d: ShotDrive<T>, tc: number): void => {
     const w = kit?.warp;
     const shot = d.root.shot;
@@ -868,6 +895,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     const motion = motionOf(shot.anims, tc);
     const fields = (d.fields ??= w.warpFields(shot.rig));
     d.mesh?.write(w.latticeOffsets(fields, motion, PLATE_COLS, PLATE_ROWS));
+    // The drift: one drive c(t) in CSS px - the world takes its g0 part, every layer the rest by depth.
+    const drive = shot.rig.frame === 'room' ? w.DRIVE_ROOM : w.DRIVE_SHOT;
+    const c = w.driveCenter(drive, tc);
+    const size = adapter.size();
+    const f = restFraming(shot.rig, size, resolution, deps.shots?.half() ?? false);
+    drift = driveWorld(shot.rig, size, f, c, drive.g0);
+    pushWorld();
     for (const [i, m] of shot.rig.cast.entries()) {
       if (m.face === null) {
         continue;
@@ -883,6 +917,20 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (g !== undefined && g.root === d.root) {
         adapter.matrix?.(g.node, affine);
       }
+    }
+    // A plane takes its declared depth in plate px, a prop the grid depth at its rect centre in stage px.
+    const own = (n: number): readonly [number, number] => w.layerPart(drive, c, n);
+    for (const p of shot.parts.values()) {
+      const plane = p.plane;
+      if (plane !== undefined) {
+        const s = w.sourceShift(own(plane.depth), f.k * resolution, resolution);
+        adapter.set(plane.shift, { x: s[0], y: s[1] });
+      }
+    }
+    const grid = w.depthGrid(shot.rig.depth);
+    for (const e of depthList(size, f)) {
+      const s = own(w.depthAt(grid, shot.rig, e.x, e.y));
+      adapter.set(e.node, { x: s[0], y: s[1] });
     }
     const h = kit?.hair;
     if (h === undefined) {
@@ -903,18 +951,19 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
   };
   /**
-   * The drive's source: a `'stage'` source whose next change is never due (no discrete timer, M3) and that reports no
-   * pixel change when the loop's mode changes (H8: between a live -> frozen flip and the next sync nothing steps). It
-   * asks for a frame only while it has something to write - the kit's vertex math - so a sync that changes no pixel
-   * still draws none.
+   * A continuous source: its next change is never due (no discrete timer, M3) and it reports no pixel change when the
+   * loop's mode changes (H8: between a live -> frozen flip and the next sync nothing steps). It asks for a frame only
+   * while it has something to write - the kit's vertex math - so a sync that changes no pixel still draws none.
    */
-  const driveSource = (d: ShotDrive<T>): AmbientSource => ({
-    layer: 'stage',
+  const continuousSource = (layer: AmbientSource['layer'], step: (tc: number) => void): AmbientSource => ({
+    layer,
     continuous: () => kit?.warp !== undefined,
-    step: (time) => writeDrive(d, time.tc),
+    step: (time) => step(time.tc),
     nextChangeMs: () => null,
     setMode: () => false,
   });
+  /** The shot's drive on the stage's layer (05a §5.3): a CG's cover holds it. */
+  const driveSource = (d: ShotDrive<T>): AmbientSource => continuousSource('stage', (tc) => writeDrive(d, tc));
   /** The refcount and the frozen flag: at 0, or under a frozen loop, the drive goes; at 1 or more without one it is made. */
   const reconcileDrive = (root: BackdropView<T>): void => {
     if (!hasLiveGroup(root) || deps.frozen?.() === true) {
@@ -1148,18 +1197,58 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       const f = restFraming(rig, adapter.size(), resolution, deps.shots?.half() ?? false);
       adapter.set(v.node.anchor, { x: f.x, y: f.y, scale: f.k });
       adapter.set(v.sprite, { w: rig.w, h: rig.h });
+      // A front plane's anchor carries the shot's framing, so its art sits at plate px in the props layer.
+      for (const p of v.shot?.parts.values() ?? []) {
+        if (p.plane?.front === true) {
+          adapter.set(p.group, { x: f.x, y: f.y, scale: f.k });
+        }
+      }
       return;
     }
     const c = backdropPlacement(adapter.size());
     adapter.set(v.node.anchor, { x: c.offsetX, y: c.offsetY });
     adapter.set(v.sprite, { w: ROOM_SOURCE.w * c.scale, h: ROOM_SOURCE.h * c.scale });
   };
-  /** The world to `p` (shots §5.4): written only when it changes, with an `fx: shake` in flight drawn on top. */
+  /** The world container as drawn: the camera, the drive's world part and an `fx: shake` in flight (stage px). */
+  const pushWorld = (): void => adapter.world?.({ x: world.x + drift.x + shake.x, y: world.y + drift.y + shake.y, scale: world.scale });
+  /** The world to `p` (shots §5.4): written only when it changes, with the drift and an `fx: shake` drawn on top. */
   const writeWorld = (p: WorldDelta): void => {
     if (!sameWorld(world, p)) {
       world = { x: p.x, y: p.y, scale: p.scale };
-      adapter.world?.({ x: world.x + shake.x, y: world.y + shake.y, scale: world.scale });
+      pushWorld();
     }
+  };
+  /**
+   * The CG on stage (05a §5.3-5.4, RULING 66): the `'cg'` cover mirrors `cg !== null` - it holds every `'stage'` source
+   * and keeps the CG's own drift, a `'top'` source, running. Re-derived wherever the CG changes, because `covers` is
+   * cleared only by an explicit `setCovered(reason, false)`.
+   */
+  let cgDrift: { readonly v: BackdropView<T>; readonly off: () => void } | null = null;
+  const syncCg = (): void => {
+    if (cgDrift !== null && cgDrift.v !== cg) {
+      cgDrift.off();
+      cgDrift = null;
+      drift = { x: 0, y: 0 };
+      pushWorld();
+    }
+    if (cgDrift === null && cg !== null) {
+      cgDrift = {
+        v: cg,
+        off: loop.addAmbient(
+          continuousSource('top', (tc) => {
+            const w = kit?.warp;
+            if (w === undefined) {
+              return;
+            }
+            const size = adapter.size();
+            const p = backdropPlacement(size);
+            drift = driveWorld(CG_RIG, size, { x: p.offsetX, y: p.offsetY, k: p.scale }, w.driveCenter(w.DRIVE_CG, tc), 1);
+            pushWorld();
+          }),
+        ),
+      };
+    }
+    loop.setCovered('cg', cg !== null);
   };
   /** The world's delta that frames `cam` on `rig` at the stage's size (rest for no rig: a legacy bg, or none). */
   const framingOf = (rig: ShotRig | undefined, cam: CamState): WorldDelta => {
@@ -1288,6 +1377,51 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     onEnd?.();
   };
   /**
+   * A shot's planes (05a §5.1, fork 3): a back plane is a node over the plate, under every cast part, in depth order; a
+   * front plane is a shot-owned anchor in `props`, above every prop anchor. Each draws a frame of the record the
+   * `sheet` slot holds at its plate box; a plane whose record is not live is not drawn.
+   */
+  const drawPlanes = (v: BackdropView<T>, handleOf: HandleOf<T>): void => {
+    const shot = v.shot;
+    const held = shot === undefined ? undefined : handleOf('sheet');
+    if (shot === undefined || held === undefined) {
+      return;
+    }
+    const planes = [...shot.rig.planes].sort((a, b) => (a.front === b.front ? a.depth - b.depth : a.front ? 1 : -1));
+    planes.forEach((p, i) => {
+      const h = held.id === p.member.file ? held : undefined;
+      const f = h === undefined ? null : registry.frames(h, [p.member.frame]);
+      const frame = f?.ok === true ? f.value[0] : undefined;
+      if (h === undefined || frame === undefined) {
+        return;
+      }
+      const [x, y, w, ht] = p.member.at;
+      const a = p.front ? adapter.anchor('props', `plane:${i}`) : null;
+      const group = a?.anchor ?? adapter.node(v.node.content, `plane:${i}`);
+      let sprite: SpriteRef;
+      try {
+        sprite = adapter.sprite(p.front ? 'props' : 'bg', { id: h.id, texture: frame, w, h: ht }, a?.content ?? group);
+      } catch (e) {
+        adapter.dropGroup(group);
+        throw e;
+      }
+      adapter.set(sprite, { x, y, w, h: ht });
+      if (a === null) {
+        // Over the plate and its mesh (z 0), under every cast part (z >= 1).
+        adapter.set(group, { z: 0.5 });
+      }
+      shot.parts.set(`plane:${i}`, {
+        char: '' as CharId,
+        expr: null,
+        group,
+        views: [{ slot: 'sheet', handle: h, sprite }],
+        locks: [],
+        area: p.member.at,
+        plane: { depth: p.depth, shift: a?.depth ?? group, front: p.front },
+      });
+    });
+  };
+  /**
    * A bg or a CG: its anchor on top of the layer, at `alpha`, then the art in its `content`; a shot's root also draws its
    * parts for `shot.faces`. A sprite that throws takes its fresh anchor (and the root's parts) with it, so a failed build
    * leaves no anchor in the layer (the shots plan's SH1 item 2 (b)).
@@ -1313,6 +1447,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     try {
       if (shot !== undefined) {
         drawFaces(v, shot.faces, shot.handleOf, setNow, () => 0);
+        drawPlanes(v, shot.handleOf);
       }
     } catch (e) {
       destroyBackdrop(v);
@@ -1331,7 +1466,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.set(v.sprite, { ...v.box, x: v.box.x - o.x, y: v.box.y - o.y });
     }
   };
-  /** E-P7: prop anchors in the map's (the command's) order; in each `content`, the base at 0 and patch i at 2 + i. */
+  /**
+   * E-P7: prop anchors in the map's (the command's) order; in each `content`, the base at 0 and patch i at 2 + i. A
+   * shot's front planes are anchors in the same layer, above every prop anchor (fork 3).
+   */
   const orderProps = (): void => {
     [...anchors.values()].forEach((a, z) => {
       adapter.set(a.node.anchor, { z });
@@ -1340,6 +1478,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         adapter.set(v.sprite, { z: v.part === 'base' ? 0 : patch++ });
       }
     });
+    for (const p of bg?.shot?.parts.values() ?? []) {
+      if (p.plane?.front === true) {
+        adapter.set(p.group, { z: anchors.size });
+      }
+    }
   };
   const groupAt = (at: Slot, v: View<T>): { x: number; y: number } => {
     const p = charPlacement(adapter.size(), at, v.handle, resolution);
@@ -1375,7 +1518,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
     if (shake.x !== 0 || shake.y !== 0) {
       shake = { x: 0, y: 0 };
-      adapter.world?.(world);
+      pushWorld();
     }
     if (b.tl !== null) {
       active.delete(b.tl);
@@ -1894,6 +2037,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
     }
 
+    syncCg();
     // The camera first, so a patch renders under the world it shows from t = 0.
     camera();
     if (swaps !== null) {
@@ -2031,7 +2175,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           x: k * Math.sin(2 * Math.PI * FX_SHAKE_HZ * p.t * d),
           y: k * Math.cos(2 * Math.PI * FX_SHAKE_HZ * 1.3 * p.t * d),
         };
-        adapter.world?.({ x: world.x + shake.x, y: world.y + shake.y, scale: world.scale });
+        pushWorld();
       };
       tl.to(
         p,
@@ -2042,7 +2186,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           onUpdate: write,
           onComplete: () => {
             shake = { x: 0, y: 0 };
-            adapter.world?.(world);
+            pushWorld();
           },
         },
         at,
@@ -2267,6 +2411,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       // The new stage's world is at identity.
       world = REST_WORLD;
       shake = { x: 0, y: 0 };
+      drift = { x: 0, y: 0 };
       // After complete() every visual is at its end state: opaque, at its slot. A view whose record ended is not
       // re-created (identity rule item 1); reacquire() takes its slot again.
       const again = <V extends View<T>>(v: V, layer: Layer, group?: GroupRef): V => {
@@ -2286,6 +2431,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (cg !== null) {
         cg = ended(cg.handle) ? null : backdrop('cg', cg.handle, 1);
       }
+      syncCg();
       for (const cv of [...chars.values()]) {
         if (ended(cv.view.handle)) {
           chars.delete(cv.char);
@@ -2369,6 +2515,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           destroyBackdrop(cg);
           cg = null;
         }
+        syncCg();
         for (const cv of [...chars.values()]) {
           if (ended(cv.view.handle)) {
             destroyChar(cv);
@@ -2493,6 +2640,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       bg = null;
       cg = null;
+      syncCg();
       registry.releaseHolder('scene:');
       holds.clear();
       logical = EMPTY;
