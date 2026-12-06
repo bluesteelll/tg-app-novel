@@ -54,8 +54,8 @@ README lists this project's gate lines and budgets. The lane header's TOKEN ECON
 ## Model routing
 
 **On MiniMax Code (this machine, owner 2026-12-05).** The split below is the Claude-side contract; what actually runs
-here is RULINGS 86 and 92 in the live file `C:/tmp/novel-orch/RULINGS.md`. `minimax/MiniMax-M4` / `xhigh` for architect,
-architecture-critic, developer and code-reviewer; `minimax/MiniMax-M3.1-Flash` / `high` for results-analyst,
+here is RULINGS 86, 92 and 145 in the live file `C:/tmp/novel-orch/RULINGS.md`. `minimax/MiniMax-M4` / `xhigh` for
+architect, architecture-critic, developer, code-reviewer and results-analyst; `minimax/MiniMax-M3.1-Flash` / `high` for
 project-analyst (context-pack scout included), tester, researcher, doc-writer and narrative-designer. A round is opened
 only by a blocker (a Critical finding or a tester RED); Important findings become binding constraints for the next
 stage and Minor findings are recorded remainders, so a lane may finish with remainders. One full critique round plus at
