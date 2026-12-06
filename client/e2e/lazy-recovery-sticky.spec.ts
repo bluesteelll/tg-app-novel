@@ -11,6 +11,7 @@ import {
   catalogTitle,
   chunkFile,
   devToken,
+  enterManor,
   expect,
   holdRequests,
   hotspot,
@@ -177,4 +178,33 @@ test('sticky: a cue stage failed once restarts at the explore yield, and Continu
   await page.waitForFunction(() => '__tgMock' in window);
   await resumeButton(page).tap();
   await expect(hotspot(page, 'hall', 'to_study'), 'the resumed yield opens its section').toBeVisible({ timeout: LINE_MS });
+});
+
+test('a failed yield-runtime chunk surfaces at the yield', async ({ page }) => {
+  test.setTimeout(180_000);
+  const uid = 9916;
+  await launch(page, uid);
+  await startButton(page).tap();
+  await enterManor(page); // the yield's autosave, the chunk loaded: nothing has failed yet
+  // A fresh document resumed onto the yield: `restore(at !== null)` is the first trigger, so the chunk's first
+  // request is the yield's own. The server does not serve it: a 404 arms no recovery (boot.ts `evidence`), so
+  // nothing restarts the page under the notice, and this project's module map makes no second request.
+  const runtime = chunkPath('src/app/yield-runtime.ts');
+  const scripts = scriptRequests(page, runtime);
+  await page.route(
+    (url) => url.pathname === runtime,
+    (route) => route.fulfill({ status: 404, body: '' }),
+  );
+  const errors: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error') {
+      errors.push(m.text());
+    }
+  });
+  await launch(page, uid);
+  const navs = await navigations(page);
+  await resumeButton(page).tap();
+  await expect(page.getByRole('heading', { name: ru('notice.error_title') }), 'the failure reaches the player').toBeVisible({ timeout: LINE_MS });
+  expect(errors.filter((e) => e.startsWith('yields: the yield-runtime chunk did not load')), 'the facade logged it').toHaveLength(1);
+  expect([scripts(), navs.count()], 'one request, and no restart').toEqual([1, 0]);
 });

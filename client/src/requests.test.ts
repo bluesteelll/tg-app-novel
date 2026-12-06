@@ -1,6 +1,7 @@
 // @vitest-environment node
 // The request walk (engine plan §8.1 point 11; RULINGS 148, 152, 233): every request start under `client/src` is a
-// declared site, and every wait of the views on one names the hold that covers it. One `ts.Program` from
+// declared site, and every wait of the views on one names the hold that covers it; a views file's chunk request that no
+// hold covers is an `unheld` row with a proof case of its own (RULING 144). One `ts.Program` from
 // `client/tsconfig.json` with its checker walks every `.ts` file under `client/src` but tests, declarations,
 // `api/generated/**` and `story-gen/**`, so a new directory is walked with no author step; `.svelte` scripts are parsed
 // and checked by name only (the checker does not read them). A start is a reference to a port member (by its
@@ -79,12 +80,21 @@ const LIB_STARTS = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'send
 /** Point 11's rows. yields.test.ts keeps `WAIT_CASES: { readonly [R in WaitRow]: WaitCase }` (a type-only import). */
 const WAIT_ROWS = ['batch', 'explore-import', 'frame-chunks', 'answer', 'ladder'] as const;
 export type WaitRow = (typeof WAIT_ROWS)[number];
+/**
+ * A views file's request start that no hold covers (RULING 144), by `file fn member`. yields.test.ts keeps
+ * `UNHELD_CASES: { readonly [R in UnheldRow]: UnheldCase }` (a type-only import), one case proving that no wait-cue is
+ * emitted while the request runs; `checkRows` keeps these keys and the `unheld` rows the same set in both directions.
+ */
+const UNHELD_ROWS = ['app/yields.ts loadRuntime import()'] as const;
+export type UnheldRow = (typeof UNHELD_ROWS)[number];
 /** A view row never names `batch`, whose completeness is the batch member's alone. */
 type ViewWait = Exclude<WaitRow, 'batch'>;
 type Member = `${(typeof REQUEST_PORTS)[number]['port']}.${string}` | 'FetchAsset' | 'import()' | (typeof LIB_STARTS)[number];
 type SiteRow =
   | { readonly kind: 'view'; readonly file: string; readonly fn: string; readonly member: Member; readonly waits: readonly [ViewWait, ...ViewWait[]] }
   | { readonly kind: 'other'; readonly file: string; readonly fn: string; readonly member: Member; readonly reason: string }
+  // Only a chunk request may be unheld: the type keeps a port member, the transport and a lib start out of this kind.
+  | { readonly kind: 'unheld'; readonly file: string; readonly fn: string; readonly member: 'import()'; readonly reason: string }
   | { readonly kind: 'port'; readonly file: string; readonly within: string; readonly reason: string };
 
 const REQUEST_SITES: readonly SiteRow[] = [
@@ -92,6 +102,10 @@ const REQUEST_SITES: readonly SiteRow[] = [
   { kind: 'view', file: 'app/yields.ts', fn: 'explore', member: 'import()', waits: ['explore-import'] },
   { kind: 'view', file: 'app/yields.ts', fn: 'puzzleHost', member: 'import()', waits: ['frame-chunks'] },
   { kind: 'view', file: 'app/yields.ts', fn: 'cueStage', member: 'import()', waits: ['explore-import', 'frame-chunks'] },
+  // The facade's own chunk (lever Y, RULING 144): no hold covers this request. The step transition covers it, and the
+  // bus that could carry a wait-cue is created inside the runtime, so no cue exists between the trigger and the landing;
+  // the yield's holds begin only once the runtime has landed (its `UNHELD_CASES` case proves that empty window).
+  { kind: 'unheld', file: 'app/yields.ts', fn: 'loadRuntime', member: 'import()', reason: 'the facade\'s runtime chunk: the step transition covers the request, and no hold-cue exists before the runtime lands' },
   { kind: 'view', file: 'puzzles/registry.ts', fn: '<module>', member: 'import()', waits: ['frame-chunks'] },
   { kind: 'view', file: 'puzzles/session.ts', fn: 'attempt', member: 'Endpoints.postAttempt', waits: ['answer'] },
   { kind: 'view', file: 'puzzles/session.ts', fn: '#fetchStatus', member: 'Endpoints.getPuzzle', waits: ['ladder'] },
@@ -732,6 +746,18 @@ function checkRows(starts: readonly Start[], rows: readonly SiteRow[], files: Re
     if (r.kind === 'other' && inViews(r.file)) {
       problems.push(`other row in a views file ${r.file} ${r.fn}`);
     }
+    if (r.kind === 'unheld') {
+      const key = `${r.file} ${r.fn} ${r.member}`;
+      if (r.reason === '') {
+        problems.push(`unheld row without a reason ${key}`);
+      }
+      if (!inViews(r.file)) {
+        problems.push(`unheld row outside a views file ${key}`);
+      }
+      if (!(UNHELD_ROWS as readonly string[]).includes(key)) {
+        problems.push(`unheld row without a proof case ${key}`);
+      }
+    }
     if (r.kind === 'port' && !portFiles.has(r.file)) {
       problems.push(`port row outside its port's file ${r.file} ${r.within}`);
     }
@@ -752,6 +778,13 @@ function checkRows(starts: readonly Start[], rows: readonly SiteRow[], files: Re
   for (const w of WAIT_ROWS) {
     if (!HELD_ROWS.includes(w) && !named2.has(w as ViewWait)) {
       problems.push(`orphan wait row ${w}`);
+    }
+  }
+  // A proof case whose unheld row is gone (the other direction of the same set).
+  const unheld = new Set(rows.flatMap((r) => (r.kind === 'unheld' ? [`${r.file} ${r.fn} ${r.member}`] : [])));
+  for (const k of UNHELD_ROWS) {
+    if (!unheld.has(k)) {
+      problems.push(`unheld case without a row ${k}`);
     }
   }
   return problems;
