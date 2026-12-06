@@ -5489,8 +5489,8 @@ const labels = (room: string, bgId: string, ...ls: readonly LabelPlacement[]): L
 const genId = (rect: Rect, text: string, style = 'brass'): string => `gen/label/${style}/${rect[2]}x${rect[3]}@1/${text}`;
 const SIGN: Rect = [420, 860, 240, 96];
 const CODE: Rect = [320, 1520, 200, 80];
-/** The label views on a stage: every node a label made. */
-const labelNodes = (s: { liveNodes(): Node[] }): Node[] => s.liveNodes().filter((x) => x.role === 'node');
+/** The label views on a stage: every label node (a bg label's own depth node is not one). */
+const labelNodes = (s: { liveNodes(): Node[] }): Node[] => s.liveNodes().filter((x) => x.role === 'node' && x.key.startsWith('label:'));
 /** The one sprite a label node holds. */
 const labelSprite = (s: { liveNodes(): Node[] }, node: Node): Node => one(s.liveNodes().filter((x) => x.role === 'sprite' && x.parent === node.id));
 
@@ -5540,8 +5540,10 @@ test('executor: a changed label crossfades', async () => {
   await flush();
   advance(125);
   const content = h.contentOf(one(h.anchors('bg')));
-  const nodes = h.drawOrder(content).filter((x) => x.role === 'node');
-  // Mid-crossfade: the old view fades out over the new one, both in the bg anchor's content.
+  // Mid-crossfade: the old view fades out over the new one, both in the bg anchor's content (each under its own depth
+  // node).
+  expect(h.drawOrder(content).filter((x) => x.role === 'node').length).toBe(2);
+  const nodes = labelNodes(h);
   expect(nodes.length).toBe(2);
   for (const n of nodes) {
     expect(n.p.alpha).toBeCloseTo(0.5, 1);
@@ -5555,7 +5557,7 @@ test('executor: a changed label crossfades', async () => {
   advance(200);
   await change;
   // At its end the old view is gone with its record; the new one is the model's.
-  expect(h.drawOrder(content).filter((x) => x.role === 'node').length).toBe(1);
+  expect([h.drawOrder(content).filter((x) => x.role === 'node').length, labelNodes(h).length]).toEqual([1, 1]);
   expect(h.genReleasedOf(genId(SIGN, 'CODE'))).toBe(1);
   expect(h.genLoadsOf(genId(SIGN, 'OPEN'))).toBe(1);
   expect(h.ex.stats().labels).toBe(1);
@@ -5719,15 +5721,14 @@ test('executor: a masked label shimmers and reduced motion fades', async () => {
   const change = track(g.ex.apply([labels('study', 'room', label('l1', SIGN, 'OPEN', { masked: true }))], NOW));
   await flush();
   advance(75);
-  const content = g.contentOf(one(g.anchors('bg')));
-  const nodes = g.drawOrder(content).filter((x) => x.role === 'node');
+  const nodes = labelNodes(g);
   expect(nodes.length).toBe(2);
   for (const n of nodes) {
     expect(n.p.alpha).toBeCloseTo(0.5, 2);
   }
   advance(100);
   await change;
-  expect(g.drawOrder(content).filter((x) => x.role === 'node').length).toBe(1);
+  expect(labelNodes(g).length).toBe(1);
   const alphas = new Set<number>();
   for (let i = 0; i < 30; i += 1) {
     r.run(1000 / 60);
@@ -5905,5 +5906,180 @@ test('executor: the shimmer is held under a CG and under the puzzle frame', asyn
   h.ex.destroy();
   d.loop.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shots, cuts and removal (per-player §6.2 "With shots", lane GM6d1): a bg label's own depth node directly above the
+// plate, a command that applies only to the bg the batch leaves on stage, a cut that drops the old room's set, and
+// holds released at the swap point.
+
+/** The wide with two back planes over the plate: a bg label sits between the plate and the first of them. */
+const TWO_PLANES_RIG: ShotRig = {
+  ...wide().rig,
+  planes: [
+    { member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), depth: 0.2, pivot: [750, 1200], front: false },
+    { member: mem('sheet/lamp', [100, 0, 100, 100], [100, 100, 200, 200]), depth: 0.4, pivot: [200, 300], front: false },
+  ],
+};
+const TWO_PLANES = shotsOf(TWO_PLANES_RIG);
+/** The depth node a bg label made. */
+const labelDepth = (s: { liveNodes(): Node[] }, key: string): Node | undefined => s.liveNodes().find((x) => x.role === 'node' && x.key === `label-depth:${key}`);
+
+test("executor: a bg label's depth node shifts by the grid depth at its rect centre", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, DEPTH);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), labels('study', 'lamp', label('l1', SIGN, 'CODE'))], NOW);
+  await flush();
+  d.run(500);
+  const c = warp.driveCenter(warp.DRIVE_SHOT, 500);
+  // The label's rect centre reads the plate's nearest half (n = 1): its own depth node takes (1 - g0) * n * c(t), in
+  // stage px, while the root's own depth node stays the identity.
+  const depth = labelDepth(h, 'study:l1');
+  expect(depth?.p.x).toBeCloseTo(0.6 * c[0], 9);
+  expect(depth?.p.y).toBeCloseTo(0.6 * c[1], 9);
+  // The chain is content > label depth > label node > sprite.
+  const node = one(labelNodes(h));
+  expect(depth?.parent).toBe(h.contentOf(one(h.anchors('bg'))).id);
+  expect(h.rolesAbove(node)).toEqual(['node', 'content', 'motion', 'depth', 'anchor', 'layer']);
+  expect(labelSprite(h, node).parent).toBe(node.id);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a bg label leaves the depth list with its view', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, DEPTH);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), labels('study', 'lamp', label('l1', SIGN, 'CODE'))], NOW);
+  await flush();
+  d.run(500);
+  expect(labelDepth(h, 'study:l1')).toBeDefined();
+  // The command drops the label: the view goes and its depth node goes with it, so the drive has nothing left to write
+  // (a write to a dropped node throws).
+  await h.ex.apply([labels('study', 'lamp')], NOW);
+  await flush();
+  expect(labelDepth(h, 'study:l1')).toBeUndefined();
+  expect([labelNodes(h).length, h.ex.stats().labels]).toEqual([0, 0]);
+  d.run(500);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a dissolve releases the old root\'s label holds at its swap', async () => {
+  const h = harness(S390, quietLoop(), DEPTH, undefined, 'draw');
+  await h.ex.apply([scene('lamp', 'cut'), labels('study', 'lamp', label('l1', SIGN, 'CODE'))], NOW);
+  await flush();
+  const id = genId(SIGN, 'CODE');
+  expect(h.genReleasedOf(id)).toBe(0);
+  // A crossfade onto another shot is an exact dissolve: the old stage's pixels go into a target, and the old root's
+  // label holds go with the root right after that render - not at the transition's tween end.
+  const dissolve = track(h.ex.apply([bg('cafe', 'crossfade', 400)], NOW));
+  await flush();
+  expect(h.ex.stats().activeTimelines).toBe(1);
+  expect(h.genReleasedOf(id)).toBe(1);
+  expect(dissolve.done).toBe(false);
+  advance(500);
+  await dissolve;
+  h.ex.destroy();
+});
+
+test('executor: a label on a new anchor fades in from the swap', async () => {
+  const h = harness();
+  const arrive = track(
+    h.ex.apply([bg('room', 'fade', 400), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))], NOW),
+  );
+  await flush();
+  advance(100);
+  // Before the black frame: no anchor, no label.
+  expect(labelNodes(h)).toEqual([]);
+  advance(120);
+  // At the swap (the black frame) the anchor and its label are on stage together, and the record was drawn before it:
+  // never a frame with the art and no label texture.
+  expect(labelNodes(h).map((x) => x.key)).toEqual(['label:study:l1']);
+  expect(h.genLoadsOf(genId(CODE, 'CODE'))).toBe(1);
+  expect(labelSprite(h, one(labelNodes(h))).key).toBe('CODE');
+  advance(400);
+  await arrive;
+  expect(h.ex.stats().labels).toBe(1);
+  h.ex.destroy();
+});
+
+test('executor: a labels command whose bg is not on stage attaches nothing', async () => {
+  const h = harness();
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'cafe', label('l1', SIGN, 'CODE'), label('l2', CODE, 'HALL'))], NOW);
+  // The batch leaves `room` on stage and the command names `cafe`: no view, no texture, nothing waits.
+  expect(labelNodes(h)).toEqual([]);
+  expect(h.ex.stats().labels).toBe(0);
+  expect(h.genLoadsOf(genId(SIGN, 'CODE'))).toBe(0);
+  expect(h.registry.generated()).toEqual({ live: 0, bytes: 0 });
+  h.ex.destroy();
+});
+
+test("executor: a cut drops the old room's labels from the model", async () => {
+  const h = harness();
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }), label('l2', SIGN, 'HALL'))],
+    NOW,
+  );
+  expect(h.ex.stats().labels).toBe(2);
+  // A cut to another room: the old root retires with its labels, and the model drops the room's set.
+  await h.ex.apply([bg('cafe', 'cut')], NOW);
+  expect([h.ex.stats().labels, labelNodes(h).length]).toEqual([0, 0]);
+  // Back on the room's bg with no command for it: nothing waited across the cut, so nothing comes back.
+  await h.ex.apply([bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect([h.ex.stats().labels, labelNodes(h).map((x) => x.key)]).toEqual([0, []]);
+  h.ex.destroy();
+});
+
+test('executor: a bg label sits directly above the plate', async () => {
+  const h = harness(S390, quietLoop(), TWO_PLANES);
+  await h.ex.apply([scene('lamp', 'cut'), labels('study', 'lamp', label('l1', SIGN, 'CODE'))], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  // The plate, then the label's depth node, then the room's own layers: it is written on the wall, behind them.
+  expect(h.drawOrder(content).map((x) => x.key)).toEqual(['lamp', 'label-depth:study:l1', 'plane:0', 'plane:1']);
+  h.ex.destroy();
+});
+
+test("executor: a removed label's sprite is destroyed after its fade", async () => {
+  const h = harness();
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE'))], NOW);
+  const node = one(labelNodes(h));
+  const sprite = labelSprite(h, node);
+  // A batch with time drops the label: its view fades out, and only when the fade ends is the sprite destroyed.
+  const drop = track(h.ex.apply([bg('room', 'crossfade', 300), labels('study', 'room')], NOW));
+  await flush();
+  advance(150);
+  expect([node.alive, sprite.alive]).toEqual([true, true]);
+  expect(node.p.alpha).toBeCloseTo(0.5, 1);
+  advance(200);
+  await drop;
+  expect([node.alive, sprite.alive]).toEqual([false, false]);
+  expect(h.genReleasedOf(genId(SIGN, 'CODE'))).toBe(1);
+  h.ex.destroy();
+});
+
+test("executor: a labels command for another room fades the old room's labels", async () => {
+  const h = harness();
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))],
+    NOW,
+  );
+  const old = one(labelNodes(h));
+  // Another room's command, with the drawer shown in both rooms: the old room's label fades out of the anchor it kept.
+  const swap = track(
+    h.ex.apply([bg('cafe', 'crossfade', 300), props(['drawer', DRAWER, 'room.drawer']), labels('cafe', 'cafe', label('c1', SIGN, 'HALL'))], NOW),
+  );
+  await flush();
+  advance(150);
+  expect(old.alive).toBe(true);
+  expect(old.p.alpha).toBeCloseTo(0.5, 1);
+  advance(200);
+  await swap;
+  expect(labelNodes(h).map((x) => x.key)).toEqual(['label:cafe:c1']);
+  expect(h.ex.stats().labels).toBe(1);
+  h.ex.destroy();
+});
+
 
 
