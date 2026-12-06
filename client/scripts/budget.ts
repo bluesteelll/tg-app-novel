@@ -122,6 +122,13 @@ export type Limits = {
    * SH8's cuts quote it against this LIMIT.
    */
   sceneMotionChunkBr: number;
+  /**
+   * Lever Y: JS + CSS of the yields runtime's chunk, which app/yields.ts's facade import()s at the first yield trigger
+   * (RULINGS 125 (e), 128 (b), 130 (e)): the measured row plus the 2,595 B median absolute headroom of the nine lazy
+   * families with a recorded row, rounded up to the next 100 B. The LIMIT is never raised to fit a row: a row past its
+   * tripwire is attributed by module.
+   */
+  yieldRuntimeChunkBr: number;
   /** Ledger 3: every JS file of dist, set once on the all-JS Q3 (RULINGS 201 QS3). */
   allJsBr: number;
   cssBr: number;
@@ -169,6 +176,8 @@ export const LIMITS: Limits = {
   purchaseFlowChunkBr: 2_000,
   overlaysChunkBr: 3_000,
   sceneMotionChunkBr: 8_000,
+  // Lever Y (RULINGS 128 (b), 130 (e)): roundup100(measured 9,653 B + 2,595 B) = 12,300 B.
+  yieldRuntimeChunkBr: 12_300,
   allJsBr: 365_000,
   cssBr: 12_000,
   htmlBr: 2_000,
@@ -238,7 +247,8 @@ export type LazyFamily = {
     | 'metaControllerChunkBr'
     | 'purchaseFlowChunkBr'
     | 'overlaysChunkBr'
-    | 'sceneMotionChunkBr';
+    | 'sceneMotionChunkBr'
+    | 'yieldRuntimeChunkBr';
   measure: 'largest' | 'union';
   importer: typeof YIELDS_SRC | typeof META_SRC | typeof GAME_SRC | typeof SCENE_SRC;
 };
@@ -294,6 +304,15 @@ export const LAZY_FAMILIES: readonly LazyFamily[] = [
     limit: 'sceneMotionChunkBr',
     measure: 'largest',
     importer: SCENE_SRC,
+  },
+  // Lever Y: the yields runtime's chunk, which app/yields.ts's facade import()s at the first yield trigger, after the
+  // first line (RULINGS 125 (e)); the engine walk stops at it, so its bytes leave the engine and first-line rows.
+  {
+    name: 'yield-runtime chunk (br)',
+    roots: ['src/app/yield-runtime.ts'],
+    limit: 'yieldRuntimeChunkBr',
+    measure: 'largest',
+    importer: YIELDS_SRC,
   },
 ];
 const LAZY_ROOTS: ReadonlySet<string> = new Set(LAZY_FAMILIES.flatMap((f) => f.roots));

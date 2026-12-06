@@ -27,6 +27,8 @@ const PURCHASE_ROW = 'purchase-flow chunk (br)';
 const OVERLAYS_ROW = 'overlays chunk (br)';
 /** The scene's motion chunk's row (shots §10, W6; SH3b): scene/controller.ts is its importer. */
 const MOTION_ROW = 'scene-motion chunk (br)';
+/** The yields runtime's row (lever Y): app/yields.ts's facade import()s it at the first yield trigger. */
+const RUNTIME_ROW = 'yield-runtime chunk (br)';
 
 const ROW_NAMES = [
   'manifest',
@@ -38,6 +40,7 @@ const ROW_NAMES = [
   PURCHASE_ROW,
   OVERLAYS_ROW,
   MOTION_ROW,
+  RUNTIME_ROW,
   'all JS (br)',
   'CSS total (br)',
   'index.html (br)',
@@ -147,6 +150,7 @@ const ALL_LAZY: ReadonlySet<string> = new Set([CODE_LOCK, ORDER, HOST, CONTROLLE
 const META_UI = 'src/ui/meta/index.ts';
 const META_CTL = 'src/app/meta.ts';
 const MOTION = 'src/scene/motion/index.ts';
+const YIELD_RUNTIME = 'src/app/yield-runtime.ts';
 
 /** One built lazy root: its JS chunk's brotli bytes, and its CSS file's if any. */
 type LazyChunk = { js: number; css?: number };
@@ -886,14 +890,57 @@ describe('budget evaluate', () => {
     expect(row.note).toContain(`${MOTION} is in the engine closure`);
   });
 
+  test('budget: yield-runtime chunk row is pending until its root exists', () => {
+    // Lever Y: the yields runtime (its root src/app/yield-runtime.ts, which app/yields.ts's facade import()s at the
+    // first yield trigger, after the first line) is its own lazy family; PENDING while the facade or the root is absent,
+    // never a 0 KB PASS.
+    const row = (b: BudgetInputs): Row => rowOf(evaluate(b, LIMITS), RUNTIME_ROW);
+    expect(row(inputs())).toMatchObject({ status: 'PENDING', valueBytes: null, limitBytes: LIMITS.yieldRuntimeChunkBr, note: 'src/app/yields.ts absent' });
+    expect(row(inputs({ yieldsSourceExists: true }))).toMatchObject({ status: 'PENDING', valueBytes: null, note: `no source of ${YIELD_RUNTIME}` });
+    const built = (runtime: LazyChunk): BudgetInputs => withLazy(inputs(), { [YIELD_RUNTIME]: runtime });
+    expect(row(built({ js: LIMITS.yieldRuntimeChunkBr }))).toMatchObject({
+      status: 'PASS',
+      valueBytes: LIMITS.yieldRuntimeChunkBr,
+      note: `largest: ${YIELD_RUNTIME}, 1 chunks`,
+    });
+    expect(row(built({ js: LIMITS.yieldRuntimeChunkBr + 1 }))).toMatchObject({ status: 'FAIL', valueBytes: LIMITS.yieldRuntimeChunkBr + 1 });
+    expect(LIMITS.yieldRuntimeChunkBr).toBe(12_300);
+  });
+
+  test('budget: the yield-runtime chunk is not in the entry or engine closure', () => {
+    // Lever Y: the facade's import() of the runtime makes the root a lazy root, so the engine walk stops at it: its
+    // bytes leave the engine and first-line rows and its own row counts them. A static import of the root would put it
+    // in the engine closure, before the first line: FAIL.
+    const base = withEngine(inputs({ yieldsSourceExists: true, lazySources: new Set([YIELD_RUNTIME]) }), 50_000, 100_000);
+    const engine = base.manifest?.[ENGINE_SRC];
+    if (base.manifest === null || engine === undefined) {
+      throw new Error('invariant: withEngine adds the engine chunk');
+    }
+    const runtimeBr = LIMITS.yieldRuntimeChunkBr - 1_000;
+    const manifest: Record<string, ManifestChunk> = {
+      ...base.manifest,
+      [ENGINE_SRC]: { ...engine, dynamicImports: [YIELD_RUNTIME] },
+      [YIELD_RUNTIME]: { file: 'assets/yield-runtime-r.js', src: YIELD_RUNTIME, isDynamicEntry: true, imports: ['_shared-b.js'] },
+    };
+    const built = { ...base, manifest, files: [...base.files, file('assets/yield-runtime-r.js', runtimeBr)] };
+    const rows = evaluate(built, LIMITS);
+    expect(rowOf(rows, RUNTIME_ROW)).toMatchObject({ status: 'PASS', valueBytes: runtimeBr, note: `largest: ${YIELD_RUNTIME}, 1 chunks` });
+    expect(rowOf(rows, 'engine closure JS (br)')).toMatchObject({ status: 'PASS', valueBytes: 150_000 });
+    expect(rowOf(rows, 'JS before the first line (br)')).toMatchObject({ status: 'PASS', valueBytes: 162_000 });
+    const statically = { ...manifest, [ENGINE_SRC]: { ...engine, imports: [...(engine.imports ?? []), YIELD_RUNTIME] } };
+    const row = rowOf(evaluate({ ...built, manifest: statically }, LIMITS), RUNTIME_ROW);
+    expect(row.status).toBe('FAIL');
+    expect(row.note).toContain(`${YIELD_RUNTIME} is in the engine closure`);
+  });
+
   test('budget: every row is printed', () => {
     // A failing manifest does not stop later rows (no bail). PENDING: the engine row, the first-line row while the
-    // engine is absent, the four lazy rows while app/yields.ts is, the two meta rows while app/meta.ts is, the
-    // purchase-flow and overlays rows while app/game.ts is, and the scene-motion row while scene/controller.ts is; with
-    // no manifest the first-line row FAILs.
+    // engine is absent, the four lazy rows and the yield-runtime row while app/yields.ts is, the two meta rows while
+    // app/meta.ts is, the purchase-flow and overlays rows while app/game.ts is, and the scene-motion row while
+    // scene/controller.ts is; with no manifest the first-line row FAILs.
     const cases: ReadonlyArray<readonly [BudgetInputs, number]> = [
-      [inputs(), 11],
-      [inputs({ manifest: null }), 10],
+      [inputs(), 12],
+      [inputs({ manifest: null }), 11],
     ];
     for (const [input, pendingRows] of cases) {
       const rows = evaluate(input, LIMITS);
@@ -1013,6 +1060,7 @@ describe('budget cli', () => {
     expect(r.stdout).toContain('purchase-flow chunk (br) | — | 2.0 KB | PENDING | src/app/game.ts absent');
     expect(r.stdout).toContain('overlays chunk (br) | — | 3.0 KB | PENDING | src/app/game.ts absent');
     expect(r.stdout).toContain('scene-motion chunk (br) | — | 8.0 KB | PENDING | src/scene/controller.ts absent');
+    expect(r.stdout).toContain(`yield-runtime chunk (br) | — | ${(LIMITS.yieldRuntimeChunkBr / 1000).toFixed(1)} KB | PENDING | src/app/yields.ts absent`);
     expect(r.stdout).toMatch(/^budget: \d+ rows, \d+ PASS, 0 FAIL, \d+ PENDING$/m);
   }, CLI_TIMEOUT_MS);
 
@@ -2150,11 +2198,11 @@ describe('budget assets', () => {
       ]) {
         expect(r.stdout).toMatch(row);
       }
-      // No client/src/app/*.ts under --root: the engine, first-line, four yields, two meta, purchase-flow and overlays
-      // rows, and world json, room-set and first-load ch1 (lever P added the purchase-flow row, lever O5 the overlays');
-      // no client/src/scene/controller.ts: the scene-motion row; no story/shots.json: the step-window and entry step
-      // images rows (SH3b).
-      expect(r.stdout).toMatch(/^budget: \d+ rows, \d+ PASS, 0 FAIL, 16 PENDING$/m);
+      // No client/src/app/*.ts under --root: the engine, first-line, the four yields families, the yield-runtime row
+      // (lever Y), two meta, purchase-flow and overlays rows, and world json, room-set and first-load ch1 (lever P added
+      // the purchase-flow row, lever O5 the overlays'); no client/src/scene/controller.ts: the scene-motion row; no
+      // story/shots.json: the step-window and entry step images rows (SH3b).
+      expect(r.stdout).toMatch(/^budget: \d+ rows, \d+ PASS, 0 FAIL, 17 PENDING$/m);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
