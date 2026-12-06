@@ -38,7 +38,7 @@ import type { CueStageProps } from '../ui/state.svelte.ts';
 import { decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { DecodeOptions } from '../world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
-import type { WaitRow } from '../requests.test.ts';
+import type { UnheldRow, WaitRow } from '../requests.test.ts';
 import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, createYields, heldBy } from './yields.ts';
 import type { ExploreChunk, LazyChunks, Yields, YieldsHost } from './yields.ts';
 import { coreCue } from './yield-runtime.ts';
@@ -47,15 +47,31 @@ import runtimeSource from './yield-runtime.ts?raw';
 
 /**
  * The runtime chunk's factory: the real one, or a test's stand-in (lever Y: the facade's contract is what it answers
- * before the chunk lands and what it delegates once it has, so a few cases read the delegation on a recorder).
+ * before the chunk lands and what it delegates once it has, so a few cases read the delegation on a recorder). `load`
+ * holds the chunk's own request pending (RULING 144's proof case) and `loads` counts the requests that reached it.
  */
-const runtimeGate = vi.hoisted(() => ({ create: null as null | ((h: YieldsHost, seed: WorldState) => Yields) }));
-vi.mock('./yield-runtime.ts', async (importOriginal) => {
-  const real = await importOriginal<typeof import('./yield-runtime.ts')>();
+const runtimeGate = vi.hoisted(() => ({
+  create: null as null | ((h: YieldsHost, seed: WorldState) => Yields),
+  load: null as null | Promise<void>,
+  loads: 0,
+}));
+/** The chunk's own request: counted, and held while `runtimeGate.load` is set. */
+async function chunkRequest(): Promise<void> {
+  runtimeGate.loads += 1;
+  if (runtimeGate.load !== null) {
+    await runtimeGate.load;
+  }
+}
+/** The chunk's exports as the facade's `import()` receives them: the real ones, its factory through the gate. */
+function gatedRuntime(real: typeof import('./yield-runtime.ts')): typeof import('./yield-runtime.ts') {
   return {
     ...real,
     createYieldRuntime: (h: YieldsHost, seed: WorldState): Yields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed),
   };
+}
+vi.mock('./yield-runtime.ts', async (importOriginal) => {
+  await chunkRequest();
+  return gatedRuntime(await importOriginal<typeof import('./yield-runtime.ts')>());
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4243,21 +4259,64 @@ const WAIT_CASES: { readonly [R in WaitRow]: WaitCase } = {
     ]);
     b.yields.dispose();
   },
-  // The facade's own chunk request (lever Y, E6): the yield's hold begins as soon as the runtime has landed, so that
-  // request's wait is this one hold - the section's first chunk import - and no second hold plays for it.
-  'runtime-import': async (row) => {
-    const chunks = chunkQueue<Result<ExploreChunk, ChunkError>>();
-    const r = rig({ world: cueWorld(), loaders: { explore: chunks.loader } });
-    await script(row, r, [
-      ['the yield, while the facade loads its chunk', () => void r.yields.onYield({ kind: 'explore', section: MANOR }), ['+room']],
-      ['the explore chunk, then the first room batch', () => chunks.land({ ok: true, value: { create: createExploreController, layer: LAYER } }), ['-room', '+room', '-room']],
-    ]);
-    r.yields.dispose();
-  },
 };
 
 test('yields: every wait of the views holds a motion', async () => {
   for (const [row, run] of Object.entries(WAIT_CASES)) {
+    await run(row);
+  }
+});
+
+type UnheldCase = (row: string) => Promise<void>;
+
+/** Lets the facade's chunk request reach its loader, which stays pending: nothing can land while it waits. */
+async function chunkRequested(): Promise<void> {
+  for (let i = 0; i < 100 && runtimeGate.loads === 0; i += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/** One case per `UnheldRow` (tsc keeps the table and the rows equal): no wait-cue while the request runs. */
+const UNHELD_CASES: { readonly [R in UnheldRow]: UnheldCase } = {
+  // The facade's own chunk request (lever Y, RULING 144): the step transition covers it, and the session's bus is
+  // created inside the runtime, so no cue of any kind can exist between the trigger and the landing; the yield's holds
+  // begin only once the runtime has landed. A hold emitted in that window fails this case.
+  'app/yields.ts loadRuntime import()': async (row) => {
+    const chunks = chunkQueue<Result<ExploreChunk, ChunkError>>();
+    const gate = deferred<void>();
+    runtimeGate.load = gate.promise;
+    runtimeGate.loads = 0;
+    // The registered factory again: it invalidates the chunk's cached module, so the facade's request runs the loader.
+    vi.doMock('./yield-runtime.ts', async (importOriginal) => {
+      await chunkRequest();
+      return gatedRuntime(await importOriginal<typeof import('./yield-runtime.ts')>());
+    });
+    try {
+      const r = rig({ world: cueWorld(), loaders: { explore: chunks.loader } });
+      void r.yields.onYield({ kind: 'explore', section: MANOR }); // the trigger: the facade requests its chunk
+      await chunkRequested();
+      // (i) the request happened inside this window, and its loader is still pending.
+      expect(runtimeGate.loads, `${row}: the chunk request ran the loader`).toBe(1);
+      // (ii) no wait-cue of any kind from the trigger to the landing: no bus exists, so nothing can carry one.
+      expect([r.sceneCalls(), r.cues], `${row}: no cue while the chunk is pending`).toEqual([0, []]);
+      expect(
+        [r.calls.explore, r.calls.host, r.log.filter((l) => l.startsWith('apply:')), r.explore.layer],
+        `${row}: the yield has not run`,
+      ).toEqual([0, 0, [], null]);
+      // (iii) the landing: the holds appear as before, which proves the observation itself works.
+      await script(row, r, [
+        ['the runtime chunk lands: the yield\'s hold', () => gate.resolve(), ['+room']],
+        ['the explore chunk, then the first room batch', () => chunks.land({ ok: true, value: { create: createExploreController, layer: LAYER } }), ['-room', '+room', '-room']],
+      ]);
+      r.yields.dispose();
+    } finally {
+      runtimeGate.load = null;
+    }
+  },
+};
+
+test('yields: every unheld request of the views holds no motion', async () => {
+  for (const [row, run] of Object.entries(UNHELD_CASES)) {
     await run(row);
   }
 });
