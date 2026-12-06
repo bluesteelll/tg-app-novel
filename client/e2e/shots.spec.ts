@@ -32,10 +32,12 @@ import {
   hotspot,
   launch,
   reachLine,
+  solveCode,
   stagePixel,
   tapHotspot,
   test,
   walk,
+  worldSolutions,
   type E2eWindow,
 } from './helpers.ts';
 
@@ -56,6 +58,8 @@ const UID_ENTRY_CUT = 1207;
 const UID_DISSOLVE = 1208;
 const UID_PUSH = 1209;
 const UID_WINDOW = 1210;
+/** Fresh dev user of the drawer's cue (lane SH10): the solve's writer cue reaches the scene. */
+const UID_CUE = 1211;
 const CLOSE_UP = 'lamp_keeper_cu' as BgId; // a shot id of story/shots.json
 const KEEPER = 'keeper' as CharId; // a cast id of story/cast.json
 const SMILE = 'smile' as ExprId; // an expression of assets/catalog.json
@@ -92,6 +96,9 @@ type WindowScene = {
   reservedBytes?: number;
   /** Dissolves and patches that fell back to the container-alpha crossfade (cumulative, CH D15). */
   flatRefused?: number;
+  /** Cue tweens started since the executor was made (cumulative) and the distinct target keys requested since then (lane SH10). */
+  cueTweens?: number;
+  cueTargets?: readonly string[];
 };
 
 /** `__novelDebug.stats().scene` with its window fields. */
@@ -1067,4 +1074,38 @@ test("shots: live texture bytes stay within each step's window bound across the 
     rows.filter((x) => x.live > x.bound || x.reservations !== 0),
     'steps whose live texture bytes pass their window bound, or with a live reservation',
   ).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The scene's cue tweens (lane SH10, cut 4.3): ch1's study drawer is the one ch1 act whose state change builds an
+// anchor, so the solve's writer cue names `prop:study.drawer` before that anchor is on stage, and the scene's next
+// build plays the cue on it.
+
+test('shots: opening the drawer moves its prop anchor', async ({ page }) => {
+  test.setTimeout(300_000);
+  await launch(page, UID_CUE);
+  await play(page, 'stories.start', 'manor');
+  await enterManor(page);
+  await walk(page, 'hall', 'to_study', 'study', 'to_hall');
+  await tapHotspot(page, 'study', 'drawer');
+  // `cueTweens` counts every tween started since the executor was made (RULING 124 (b)), so the walk's own cues are
+  // counted here and the drawer's is the growth.
+  const started = (await windowScene(page)).cueTweens ?? 0;
+  await solveCode(page, 'drawer', worldSolutions().drawer);
+  // The state batch builds the anchor and the drain at the end of its `syncProps` starts the tween; at rest, then the
+  // two reads the discriminator separates: a cue that never reached the scene names no target (M-SH10f), one that
+  // reached it and started no tween is pending or its next build never produced the anchor.
+  await atRest(page);
+  await expect
+    .poll(async () => (await windowScene(page)).cueTargets ?? [], {
+      timeout: LINE_MS,
+      message: 'the writer cue of the solve named prop:study.drawer (M-SH10f: no cue reached the scene)',
+    })
+    .toContain('prop:study.drawer');
+  await expect
+    .poll(async () => (await windowScene(page)).cueTweens ?? 0, {
+      timeout: LINE_MS,
+      message: 'a cue tween started on prop:study.drawer (the cue reached the scene and no tween started)',
+    })
+    .toBeGreaterThan(started);
 });
