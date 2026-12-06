@@ -28,7 +28,7 @@ import type { StoryNames, WorldNeedles } from './story/emit.ts';
 import { ID_SHAPED_RE, fixIds, fixKeyIds, fixWorldIds, moveKey, releaseKey, retireKey, syncLocales } from './story/fix.ts';
 import { buildGraph, mustPass, worldRef, writeOnly } from './story/graph.ts';
 import type { ChapterGraph, GraphFacts } from './story/graph.ts';
-import { RECORD_FILE, checkExtends, lintPuzzleKeys } from './story/keys.ts';
+import { RECORD_FILE, checkExtends, lintPuzzleKeys, parseRecord, replay } from './story/keys.ts';
 import { LINT_CODES, lintCatalog, lintSources } from './story/lint.ts';
 import type { Finding, LintCode, Severity, SourceChapter, SourceLintInput } from './story/lint.ts';
 import { RETIRED_FILE, checkLocales, decodeEnTable, decodeNameTable, decodeRetired } from './story/locales.ts';
@@ -1089,7 +1089,13 @@ export function main(argv: readonly string[], repoRoot: string): number {
     if (meta === null) {
       throw new Error('invariant: a run with no error decoded the story meta');
     }
-    const plan = new Map(planEmit({ chapters, compiled, graphs, cast, names, en, stories: plans, worlds: sourceWorlds, meta: { source: meta, choices } }));
+    // The replayed key map for emit (per-player §3.8): the record the six rules just passed, so it parses and replays.
+    const keyRecord = parseRecord(readRaw(root, RECORD_FILE), sha256);
+    const keys = keyRecord.ok ? replay(keyRecord.record) : null;
+    if (keys === null || !keys.ok) {
+      throw new Error('invariant: a run with no error has a key record that parses and replays');
+    }
+    const plan = new Map(planEmit({ chapters, compiled, graphs, cast, names, en, stories: plans, worlds: sourceWorlds, meta: { source: meta, choices }, keys: keys.map }));
     const artFiles = new Map<string, string>();
     if (shotList !== null && effective !== null && baseCatalog !== null) {
       // The rooms' pictures come from the planned usage.json (one derivation of a room's images).

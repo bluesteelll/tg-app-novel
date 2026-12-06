@@ -994,7 +994,6 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/renamed-target E',
     'world/renamed-source E',
     'world/renamed-cycle E',
-    'world/renamed-puzzles E',
     'world/clue-declared E',
     'world/reach-has-clue E',
     'world/clue-reachable E',
@@ -1103,19 +1102,33 @@ test('story: a rename to a missing target / of a live source / in a cycle is ref
   expect(run(clean, { declared: MANOR_VARS }).findings).toEqual([]);
 });
 
-test('story: renamed.puzzles is refused', () => {
-  // R-E4: the server keys stored puzzles by their id until per-player GM6c1b; `old_drawer` is gone and `drawer` is
-  // live, so the refusal is the only finding.
+test('story: renamed.puzzles is accepted', () => {
+  // E-P5 (per-player GM6c1b) lifts R-E4: `old_drawer` is gone and `drawer` is live, so the entry is a rename like
+  // every other kind's. The three rules that judge every kind still judge it.
   const w = renamedBase({ puzzles: { old_drawer: 'drawer' } });
-  expect(renamedOf(lint(w))).toEqual([
+  expect(renamedOf(lint(w))).toEqual([]);
+  const source = renamedBase({ puzzles: { drawer: 'gate' } });
+  expect(renamedOf(lint(source))).toEqual([
     {
-      code: 'world/renamed-puzzles',
+      code: 'world/renamed-source',
       severity: 'E',
       file: FILE,
-      line: jsonLine(w, '"old_drawer"'),
-      message: "renamed.puzzles: 'old_drawer' is refused until stored puzzles are re-keyed (R-E4, per-player GM6c1b)",
+      line: jsonLine(source, '"drawer": "gate"'),
+      message: "renamed.puzzles: 'drawer' is still in this world: a rename's source is an id it no longer has (§5.3)",
     },
   ]);
+  const target = renamedBase({ puzzles: { old_drawer: 'gone_drawer' } });
+  expect(renamedOf(lint(target))).toEqual([
+    {
+      code: 'world/renamed-target',
+      severity: 'E',
+      file: FILE,
+      line: jsonLine(target, '"old_drawer": "gone_drawer"'),
+      message: "renamed.puzzles: 'old_drawer' ends at 'gone_drawer', which is not in this world (§5.3)",
+    },
+  ]);
+  const cycle = renamedBase({ puzzles: { old_a: 'old_b', old_b: 'old_a' } });
+  expect(renamedOf(lint(cycle)).map((f) => f.code)).toEqual(['world/renamed-cycle', 'world/renamed-cycle']);
 });
 
 /** The 1-based line of the first line of a fixture's two-space JSON text that starts with `start` (trimmed). */

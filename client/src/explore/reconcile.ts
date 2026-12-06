@@ -122,8 +122,8 @@ function giveBack(
  * `dropped`, a dropped slot's items back to held through `giveBack`, as normalize's. An item merge never puts one item
  * in a lock and in hand: a held id the map merges with a different id `used` holds goes to `dropped` (the lock keeps
  * the item); one id the save has in both lists stays in both (a world that gives the item twice), unless a different
- * `used` id merges onto it too, which drops it from `held` as above. Puzzle keys stay (R-E4, per-player GM6c1b);
- * `unproved` is replaced right after. A world without `renamed`: the state itself.
+ * `used` id merges onto it too, which drops it from `held` as above. A puzzle run moves with its puzzle id, like every
+ * other record (E-P5, per-player GM6c1b); `unproved` is replaced right after. A world without `renamed`: the state itself.
  */
 function renameIds(w: WorldPublicBody, s: WorldState, dropped: string[]): WorldState {
   const r = w.renamed;
@@ -154,6 +154,15 @@ function renameIds(w: WorldPublicBody, s: WorldState, dropped: string[]): WorldS
       back.push(...items);
     } else {
       slots[to] = items;
+    }
+  }
+  const puzzles: Record<PuzzleLocalId, PuzzleRun> = {};
+  for (const [p, run] of entriesOf(s.puzzles)) {
+    const to = renamedId(r.puzzles, p);
+    if (Object.hasOwn(puzzles, to)) {
+      dropped.push(`puzzles:${p}`);
+    } else {
+      puzzles[to] = run;
     }
   }
   const lastRoom: Record<SectionId, RoomId> = {};
@@ -194,6 +203,7 @@ function renameIds(w: WorldPublicBody, s: WorldState, dropped: string[]): WorldS
     open: ids(r.hotspots, s.open),
     fired: [...new Set(s.fired.map(trigger))],
     flags: ids(r.flags, s.flags),
+    puzzles,
   };
 }
 

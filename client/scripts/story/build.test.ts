@@ -27,7 +27,8 @@ import { decodeLineFingerprints, decodeStoryUsage, paidLeak, planEmit, worldVers
 import type { LineFingerprints, ServerMeta, ServerStoryIndex, StoryNames, StoryRoomUsage, StoryUsage, WorldNeedles } from './emit.ts';
 import { buildGraph, writeOnly } from './graph.ts';
 import type { ChapterGraph, GraphFacts } from './graph.ts';
-import { appendLines, parseRecord } from './keys.ts';
+import { appendLines, parseRecord, replay } from './keys.ts';
+import type { KeyMap } from './keys.ts';
 import { GLOBALS_PATH, lintSources } from './lint.ts';
 import type { Finding, LintCode, SourceChapter } from './lint.ts';
 import { choicePoints } from './meta.ts';
@@ -526,7 +527,8 @@ type EmitPuzzleTypes = NonNullable<Parameters<typeof planEmit>[0]['puzzleTypes']
 /**
  * Compiles and graphs the two-chapter fixture (both lint-clean) and plans its outputs for `stories`, with `worlds`
  * (default none) as the chapters' decoded world sources, `meta` (default EMIT_META) beside the chapters' choice
- * points, computed as story.ts computes them, and `puzzleTypes` (default the build's registries).
+ * points, computed as story.ts computes them, `puzzleTypes` (default the build's registries) and `keys` (default
+ * none) as the replayed key map the plan emits each entry's `key` from.
  */
 function emitFixture(
   list: readonly ChapterListEntry[] = LIST,
@@ -534,6 +536,7 @@ function emitFixture(
   worlds?: ReadonlyMap<ChapterId, WorldSource>,
   meta: MetaSource = EMIT_META,
   puzzleTypes?: EmitPuzzleTypes,
+  keys?: KeyMap,
 ): EmitFixture {
   const chapters = list.map((ch): SourceChapter => ({ id: ch.id, paid: ch.paid, entry: ch.entry }));
   expect(lintSources({ files: EMIT_SOURCES, chapters, assets: COMMITTED.assets, cast: COMMITTED.cast }), 'lint-clean').toEqual([]);
@@ -556,7 +559,8 @@ function emitFixture(
   const en = new Map(list.map((ch) => [ch.id, Object.fromEntries(idsOf(ch.id).map((id) => [id, `en ${id}`]))]));
   const input = { chapters: list, compiled, graphs, cast: COMMITTED.cast, names: NAMES, en, stories, meta: { source: meta, choices } };
   const withWorlds = worlds === undefined ? input : { ...input, worlds };
-  return { plan: planEmit(puzzleTypes === undefined ? withWorlds : { ...withWorlds, puzzleTypes }), compiled, graphs, choices };
+  const withKeys = keys === undefined ? withWorlds : { ...withWorlds, keys };
+  return { plan: planEmit(puzzleTypes === undefined ? withKeys : { ...withKeys, puzzleTypes }), compiled, graphs, choices };
 }
 
 function planned(plan: ReadonlyMap<string, string>, path: string): string {
@@ -1431,6 +1435,47 @@ test("emit: format 2 matches the server's content-v2 fixture shape", () => {
   expect(puzzleProblems(emitted, 'ch1')).toEqual([]);
 });
 
+test("emit: a renamed puzzle's server entry carries its key", () => {
+  // E-P5 (per-player §3.8): the key serving a renamed puzzle is the one that served its old id, so the rows a player
+  // paid for stay under it. `ch1.desk_drawer` serves `ch1.drawer`; the map is complete, so `ch1.cabinet` has its own
+  // key too. `key` stands right after `type` (the server fixture's own position) and nothing else of the entry moves.
+  const worlds = new Map([[CH1_ENTRY.id, decodedWorld(worldSource('ch1', 'cafe'))]]);
+  const keys = keyMapOf(['add ch1.desk_drawer', 'serve ch1.desk_drawer ch1.drawer', 'add ch1.cabinet']);
+  const { plan } = emitFixture(LIST, [MANOR], worlds, EMIT_META, undefined, keys);
+  const emitted = JSON.parse(planned(plan, 'server/content/puzzles/ch1.json')) as {
+    format: number;
+    puzzles: Record<string, Record<string, unknown>>;
+  };
+  // The lowest format that expresses a key: the chapter was format 1 without one.
+  expect(emitted.format).toBe(2);
+  const entry = emitted.puzzles['drawer'] ?? {};
+  expect(Object.keys(entry)).toEqual(['type', 'key', 'answerLen', 'answerMax', 'solution', 'title', 'hints']);
+  expect(entry['key']).toBe('ch1.desk_drawer');
+  // Extended, not rebuilt: without its key the entry is the one the same world plans with no key map.
+  const plain = JSON.parse(planned(emitFixture(LIST, [MANOR], worlds).plan, 'server/content/puzzles/ch1.json')) as {
+    puzzles: Record<string, Record<string, unknown>>;
+  };
+  const rest = { ...entry };
+  delete rest['key'];
+  expect(JSON.stringify(rest)).toBe(JSON.stringify(plain.puzzles['drawer']));
+  // A key that equals the puzzle's full id is the id itself: the cabinet carries none.
+  expect(Object.keys(emitted.puzzles['cabinet'] ?? {})).not.toContain('key');
+  // The server's own rules load the file: a `key` needs format 2.
+  expect(puzzleProblems(emitted, 'ch1')).toEqual([]);
+});
+
+test('emit: an entry whose key equals its full id carries no key', () => {
+  // The pin behind "every byte npm run story writes on the real tree stays identical" (G1): the real tree's keys all
+  // equal their puzzles' full ids, so the plan emitted with that key map must be the plan emitted without one - the
+  // same paths and the same text. A comparison against the local id would write a redundant `key` on every puzzle.
+  const worlds = new Map([[CH1_ENTRY.id, decodedWorld(worldSource('ch1', 'cafe'))]]);
+  const { plan } = emitFixture(LIST, [MANOR], worlds, EMIT_META, undefined, keyMapOf(['add ch1.drawer', 'add ch1.cabinet']));
+  const plain = emitFixture(LIST, [MANOR], worlds).plan;
+  expect([...plan.keys()].sort()).toEqual([...plain.keys()].sort());
+  for (const [path, text] of plain) {
+    expect(plan.get(path), path).toBe(text);
+  }
+});
 test("emit: a ritual's solution reaches only the server content", () => {
   // c7 (GM8b D12): a ritual's goal is secret (the server judges the posted presses), so its solution is stripped from
   // the public world as every puzzle's is. The cafe world plus `rite` on no lock: emitFixture lints no world, so it needs
@@ -2525,6 +2570,22 @@ function keyRecord(ids: readonly string[]): string {
     throw new Error('invariant: an absent record is the empty log');
   }
   return appendLines(empty.record, ids.map((id) => `add ${id}`), sha256).text;
+}
+
+/**
+ * The replayed key map of a log, through keys.ts's own parse, extend and replay: a fixture map is derived from its
+ * lines, so no test writes a key map by hand.
+ */
+function keyMapOf(lines: readonly string[]): KeyMap {
+  const empty = parseRecord(null, sha256);
+  if (!empty.ok) {
+    throw new Error('invariant: an absent record is the empty log');
+  }
+  const replayed = replay(appendLines(empty.record, lines, sha256).record);
+  if (!replayed.ok) {
+    throw new Error(`invariant: the fixture log replays: ${replayed.error}`);
+  }
+  return replayed.map;
 }
 
 /**
