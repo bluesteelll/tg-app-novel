@@ -11,7 +11,7 @@ import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, Puz
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
 import { createExecutor } from './executor.ts';
-import type { ExecutorDeps, GroupRef, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
+import type { ExecutorDeps, GroupRef, LabelPlacement, LabelsCommand, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, patchPlan } from './flatten.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
@@ -23,7 +23,7 @@ import type { FlatPlan, GpuLedger, GpuObject } from './flatten.ts';
 import { backdropPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import { REVIVE_DEADLINE_MS, TRANSIENT_CAP_BYTES, createAssetRegistry } from './registry.ts';
-import type { AssetError, Decoded, FrameCut, LoadError, LoadImage, TextureHandle } from './registry.ts';
+import type { AssetError, Decoded, FrameCut, GenerateLabel, LoadError, LoadImage, TextureHandle } from './registry.ts';
 import { IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
@@ -465,7 +465,34 @@ function harness(
       freed.add(frame);
     },
   };
-  const registry = createAssetRegistry<Tex>({ load, variant: 'avif', tier: 'full', frames });
+  // A label canvas: drawn at once from its spec, at the registry's tier resolution, and released when its record ends.
+  const genLoads = new Map<string, number>();
+  const genReleased = new Map<string, number>();
+  const generate: GenerateLabel<Tex> = (spec, res) => {
+    const id = `gen/label/${spec.style}/${spec.w}x${spec.h}@${res}/${spec.text}`;
+    genLoads.set(id, (genLoads.get(id) ?? 0) + 1);
+    const texture: Tex = { url: id };
+    const d: Decoded<Tex> = {
+      texture,
+      w: spec.w * res,
+      h: spec.h * res,
+      keptBytes: 0,
+      gen,
+      open: () => false,
+      revive: (to, signal) => {
+        if (!signal.aborted) {
+          d.gen = to;
+        }
+        return Promise.resolve({ ok: true, value: undefined });
+      },
+      release: () => {
+        genReleased.set(id, (genReleased.get(id) ?? 0) + 1);
+        freed.add(texture);
+      },
+    };
+    return Promise.resolve({ ok: true, value: d });
+  };
+  const registry = createAssetRegistry<Tex>({ load, variant: 'avif', tier: 'full', frames, generate });
   const resolve = (id: AssetId): Result<ImageEntry, AssetError> => {
     const e = Object.hasOwn(ENTRIES, id) ? ENTRIES[id] : undefined;
     return e === undefined ? { ok: false, error: { kind: 'missing-id', id } } : { ok: true, value: e };
@@ -493,6 +520,9 @@ function harness(
     ex,
     skipped,
     loadsOf: (id: string): number => loads.get(urlOf(id)) ?? 0,
+    /** A generated record (a label): how many draws started, and how many textures its release freed. */
+    genLoadsOf: (id: string): number => genLoads.get(id) ?? 0,
+    genReleasedOf: (id: string): number => genReleased.get(id) ?? 0,
     releasedOf: (id: string): number => released.get(urlOf(id)) ?? 0,
     /** The generation the next settling load reports; a test raises it before it revives. */
     setGen: (g: number): void => {
@@ -2727,7 +2757,7 @@ test("executor: a dissolve draws the old shot's snapshot over the new shot and d
   expect(drops(h)).toEqual(['dropTarget:screen']);
   expect(h.flats()).toEqual([]);
   expect(h.registry.reserveStats()).toEqual(NO_RESERVATION);
-  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [] });
+  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [], labels: 0, labelLoops: 0 });
   h.ex.destroy();
   expect(h.liveNodes()).toEqual([]);
 });
@@ -2833,7 +2863,7 @@ test('executor: a refused target dissolves by container alpha and counts flatRef
     expect(d.done, arm).toBe(true);
     expect(h.anchors('bg').map((x) => x.key), arm).toEqual(['bg/lamp_cu']);
     expect(h.log.filter((x) => x.startsWith('flatten:')), arm).toEqual(arm === 'a closed render gate' ? ['flatten:refused'] : []);
-    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [] });
+    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [], labels: 0, labelLoops: 0 });
     if (band?.ok === true) {
       h.registry.unreserve(band.value);
     }
@@ -3006,7 +3036,7 @@ test('executor: a face change patches only the union of the old and new expressi
   expect(flatLog(h).slice(4)).toEqual(['destroy:bg:face/lamp/ally/smile', 'destroy:bg:sheet/lamp', 'drop:face:ally', 'dropTarget:patch:bg/lamp']);
   expect(faceAlphas(h)).toEqual(['face:stranger@1', 'face:ally@1']);
   expect(h.registry.reserveStats()).toEqual(NO_RESERVATION);
-  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [] });
+  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [], labels: 0, labelLoops: 0 });
 
   // Review O1: two faces in one batch, one back to its rest. Both renders see both faces at their after-state, so
   // neither patch keeps the other's before-state where they would overlap; a tap ends both.
@@ -3065,7 +3095,7 @@ test('executor: a refused patch falls back to the expression crossfade and count
       'drop:face:ally',
     ]);
     expect(h.log.filter((x) => x.startsWith('flatten:')), arm).toEqual(arm === 'a closed render gate' ? ['flatten:refused'] : []);
-    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [] });
+    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [], labels: 0, labelLoops: 0 });
     if (band?.ok === true) {
       h.registry.unreserve(band.value);
     }
@@ -5434,3 +5464,217 @@ test('executor: a cue lifts no prop anchor while a pointer is down', async () =>
   expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Labels on the art (per-player §6.2, lane GM6d1): a label view is a node in the `content` of the anchor its `on`
+// names, holding one sprite; the model is keyed by (room, id) and keeps its holds outside the executor's `holds`.
+
+/** One label placement as the producer sends it; `on` defaults to the room's bg. */
+const label = (id: string, rect: Rect, text: string, o: { on?: string; masked?: boolean; style?: 'brass' | 'ink' | 'chalk' } = {}): LabelPlacement => ({
+  id,
+  on: (o.on ?? 'bg') as 'bg' | AnchorKey,
+  rect,
+  text,
+  masked: o.masked ?? false,
+  style: o.style ?? 'brass',
+});
+const labels = (room: string, bgId: string, ...ls: readonly LabelPlacement[]): LabelsCommand => ({
+  kind: 'labels',
+  room: room as RoomId,
+  bg: bgId as BgId,
+  labels: ls,
+});
+/** The record a placement draws, as the model ids it: by content, at the harness's full tier. */
+const genId = (rect: Rect, text: string, style = 'brass'): string => `gen/label/${style}/${rect[2]}x${rect[3]}@1/${text}`;
+const SIGN: Rect = [420, 860, 240, 96];
+const CODE: Rect = [320, 1520, 200, 80];
+/** The label views on a stage: every node a label made. */
+const labelNodes = (s: { liveNodes(): Node[] }): Node[] => s.liveNodes().filter((x) => x.role === 'node');
+/** The one sprite a label node holds. */
+const labelSprite = (s: { liveNodes(): Node[] }, node: Node): Node => one(s.liveNodes().filter((x) => x.role === 'sprite' && x.parent === node.id));
+
+test('executor: a label lives in its anchor\'s content node', async () => {
+  const h = harness();
+  await h.ex.apply([bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))], NOW);
+  const anchor = one(h.anchors('props').filter((x) => x.key === 'room.drawer'));
+  const content = h.contentOf(anchor);
+  const node = one(labelNodes(h));
+  // The view is a node in the anchor's `content`, above the art it is written on, holding one sprite.
+  expect(node.key).toBe('label:study:l1');
+  expect(node.parent).toBe(content.id);
+  expect(h.rolesAbove(node)).toEqual(['content', 'motion', 'depth', 'anchor', 'layer']);
+  expect(h.drawOrder(content).map((x) => x.key)).toEqual(['drawer', 'label:study:l1']);
+  const sprite = labelSprite(h, node);
+  expect(sprite.key).toBe('CODE');
+  // Its box is its rect through the stage's cover transform, inside the art it is written on.
+  expect(h.worldBox(one(h.live('props').filter((x) => x.key === 'drawer')))).toEqual(propPlacement(S390, DRAWER));
+  expect(h.worldBox(sprite)).toEqual(propPlacement(S390, CODE));
+  expect(h.ex.stats().labels).toBe(1);
+  expect(h.ex.stats().labelLoops).toBe(0);
+  h.ex.destroy();
+});
+
+test('executor: a label waits for its anchor', async () => {
+  const h = harness();
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }), label('l2', SIGN, 'HALL'))],
+    NOW,
+  );
+  // The drawer is not on stage: its label is in the model with no node and no sprite; the bg label is on the wall.
+  expect(labelNodes(h).map((x) => x.key)).toEqual(['label:study:l2']);
+  expect(h.ex.stats().labels).toBe(2);
+  expect(h.ex.stats().labelLoops).toBe(0);
+  // The anchor arrives with no new command: the waiting label attaches, and its record was drawn once.
+  await h.ex.apply([props(['lamp', LAMP, 'room.lamp'], ['drawer', DRAWER, 'room.drawer'])], NOW);
+  const drawer = one(h.anchors('props').filter((x) => x.key === 'room.drawer'));
+  expect(h.drawOrder(h.contentOf(drawer)).map((x) => x.key)).toEqual(['drawer', 'label:study:l1']);
+  expect(h.genLoadsOf(genId(CODE, 'CODE'))).toBe(1);
+  h.ex.destroy();
+});
+
+test('executor: a changed label crossfades', async () => {
+  const h = harness();
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE'))], NOW);
+  const change = track(h.ex.apply([labels('study', 'room', label('l1', SIGN, 'OPEN'))], NOW));
+  await flush();
+  advance(125);
+  const content = h.contentOf(one(h.anchors('bg')));
+  const nodes = h.drawOrder(content).filter((x) => x.role === 'node');
+  // Mid-crossfade: the old view fades out over the new one, both in the bg anchor's content.
+  expect(nodes.length).toBe(2);
+  for (const n of nodes) {
+    expect(n.p.alpha).toBeCloseTo(0.5, 1);
+  }
+  expect(
+    h.liveNodes()
+      .filter((x) => x.role === 'sprite' && x.parent !== null && nodes.some((n) => n.id === x.parent))
+      .map((x) => x.key)
+      .sort(),
+  ).toEqual(['CODE', 'OPEN']);
+  advance(200);
+  await change;
+  // At its end the old view is gone with its record; the new one is the model's.
+  expect(h.drawOrder(content).filter((x) => x.role === 'node').length).toBe(1);
+  expect(h.genReleasedOf(genId(SIGN, 'CODE'))).toBe(1);
+  expect(h.genLoadsOf(genId(SIGN, 'OPEN'))).toBe(1);
+  expect(h.ex.stats().labels).toBe(1);
+  h.ex.destroy();
+});
+
+test('executor: a batch after a labels command keeps the label textures', async () => {
+  const h = harness();
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }), label('l2', SIGN, 'HALL'))],
+    NOW,
+  );
+  const id = genId(CODE, 'CODE');
+  expect(h.registry.generated()).toEqual({ live: 2, bytes: CODE[2] * CODE[3] * 4 + SIGN[2] * SIGN[3] * 4 });
+  // Later batches sweep the executor's own holders (the drawer's image is replaced, a CG comes and goes): the label
+  // model's holds are outside that sweep, so no label texture is released and both views keep drawing.
+  await h.ex.apply([props(['drawer_open', DRAWER_OPEN, 'room.drawer'], ['lamp', LAMP, 'room.lamp'])], NOW);
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  await h.ex.apply([cg(null, 'cut')], NOW);
+  expect(h.genReleasedOf(id)).toBe(0);
+  expect(h.genReleasedOf(genId(SIGN, 'HALL'))).toBe(0);
+  expect(h.genLoadsOf(id)).toBe(1);
+  expect(h.registry.generated().live).toBe(2);
+  expect(labelNodes(h).map((x) => x.key).sort()).toEqual(['label:study:l1', 'label:study:l2']);
+  h.ex.destroy();
+  // The model's holds go with the executor.
+  expect(h.genReleasedOf(id)).toBe(1);
+});
+
+test('executor: a label stays on its anchor across a state image swap', async () => {
+  const h = harness();
+  await h.ex.apply([bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))], NOW);
+  const anchor = one(h.anchors('props').filter((x) => x.key === 'room.drawer'));
+  const node = one(labelNodes(h));
+  const box = h.worldBox(labelSprite(h, node));
+  // The same anchor, another image: the art crossfades inside the anchor and the labels command keeps the same text.
+  const swap = track(
+    h.ex.apply([bg('room', 'crossfade', 300), props(['drawer_open', DRAWER_OPEN, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))], NOW),
+  );
+  await flush();
+  advance(150);
+  // The label view is the same node at the same offset, drawn over the new art while the old one fades out.
+  const now = one(labelNodes(h));
+  expect(now.id).toBe(node.id);
+  expect(h.worldBox(labelSprite(h, now))).toEqual(box);
+  expect(h.worldAlpha(labelSprite(h, now))).toBe(1);
+  expect(h.drawOrder(h.contentOf(anchor)).map((x) => x.key)).toEqual(['drawer_open', 'drawer', 'label:study:l1']);
+  h.ex.complete();
+  await swap;
+  expect(h.drawOrder(h.contentOf(anchor)).map((x) => x.key)).toEqual(['drawer_open', 'label:study:l1']);
+  // One record, drawn once, never released: the swap changed the image, not the label.
+  expect(h.genLoadsOf(genId(CODE, 'CODE'))).toBe(1);
+  expect(h.genReleasedOf(genId(CODE, 'CODE'))).toBe(0);
+  h.ex.destroy();
+});
+
+test('executor: labels on two placements of one image stay apart', async () => {
+  const h = harness();
+  const onLamp: Rect = [510, 910, 80, 40];
+  const onKey: Rect = [210, 1210, 80, 40];
+  await h.ex.apply(
+    [
+      bg('room', 'cut'),
+      props(['lamp', LAMP, 'room.lamp'], ['lamp', KEY, 'room.lamp2']),
+      labels('study', 'room', label('l1', onLamp, 'CODE', { on: 'room.lamp' }), label('l2', onKey, 'CODE', { on: 'room.lamp2' })),
+    ],
+    NOW,
+  );
+  // Two anchors show one image, so one text and size is one record - and two views, each in its own anchor's content.
+  const a = one(h.anchors('props').filter((x) => x.key === 'room.lamp'));
+  const b = one(h.anchors('props').filter((x) => x.key === 'room.lamp2'));
+  const first = one(labelNodes(h).filter((x) => x.key === 'label:study:l1'));
+  const second = one(labelNodes(h).filter((x) => x.key === 'label:study:l2'));
+  expect(first.parent).toBe(h.contentOf(a).id);
+  expect(second.parent).toBe(h.contentOf(b).id);
+  expect(h.worldBox(labelSprite(h, first))).not.toEqual(h.worldBox(labelSprite(h, second)));
+  expect(h.registry.generated().live).toBe(1);
+  expect(h.genLoadsOf(genId(onLamp, 'CODE'))).toBe(1);
+  expect(h.ex.stats().labels).toBe(2);
+  h.ex.destroy();
+});
+
+test('executor: a label follows its anchor through fade, crossfade and rebind', async () => {
+  const h = harness();
+  const arrive = track(
+    h.ex.apply([bg('room', 'crossfade', 300), props(['drawer', DRAWER, 'room.drawer']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))], NOW),
+  );
+  await flush();
+  advance(150);
+  const anchor = one(h.anchors('props').filter((x) => x.key === 'room.drawer'));
+  const node = one(labelNodes(h));
+  const sprite = labelSprite(h, node);
+  // The label is inside the anchor: while the anchor fades in, the label draws at the anchor's alpha times its own.
+  expect(h.worldAlpha(anchor)).toBeLessThan(1);
+  expect(node.p.alpha).toBeLessThan(1);
+  expect(h.worldAlpha(sprite)).toBeCloseTo((h.worldAlpha(anchor) ?? 0) * (node.p.alpha ?? 1), 6);
+  h.ex.complete();
+  await arrive;
+  expect(h.worldAlpha(labelSprite(h, node))).toBe(1);
+  const box = h.worldBox(labelSprite(h, node));
+  // A state image swap crossfades the art inside the anchor: the label keeps its node, its box and its alpha.
+  const swap = track(h.ex.apply([bg('room', 'crossfade', 300), props(['drawer_open', DRAWER_OPEN, 'room.drawer'])], NOW));
+  await flush();
+  advance(150);
+  expect(one(labelNodes(h)).id).toBe(node.id);
+  expect(h.worldBox(labelSprite(h, node))).toEqual(box);
+  expect(h.worldAlpha(labelSprite(h, node))).toBe(1);
+  h.ex.complete();
+  await swap;
+  // A new stage (an unrecoverable context loss): the label node and sprite are made anew on it, from the same record.
+  const fresh = recordingStage(S390, h.freed);
+  h.ex.rebind(fresh.adapter);
+  const made = one(fresh.liveNodes().filter((x) => x.role === 'node'));
+  const drawn = labelSprite(fresh, made);
+  expect(fresh.worldBox(drawn)).toEqual(box);
+  expect(fresh.worldAlpha(drawn)).toBe(1);
+  expect(fresh.log.filter((x) => x.startsWith('destroy:'))).toEqual([]);
+  expect(h.genLoadsOf(genId(CODE, 'CODE'))).toBe(1);
+  expect(h.genReleasedOf(genId(CODE, 'CODE'))).toBe(0);
+  expect(h.ex.stats().labels).toBe(1);
+  h.ex.destroy();
+});
+
