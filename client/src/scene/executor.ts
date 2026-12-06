@@ -615,7 +615,11 @@ type LabelEntry<T> = {
 };
 /** A label record a batch took at enqueue, before it builds, and whether the model adopted it. */
 type LabelTake<T> = { readonly key: string; readonly holder: string; readonly id: GeneratedId; readonly hold: Hold<T>; adopted: boolean };
-/** A label view on its way out: a crossfade's old view, a removed label, or a view whose anchor changed. */
+/**
+ * A label view on its way out: a crossfade's old view, a removed label, or a view whose anchor changed. Every leaving
+ * view owns one ref of the record it draws - taken over from the entry, or its own when the entry keeps the record -
+ * and gives it back when it is dropped, so the executor's count never reaches zero while a view draws.
+ */
 type Leaving<T> = { readonly view: LabelView<T>; readonly holder: string };
 type Timeline = ReturnType<typeof gsap.timeline>;
 /**
@@ -2167,7 +2171,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
             e.rec = null;
           }
         } else {
-          // Its anchor changed (a crossfade's old root): the old view dies with that anchor's content.
+          // Its anchor changed (a crossfade's old root): the old view dies with that anchor's content, while the
+          // entry's record stays with the view that follows the label - so the leaving view takes a ref of its own and
+          // gives it back when it is dropped (the count never reaches zero while a view draws).
+          refOf(e.holder, v.rec.id).refs += 1;
           leaving.add({ view: v, holder: e.holder });
         }
       }

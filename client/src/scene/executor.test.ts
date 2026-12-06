@@ -5701,6 +5701,29 @@ test('executor: a label follows its anchor through fade, crossfade and rebind', 
   h.ex.destroy();
 });
 
+test('executor: a label moved to another anchor keeps its record', async () => {
+  const h = harness();
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer'], ['lamp', LAMP, 'room.lamp']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer' }))],
+    NOW,
+  );
+  await flush();
+  const id = genId(CODE, 'CODE');
+  expect([labelNodes(h).length, h.genLoadsOf(id), h.genReleasedOf(id)]).toEqual([1, 1, 0]);
+  // The same id, text, rect and style on another anchor: the record is the same one, so the old view going with its
+  // anchor must not end the record the new view draws.
+  await h.ex.apply([labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.lamp' }))], NOW);
+  await flush();
+  const node = one(labelNodes(h));
+  expect(node.parent).toBe(h.contentOf(one(h.anchors('props').filter((x) => x.key === 'room.lamp'))).id);
+  expect([h.genReleasedOf(id), h.genLoadsOf(id), h.ex.stats().labels]).toEqual([0, 1, 1]);
+  // And the model still holds exactly one ref: a command that drops the label releases it once, never twice.
+  await h.ex.apply([labels('study', 'room')], NOW);
+  await flush();
+  expect([labelNodes(h).length, h.genReleasedOf(id), h.ex.stats().labels]).toEqual([0, 1, 0]);
+  h.ex.destroy();
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // The shimmer (per-player §6.3, lane GM6d1): the label model's one ambient source, on a real loop the test drives.
 
