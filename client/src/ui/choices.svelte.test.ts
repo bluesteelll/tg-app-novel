@@ -5,7 +5,8 @@ import { cleanup, render } from '@testing-library/svelte';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 
 import { t } from '../i18n/index.ts';
-import type { LineId } from '../story/staging.ts';
+import type { LineId, PuzzleLocalId } from '../story/staging.ts';
+import type { TextRun } from '../world/values.ts';
 import Choices from './Choices.svelte';
 import QuickBar from './QuickBar.svelte';
 import type { ChoiceSet } from './state.svelte.ts';
@@ -126,6 +127,44 @@ test('choices: keyboard activation picks', () => {
   }
   keyClick(wait);
   expect(onchoose.mock.calls).toEqual([[2]]);
+});
+
+/**
+ * `Element.prototype.animate` stubbed for this test (happy-dom has a real one, whose `finished` promise rejects
+ * when the leaving span's motion is cancelled and nothing awaits it), restored after it.
+ */
+function stubAnimate(): void {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: () => ({ cancel: () => {}, finish: () => {} }),
+  });
+  onTestFinished(() => {
+    if (own === undefined) {
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    } else {
+      Object.defineProperty(Element.prototype, 'animate', own);
+    }
+  });
+}
+
+test('choices: a choice holding a value renders its span', () => {
+  stubAnimate();
+  const runs: readonly TextRun[] = [
+    { kind: 'text', text: 'Open the ' },
+    { kind: 'value', puzzle: 'drawer' as PuzzleLocalId, index: null, text: 'drawer', state: 'shown' },
+  ];
+  const set: ChoiceSet = {
+    id: 9,
+    options: [{ index: 0, lineId: 'ch1.c9.0' as LineId, text: 'Open the drawer', runs }],
+  };
+  const { getByRole } = render(Choices, { set, lang: 'en', onchoose: () => {} });
+  const button = getByRole('button');
+  const span = button.querySelector('[data-value]');
+  expect(span?.getAttribute('data-value')).toBe('drawer');
+  expect(span?.textContent).toBe('drawer');
+  expect(button.textContent).toBe('Open the drawer');
 });
 
 test('quick: auto and skip toggle back to normal', async () => {

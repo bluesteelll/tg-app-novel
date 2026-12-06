@@ -7,6 +7,7 @@
   import { untrack } from 'svelte';
 
   import { t, type Lang } from '../i18n/index.ts';
+  import ValueText from './ValueText.svelte';
   import type { LineView } from './state.svelte.ts';
   import { browserFrameClock, createTypewriter, type FrameClock, type TextSpeed, type Typewriter } from './typewriter.ts';
 
@@ -108,7 +109,7 @@
   <p class="live" aria-live="polite">
     {#if line !== null}
       {#if line.speaker !== null}<span>{line.speaker}</span>{/if}
-      <span>{line.text}</span>
+      <ValueText text={line.text} runs={line.runs} reduced={reducedMotion} />
     {/if}
   </p>
 </div>
