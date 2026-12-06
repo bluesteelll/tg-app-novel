@@ -109,7 +109,7 @@ cargo build -p server --release --locked
    catalog, the privacy policy and the Bot API gateway; last the database pool and the migrations
    ([server/src/lib.rs:65-94](../../server/src/lib.rs#L65)). Pending migrations apply here, in this start.
 6. If `PUBLIC_APP_URL` or `WEBHOOK_SECRET` changed, run `.\server.exe setup` with the same environment
-   ([webhook.md](webhook.md#registering)).
+   ([webhook.md](webhook.md#registering)). A release that renames a puzzle or moves one to another chapter also runs the key record's release step ([Puzzle keys](#puzzle-keys)).
 
 ## Verify
 
@@ -365,3 +365,65 @@ The docs lane D2 ran this procedure twice on a socket-only PostgreSQL 18.6 clust
 | step 4's decisions stop at `duplicate key value violates unique constraint "invite_codes_one_active"` | an erasure since the backup is missing from the erasure record: the restored database still holds that player's old active code | the single transaction applied nothing; run the erasure for that player on `<RESTORE_DATABASE_URL>`, add it to the record, apply the file again |
 | `startup failed: migrations: ...` | a migration file changed after it was applied; or, for a previous binary, a migration it lacks | never edit an applied migration after the first deployment; add a new one; for a rollback, [Roll back](#roll-back) |
 | `bot texts refused: ...`, `privacy policy: ...` | a production value is missing | the preconditions above |
+| `puzzle-key/chain`, `puzzle-key/unrecorded` in `npm --prefix client run story` | the key record `story/puzzle-keys.json` was edited by hand (a removed, edited or reordered line breaks its hash chain), or a live puzzle is served by no key or by two | restore the record from git; for a puzzle no key serves run `node scripts/story.ts --fix-ids`; when two keys serve one id no writer can unserve it, so the only fix is restoring the record from git ([Puzzle keys](#puzzle-keys)) |
+
+## Puzzle keys
+
+`story/puzzle-keys.json` is the append-only log of which storage key serves which puzzle, and the server keeps every
+puzzle's rows (progress, hint unlocks, the ledger's hint keys) under that key. A release that renames a puzzle or moves
+one to another chapter records the change and marks the release. Run the steps below from `client/`, after the gates
+are green and before the release is deployed: the tool resolves the repo root from its own path. `<SCRATCH_FILE>`
+must be an **absolute** path, and outside the repository is the place for it, because the two steps resolve the
+placeholder differently: step 1's redirect writes relative to the current directory (`client/`), while
+`--check-extends` resolves the same placeholder against the repository root (`client/scripts/story.ts:734`,
+`path.resolve(root, extendsFile)`) and answers a relative path with `does not exist`, exit 2. A relative
+`<SCRATCH_FILE>` therefore names two different files, and the check fails on a record that is in fact a perfect
+prefix.
+
+1. Write the last release's record to a scratch file. This is the runbook's own git step, never the gate's:
+
+   ```powershell
+   cmd /c "git cat-file blob <LAST_RELEASE>:story/puzzle-keys.json > ""<SCRATCH_FILE>"""
+   ```
+
+   The redirect must not pass through PowerShell: on this project's shell (Windows PowerShell 5.1) `>` is `Out-File`,
+   whose default encoding is UTF-16LE, so a plain `git … > <SCRATCH_FILE>` writes bytes that are not the record's;
+   `--check-extends` reads the scratch file as UTF-8 (`client/scripts/story.ts:738`), `JSON.parse` refuses it and the
+   run exits 2 on a record that is in fact a perfect prefix. `-Encoding utf8` is no fix: it writes a BOM and
+   `JSON.parse` rejects U+FEFF ([privacy-ops.md:51](privacy-ops.md)). `cmd /c` hands the redirect to `cmd.exe`, which
+   writes the bytes it receives, so the scratch file is the released record byte for byte - first byte `{`, no BOM -
+   whatever the record's character set. The target is quoted twice because PowerShell turns `""` into the one `"` that
+   `cmd.exe` needs to keep a path with a space in one piece: unquoted, `cmd.exe` ends the redirect target at the first
+   space, writes a file named after the part before it and hands the rest to git as arguments. `git cat-file blob` is
+   plumbing, so it prints the object exactly as stored with no working-tree conversion in the way (`git show` prints
+   the same bytes here because `.gitattributes` pins `* text=auto eol=lf`), and `<LAST_RELEASE>:story/puzzle-keys.json`
+   is root-relative, so it resolves the same from `client/`. On bash the redirect is already byte-exact:
+
+   ```bash
+   git cat-file blob <LAST_RELEASE>:story/puzzle-keys.json > <SCRATCH_FILE>
+   ```
+
+2. Check that the current record extends it:
+
+   ```powershell
+   node scripts/story.ts --check-extends <SCRATCH_FILE>
+   ```
+
+   `--check-extends` is a standalone, read-only run: it verifies both chains, names the first differing line and exits
+   2 on a refusal, writes nothing anywhere and prints no tally. The first release has no previous record, so there is
+   nothing to compare and this step is skipped.
+
+3. Mark the release:
+
+   ```powershell
+   node scripts/story.ts --mark-release <LABEL>
+   ```
+
+   The `release <LABEL>` line is appended only on a run that ends with 0 errors, a `paid/leak` finding included, so a
+   red gate records nothing. The first release has no record file at all, and `--mark-release` refuses that: it exits
+   2 before any stage and writes nothing, so the first release skips this step as well as step 2.
+
+4. Commit `story/puzzle-keys.json` with the release.
+
+A broken chain (`puzzle-key/chain`) is never repaired by a tool: restore the file from git. The log is append-only, so
+a removed or edited line is visible in review and the fix is the last good copy, never an edit.

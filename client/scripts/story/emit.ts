@@ -3,7 +3,8 @@
 // ending), each chapter's meta (its story endings) and en table, the server story index, the usage file and the paid
 // line fingerprints; the `paid/leak` check over story-gen. From LW3 a chapter's world (PUZZLES-PLAN "Build outputs"):
 // its public projection stamped with `worldVersion`, routed like the chapter, and the server puzzle content of every
-// chapter; the hint texts never leave server/content. From LM1 the server meta (META-PLAN "Server formats"): the
+// chapter (a renamed puzzle's entry carries the key that serves it, per-player §3.8); the hint texts never leave
+// server/content. From LM1 the server meta (META-PLAN "Server formats"): the
 // choice vocabulary, the ending titles and the achievements, server-only (M7). Builds a plan (path → text); IO stays in
 // story.ts. compile.ts, graph.ts and meta.ts come in as types only, so scan-dist.ts, which imports the decoders below,
 // never loads inkjs/full or the graph code; stories.ts adds no module lint.ts does not already load. The puzzle type
@@ -18,13 +19,15 @@ import { PUZZLE_TYPES } from '../../src/puzzles/rules/index.ts';
 import type { PuzzleTypes } from '../../src/puzzles/rules/index.ts';
 import { ASSET_ID_RE, CHAPTER_ID_RE, KNOT_NAME_RE } from '../../src/story/catalog.ts';
 import type { Cast, ChapterCatalog, ChapterListEntry, ChapterMeta, EndingName, Result, StoryId } from '../../src/story/catalog.ts';
-import type { AssetId, ChapterId, KnotName, LineId, ProductId, SpeakerId, StoryVersion } from '../../src/story/staging.ts';
+import type { AssetId, ChapterId, KnotName, LineId, ProductId, PuzzleLocalId, SpeakerId, StoryVersion } from '../../src/story/staging.ts';
 import { LINE_ID_RE } from '../../src/story/tags.ts';
 import { toPublic, toServer } from '../../src/world/decode.ts';
 import type { HintRenderer } from '../../src/world/decode.ts';
-import type { RoomId, ServerPuzzleContent, WorldPublic, WorldPublicBody, WorldSource } from '../../src/world/types.ts';
+import type { RoomId, ServerPuzzle, ServerPuzzleContent, WorldPublic, WorldPublicBody, WorldSource } from '../../src/world/types.ts';
 import type { CompiledChapter } from './compile.ts';
 import type { ChapterGraph } from './graph.ts';
+import { invertKeys } from './keys.ts';
+import type { KeyMap } from './keys.ts';
 import { LINT_CODES } from './lint.ts';
 import type { Finding } from './lint.ts';
 import type { AchievementId, ChoiceMap, LangText, MetaCondition, MetaSource, StoryMeta } from './meta.ts';
@@ -212,6 +215,11 @@ type EmitInput = {
    * (engine plan §7.1). A test passes a fixture type beside the real ones.
    */
   puzzleTypes?: { readonly types: PuzzleTypes; readonly lints: Readonly<Record<string, PuzzleTypeLint<unknown>>> };
+  /**
+   * The replayed key map (per-player §3.8): which key serves each live puzzle, by its full id. `invertKeys` inverts it
+   * per chapter and throws unless it is total and single-valued, so a caller that passes one must pass a complete one.
+   */
+  keys?: KeyMap;
 };
 type Built = {
   ch: ChapterListEntry;
@@ -425,6 +433,51 @@ function fingerprints(built: readonly Built[]): LineFingerprints {
 }
 
 /**
+ * A server puzzle entry with its per-player key (per-player §3.8). Build-local, so `world/types.ts` stays out of this
+ * lane's lock; `key` stands right after `type`, the position the server's own fixture writes it at.
+ */
+type KeyedServerPuzzle = ServerPuzzle & { readonly key?: string };
+
+/** The chapter's server puzzle content whose entries may carry a key. */
+type KeyedServerPuzzleContent = Omit<ServerPuzzleContent, 'puzzles'> & {
+  readonly puzzles: Readonly<Record<PuzzleLocalId, KeyedServerPuzzle>>;
+};
+
+/** `entry` with `key` right after `type` and every other field where `toServer` wrote it: extended, never rebuilt. */
+function withKey(entry: ServerPuzzle, key: string): KeyedServerPuzzle {
+  const head = { type: entry.type, key, answerLen: entry.answerLen, answerMax: entry.answerMax };
+  const tail = { title: entry.title, hints: entry.hints };
+  return 'solution' in entry ? { ...head, solution: entry.solution, ...tail } : { ...head, perPlayer: entry.perPlayer, maxAttempts: entry.maxAttempts, ...tail };
+}
+
+/**
+ * The chapter's server puzzle content with its keys (per-player §3.8): an entry whose key differs from its full id
+ * (`<chapterId>.<localId>`) carries `key`, and the chapter's `format` becomes 2 - the lowest format that expresses it.
+ * `invertKeys` is total and single-valued, so a map that does not serve every live puzzle of the chapter exactly once
+ * throws instead of emitting one key of two: the server's rows live under the key, and the other would orphan a paid
+ * hint unlock.
+ */
+function keyedServer(server: ServerPuzzleContent, map: KeyMap, chapter: ChapterId): KeyedServerPuzzleContent {
+  const live = Object.keys(server.puzzles) as PuzzleLocalId[]; // the ids `toServer` wrote, each checked by the decoder
+  const byId = invertKeys(map, chapter, live);
+  let marked = server.format === 2;
+  const puzzles: Record<PuzzleLocalId, KeyedServerPuzzle> = {};
+  for (const local of live) {
+    const entry = server.puzzles[local];
+    const key = byId.get(local);
+    if (entry === undefined || key === undefined) {
+      throw new Error(`invariant: ${chapter}.${local} is a live puzzle with a key`);
+    }
+    if (key === `${chapter}.${local}`) {
+      puzzles[local] = entry; // the key is the id itself: nothing to carry
+      continue;
+    }
+    marked = true;
+    puzzles[local] = withKey(entry, key);
+  }
+  return { format: marked ? 2 : 1, chapterId: chapter, puzzles };
+}
+/**
  * The output plan: repo-relative posix path → exact file text, for every chapter of the list (each compiled, with a
  * graph whose first knot is known and an en table: the CLI emits only when no error remains). Deterministic: the same
  * inputs give the same bytes.
@@ -476,7 +529,7 @@ export function planEmit(input: EmitInput): ReadonlyMap<string, string> {
       put(paths.world, JSON.stringify(world));
     }
     const server: ServerPuzzleContent = source === undefined ? { format: 1, chapterId: b.ch.id, puzzles: {} } : toServer(source, en, b.ch.id, renderHints, { types });
-    put(`${OUT.puzzles}/${b.ch.id}.json`, pretty(server));
+    put(`${OUT.puzzles}/${b.ch.id}.json`, pretty(input.keys === undefined ? server : keyedServer(server, input.keys, b.ch.id)));
   }
   put(`${OUT.storyGen}/catalog.json`, pretty(catalog(built, input)));
   if (OUT.stories.startsWith('client/')) {
