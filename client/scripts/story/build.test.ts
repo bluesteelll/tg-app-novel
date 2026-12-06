@@ -27,6 +27,7 @@ import { decodeLineFingerprints, decodeStoryUsage, paidLeak, planEmit, worldVers
 import type { LineFingerprints, ServerMeta, ServerStoryIndex, StoryNames, StoryRoomUsage, StoryUsage, WorldNeedles } from './emit.ts';
 import { buildGraph, writeOnly } from './graph.ts';
 import type { ChapterGraph, GraphFacts } from './graph.ts';
+import { appendLines, parseRecord } from './keys.ts';
 import { GLOBALS_PATH, lintSources } from './lint.ts';
 import type { Finding, LintCode, SourceChapter } from './lint.ts';
 import { choicePoints } from './meta.ts';
@@ -2511,6 +2512,21 @@ const WORLD_CH1 = [
   '',
 ].join('\n');
 
+/** The chain's hash, bound the way story.ts binds it (the key record's build half, per-player §3.8). */
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/**
+ * The key record a repo with live puzzles needs: one `add` line per live puzzle id, written by keys.ts's own extend
+ * primitive over the empty log, so it can never drift from the fixture and no chain is ever hand-written.
+ */
+function keyRecord(ids: readonly string[]): string {
+  const empty = parseRecord(null, sha256);
+  if (!empty.ok) {
+    throw new Error('invariant: an absent record is the empty log');
+  }
+  return appendLines(empty.record, ids.map((id) => `add ${id}`), sha256).text;
+}
+
 /**
  * The CLI fixture with ch1 as a world chapter: WORLD_CH1 and, as story/ch1/world.json, the build world whose way out
  * is `manor_out`, without `lamp` (no state of the manor holds it: `world/unreachable`), after `edit`. ch1's en table
@@ -2527,6 +2543,8 @@ function worldRepo(edit: (w: WorldJson) => void = () => undefined): { files: Rec
     'story/ch1/main.ink': WORLD_CH1,
     'story/ch1/world.json': `${JSON.stringify(w, null, 2)}\n`,
     [EN_CH1_TABLE]: `${JSON.stringify(table, null, 2)}\n`,
+    // The record the world's own puzzles need (per-player §3.8): an absent record over a live puzzle is unrecorded.
+    'story/puzzle-keys.json': keyRecord(Object.keys(objectAt(w, 'puzzles')).map((local) => `ch1.${local}`)),
   };
   return { files, world: w };
 }

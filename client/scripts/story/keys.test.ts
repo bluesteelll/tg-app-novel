@@ -7,7 +7,8 @@ import { expect, test } from 'vitest';
 
 import type { ChapterId } from '../../src/story/staging.ts';
 import type { WorldSource } from '../../src/world/types.ts';
-import { KEY_CODES, appendLines, encodeRecord, lintPuzzleKeys, parseRecord } from './keys.ts';
+import { fixKeyIds, moveKey, releaseKey, retireKey } from './fix.ts';
+import { KEY_CODES, appendLines, checkExtends, encodeRecord, lintPuzzleKeys, parseRecord } from './keys.ts';
 import { MECHANIC_LINTS } from './mechanics/index.ts';
 
 /** The chain's hash, bound the way story.ts binds it. */
@@ -43,6 +44,16 @@ function chapter(id: string, puzzles: readonly string[], renamed?: Readonly<Reco
 /** A repo file as text, its path from the repo root (as values.test.ts reads them). */
 function readRepo(path: string): string {
   return readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+}
+
+/** The lines a writer appended, or [] when it refused. */
+function linesOf(r: { ok: true; appended: readonly string[] } | { ok: false; error: string }): readonly string[] {
+  return r.ok ? r.appended : [];
+}
+
+/** The text a writer would write, or null when it refused or appended nothing. */
+function textOf(r: { ok: true; text: string | null } | { ok: false; error: string }): string | null {
+  return r.ok ? r.text : null;
 }
 
 /** The record's findings as the gate prints them: the whole list, so a second finding cannot hide beside the first. */
@@ -163,4 +174,156 @@ test('story: two keys serving one live puzzle are refused', () => {
   expect(lintPuzzleKeys({ record, chapters: [chapter('ch1', ['b'])], sha256 })).toEqual([
     at('puzzle-key/unrecorded', 'ch1.b: served by 2 keys (ch1.a, ch1.b); restore the record from git'),
   ]);
+});
+
+test('fix-ids: a broken chain is refused, not rewritten', () => {
+  // The record the tool wrote, its first line removed by hand. Every writer verifies the chain before it extends it,
+  // so it refuses and writes nothing: a writer that recomputed cN from the log would repair the file, which the
+  // design forbids (§3.8:404-410).
+  const text = recordOf(['add ch1.gate', 'add ch1.drawer']);
+  const written = parseRecord(text, sha256);
+  if (!written.ok) {
+    throw new Error('invariant: the tool wrote this record');
+  }
+  const broken = encodeRecord({ ...written.record, log: written.record.log.slice(1) });
+  expect(fixKeyIds({ record: broken, chapters: [chapter('ch1', ['gate', 'drawer'])], sha256 })).toEqual({
+    ok: false,
+    error: 'chain mismatch at line 1: a line was removed or edited; restore the file from git',
+  });
+});
+
+test('fix-ids: a rename moves its key to the new id', () => {
+  // The world's renamed.puzzles says old_drawer is now drawer: the key that served ch1.old_drawer follows it, so the
+  // rows a player paid for stay under the key. An add line for the new id would orphan them.
+  const worlds = [chapter('ch1', ['gate', 'drawer'], { old_drawer: 'drawer' })];
+  const r = fixKeyIds({ record: recordOf(['add ch1.gate', 'add ch1.old_drawer']), chapters: worlds, sha256 });
+  expect(linesOf(r)).toEqual(['serve ch1.old_drawer ch1.drawer']);
+  expect(textOf(r)).toBe(recordOf(['add ch1.gate', 'add ch1.old_drawer', 'serve ch1.old_drawer ch1.drawer']));
+  // The six rules over the written record: the key serves the live id and its history holds the source.
+  expect(lintPuzzleKeys({ record: textOf(r), chapters: worlds, sha256 })).toEqual([]);
+});
+
+test('fix-ids: a new puzzle gets its own key', () => {
+  // A puzzle added to a world: no key serves it, so step (2) appends add <id> and the chain extends from cN.
+  const worlds = [chapter('ch1', ['gate', 'drawer'])];
+  const r = fixKeyIds({ record: recordOf(['add ch1.gate']), chapters: worlds, sha256 });
+  expect(linesOf(r)).toEqual(['add ch1.drawer']);
+  expect(textOf(r)).toBe(recordOf(['add ch1.gate', 'add ch1.drawer']));
+  expect(lintPuzzleKeys({ record: textOf(r), chapters: worlds, sha256 })).toEqual([]);
+  // An id that is already a key in the log is refused, never written: its rows would answer another puzzle.
+  const refused = fixKeyIds({ record: recordOf(['add ch1.gate', 'add ch1.old', 'retire ch1.old']), chapters: [chapter('ch1', ['gate', 'old'])], sha256 });
+  expect(refused).toEqual({ ok: false, error: 'ch1.old is a live puzzle and already a key in the log: no writer can serve it; restore the record from git' });
+});
+
+test('fix-ids: a second run appends nothing', () => {
+  // Idempotence: the second run sees the target already served by the key that moved, so it writes no byte at all -
+  // not even the same file again.
+  const worlds = [chapter('ch1', ['gate', 'drawer'], { old_drawer: 'drawer' })];
+  const first = fixKeyIds({ record: recordOf(['add ch1.gate', 'add ch1.old_drawer']), chapters: worlds, sha256 });
+  expect(linesOf(first)).toEqual(['serve ch1.old_drawer ch1.drawer']);
+  expect(fixKeyIds({ record: textOf(first), chapters: worlds, sha256 })).toEqual({ ok: true, text: null, appended: [] });
+});
+
+test('fix-ids: a cross-chapter move serves the new id', () => {
+  // A cross-chapter move renamed cannot express: the key follows the puzzle into ch2 under its new full id.
+  const record = recordOf(['add ch1.gate']);
+  const moved = moveKey({ record, from: 'ch1.gate', to: 'ch2.moved', sha256 });
+  expect(linesOf(moved)).toEqual(['serve ch1.gate ch2.moved']);
+  expect(textOf(moved)).toBe(recordOf(['add ch1.gate', 'serve ch1.gate ch2.moved']));
+  // Every refusal writes nothing: a move onto itself, a keyless source, a doubly-served source, an occupied target and
+  // a target that is a key in the log; an absent record has no key to move.
+  expect(moveKey({ record, from: 'ch1.gate', to: 'ch1.gate', sha256 })).toEqual({ ok: false, error: 'ch1.gate is its own target: nothing to move' });
+  expect(moveKey({ record, from: 'ch1.gone', to: 'ch2.moved', sha256 })).toEqual({ ok: false, error: 'no key serves ch1.gone: nothing to move' });
+  const two = recordOf(['add ch1.a', 'add ch1.b', 'serve ch1.a ch1.b']);
+  expect(moveKey({ record: two, from: 'ch1.b', to: 'ch2.moved', sha256 })).toEqual({ ok: false, error: 'ch1.b is served by 2 keys (ch1.a, ch1.b); restore the record from git' });
+  const occupied = recordOf(['add ch1.gate', 'add ch2.cabinet']);
+  expect(moveKey({ record: occupied, from: 'ch1.gate', to: 'ch2.cabinet', sha256 })).toEqual({
+    ok: false,
+    error: "ch2.cabinet is already served by ch2.cabinet: a move cannot merge two keys' rows",
+  });
+  const keyTarget = recordOf(['add ch1.gate', 'add ch1.old', 'retire ch1.old']);
+  expect(moveKey({ record: keyTarget, from: 'ch1.gate', to: 'ch1.old', sha256 })).toEqual({
+    ok: false,
+    error: 'ch1.old is already a key in the log (retired or serving another id); restore the record from git',
+  });
+  expect(moveKey({ record: null, from: 'ch1.gate', to: 'ch2.moved', sha256 })).toEqual({
+    ok: false,
+    error: 'story/puzzle-keys.json does not exist, so no key serves ch1.gate: nothing to move',
+  });
+  // The written move is what the next gate run judges, and it names the source: the key that served ch1.gate now names
+  // ch2.moved while ch1.gate is still live. No writer can unserve an id, so this is the restore-from-git case.
+  expect(lintPuzzleKeys({ record: textOf(moved), chapters: [chapter('ch1', ['gate']), chapter('ch2', ['moved'])], sha256 })).toEqual([
+    at('puzzle-key/retired-reused', 'ch1.gate is a live puzzle and a key that now serves ch2.moved; restore the record from git'),
+  ]);
+});
+
+test('keys: a log that does not extend the last released log is refused', () => {
+  // The released log, and a restored pre-release copy with a retire line: exactly as long, and not a prefix. A check
+  // that compared lengths would pass it, and the restore-from-git hole would stay open.
+  const released = recordOf(['add ch1.gate', 'add ch1.drawer', 'release r1']);
+  const restored = recordOf(['add ch1.gate', 'add ch1.drawer', 'retire ch1.drawer']);
+  expect(checkExtends(released, released, sha256)).toEqual({ ok: true });
+  expect(checkExtends(recordOf(['add ch1.gate', 'add ch1.drawer', 'release r1', 'retire ch1.gate']), released, sha256)).toEqual({ ok: true });
+  const refused = checkExtends(restored, released, sha256);
+  expect(refused.ok).toBe(false);
+  expect(refused.ok ? null : { index: refused.index, reason: refused.reason }).toEqual({
+    index: 2,
+    reason: 'line 3 of the released log is "release r1", the current log has "retire ch1.drawer"',
+  });
+  // A log that lost a line is refused, and so is a released record whose chain does not verify.
+  expect(checkExtends(recordOf(['add ch1.gate', 'release r1']), released, sha256).ok).toBe(false);
+  const written = parseRecord(released, sha256);
+  if (!written.ok) {
+    throw new Error('invariant: the tool wrote this record');
+  }
+  expect(checkExtends(released, encodeRecord({ ...written.record, log: written.record.log.slice(1) }), sha256).ok).toBe(false);
+});
+
+test('fix-ids: an absent record is seeded with a key per live puzzle', () => {
+  // K1: an absent record is the empty log, so step (2) applies to every live puzzle and the file is created - the only
+  // tool that can create it. A key step that refused an absent record would leave the lane permanently red.
+  const worlds = [chapter('ch1', ['gate', 'drawer']), chapter('ch2', ['cabinet'])];
+  const r = fixKeyIds({ record: null, chapters: worlds, sha256 });
+  expect(linesOf(r)).toEqual(['add ch1.gate', 'add ch1.drawer', 'add ch2.cabinet']);
+  expect(textOf(r)).toBe(recordOf(['add ch1.gate', 'add ch1.drawer', 'add ch2.cabinet']));
+  expect(lintPuzzleKeys({ record: textOf(r), chapters: worlds, sha256 })).toEqual([]);
+  // A repo with no live puzzle and no record stays record-less: nothing to write is not an empty file.
+  expect(fixKeyIds({ record: null, chapters: [chapter('ch1', [])], sha256 })).toEqual({ ok: true, text: null, appended: [] });
+});
+
+test('fix-ids: a retire before a release appends its line', () => {
+  const record = recordOf(['add ch1.gate', 'add ch1.old']);
+  const r = retireKey({ record, id: 'ch1.old', sha256 });
+  expect(linesOf(r)).toEqual(['retire ch1.old']);
+  expect(textOf(r)).toBe(recordOf(['add ch1.gate', 'add ch1.old', 'retire ch1.old']));
+  expect(lintPuzzleKeys({ record: textOf(r), chapters: [chapter('ch1', ['gate'])], sha256 })).toEqual([]);
+  // A retire after a release is the lint's refusal, not the writer's: the writer only extends the log, and the same run
+  // reports puzzle-key/retire-after-release.
+  const after = retireKey({ record: recordOf(['add ch1.gate', 'add ch1.old', 'release r1']), id: 'ch1.old', sha256 });
+  expect(linesOf(after)).toEqual(['retire ch1.old']);
+  expect(lintPuzzleKeys({ record: textOf(after), chapters: [chapter('ch1', ['gate'])], sha256 })).toEqual([
+    at('puzzle-key/retire-after-release', 'line 4: retire ch1.old after release r1: refused until the compensation step for bought hints exists'),
+  ]);
+  // Nothing to retire: an absent record and a puzzle no key serves.
+  expect(retireKey({ record: null, id: 'ch1.old', sha256 })).toEqual({
+    ok: false,
+    error: 'story/puzzle-keys.json does not exist, so no key serves ch1.old: nothing to retire',
+  });
+  expect(retireKey({ record, id: 'ch1.gone', sha256 })).toEqual({ ok: false, error: 'no key serves ch1.gone: nothing to retire' });
+});
+
+test('fix-ids: a release line is appended and the chain extends', () => {
+  const record = recordOf(['add ch1.gate']);
+  const r = releaseKey({ record, label: 'r1', sha256 });
+  expect(linesOf(r)).toEqual(['release r1']);
+  expect(textOf(r)).toBe(recordOf(['add ch1.gate', 'release r1']));
+  // The chain was extended from the stored link, not recomputed: the written text is what the tool's own primitive
+  // produces, and it verifies.
+  expect(parseRecord(textOf(r), sha256).ok).toBe(true);
+  // An absent record and a label that is not one word are refused.
+  expect(releaseKey({ record: null, label: 'r1', sha256 })).toEqual({
+    ok: false,
+    error: 'story/puzzle-keys.json does not exist: a release line over an empty log would serve nothing',
+  });
+  expect(releaseKey({ record, label: 'r 1', sha256 })).toEqual({ ok: false, error: 'the release label must be one word, got "r 1"' });
 });

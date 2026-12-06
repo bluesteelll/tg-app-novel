@@ -8,9 +8,9 @@
 // only when no error remains, then story-gen is read back for paid leaks. Exit 1 iff an error remains. The story
 // sources are rewritten only on request (STAGING-DSL §4): `--fix-ids` writes the missing line IDs into the ink files
 // before the lint, `--sync-locales` appends the new IDs to the en tables before the localization checks.
-// Usage: node scripts/story.ts [--strict] [--fix-ids] [--sync-locales] [--art-list] [--root <repo>]   (`--strict`: every warning is
-// an error; the repo root defaults to two levels above this script, never the cwd)
-import { randomInt } from 'node:crypto';
+// Usage: node scripts/story.ts [--strict] [--fix-ids] [--sync-locales] [--art-list] [--root <repo>] [--retire-puzzle <id>] [--move-puzzle <from> <to>]
+// [--mark-release <label>] [--check-extends <file>]   (`--strict`: every warning is an error; the repo root defaults to two levels above this script, never the cwd)
+import { createHash, randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,9 +25,10 @@ import { compileChapter } from './story/compile.ts';
 import type { CompiledChapter } from './story/compile.ts';
 import { OUT, chapterPaths, decodeLineFingerprints, decodeStoryUsage, hintIdsOf, paidLeak, planEmit, storyVersion } from './story/emit.ts';
 import type { StoryNames, WorldNeedles } from './story/emit.ts';
-import { ID_SHAPED_RE, fixIds, fixWorldIds, syncLocales } from './story/fix.ts';
+import { ID_SHAPED_RE, fixIds, fixKeyIds, fixWorldIds, moveKey, releaseKey, retireKey, syncLocales } from './story/fix.ts';
 import { buildGraph, mustPass, worldRef, writeOnly } from './story/graph.ts';
 import type { ChapterGraph, GraphFacts } from './story/graph.ts';
+import { RECORD_FILE, checkExtends, lintPuzzleKeys } from './story/keys.ts';
 import { LINT_CODES, lintCatalog, lintSources } from './story/lint.ts';
 import type { Finding, LintCode, Severity, SourceChapter, SourceLintInput } from './story/lint.ts';
 import { RETIRED_FILE, checkLocales, decodeEnTable, decodeNameTable, decodeRetired } from './story/locales.ts';
@@ -54,7 +55,7 @@ import { lintValueTexts } from './story/values.ts';
 import { WORLD_FILE, decodeWorldFile, lintWorld, worldFingerprints, worldLines } from './story/world.ts';
 import type { SectionReport, WorldLine, WorldTextLine } from './story/world.ts';
 
-const USAGE = 'usage: node scripts/story.ts [--strict] [--fix-ids] [--sync-locales] [--art-list] [--root <repo>]';
+const USAGE = 'usage: node scripts/story.ts [--strict] [--fix-ids] [--sync-locales] [--art-list] [--root <repo>] [--retire-puzzle <id>] [--move-puzzle <from> <to>] [--mark-release <label>] [--check-extends <file>]';
 /** The en tables (STAGING-DSL §4): `<ch>.json` per chapter, beside the names and titles of `story.json`. */
 const EN_DIR = 'story/locales/en';
 const NAME_TABLE = 'story.json';
@@ -678,9 +679,14 @@ export function main(argv: readonly string[], repoRoot: string): number {
   let sync = false;
   let arts = false;
   let root = repoRoot;
+  let retire: string | null = null;
+  let move: [string, string] | null = null;
+  let release: string | null = null;
+  let extendsFile: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = argv[i + 1];
+    const second = argv[i + 2];
     if (arg === '--strict') {
       strict = true;
     } else if (arg === '--fix-ids') {
@@ -692,8 +698,78 @@ export function main(argv: readonly string[], repoRoot: string): number {
     } else if (arg === '--root' && value !== undefined) {
       root = path.resolve(value);
       i++;
+    } else if (arg === '--retire-puzzle' && value !== undefined) {
+      retire = value;
+      i++;
+    } else if (arg === '--move-puzzle' && value !== undefined && second !== undefined) {
+      move = [value, second];
+      i += 2;
+    } else if (arg === '--mark-release' && value !== undefined) {
+      release = value;
+      i++;
+    } else if (arg === '--check-extends' && value !== undefined) {
+      extendsFile = value;
+      i++;
+    } else if (arg === '--retire-puzzle' || arg === '--move-puzzle' || arg === '--mark-release' || arg === '--check-extends') {
+      console.error(`story: ${arg} needs ${arg === '--move-puzzle' ? 'two values' : 'a value'}; ${USAGE}`);
+      return 2;
     } else {
       console.error(`story: unknown argument ${arg ?? ''}; ${USAGE}`);
+      return 2;
+    }
+  }
+
+  // The key record's chain (per-player §3.8): node:crypto is bound here, so keys.ts and fix.ts stay node-free.
+  const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+  // What the record writers did, printed beside the summary: release-note material, not a fixer report line.
+  const keyNotes: string[] = [];
+
+  // `--check-extends` is a standalone verification: it returns before any stage, so it writes nothing anywhere and
+  // prints no tally. It never combines with a flag that writes the record.
+  if (extendsFile !== null) {
+    if (fix || retire !== null || move !== null || release !== null) {
+      console.error('story: --check-extends is read-only; run it without --fix-ids, --retire-puzzle, --move-puzzle or --mark-release');
+      return 2;
+    }
+    const scratch = path.resolve(root, extendsFile);
+    if (!existsSync(scratch)) {
+      console.error(`story: --check-extends: ${extendsFile} does not exist`);
+      return 2;
+    }
+    const r = checkExtends(readRaw(root, RECORD_FILE), readFileSync(scratch, 'utf8'), sha256);
+    if (!r.ok) {
+      console.error(`story: --check-extends: line ${r.index + 1}: ${r.reason}`);
+      return 2;
+    }
+    console.log(`story: --check-extends: ${extendsFile} is a prefix of the current log`);
+    return 0;
+  }
+  // The two writers that need no world run before any stage, so a refusal leaves the repository untouched. Each reads
+  // the record as it is on disk, so a `--fix-ids` run beside them extends what they appended.
+  if (retire !== null) {
+    const r = retireKey({ record: readRaw(root, RECORD_FILE), id: retire, sha256 });
+    if (!r.ok) {
+      console.error(`story: --retire-puzzle: ${r.error}`);
+      return 2;
+    }
+    write(root, new Map([[RECORD_FILE, r.text]]));
+    keyNotes.push(`retired puzzles: ${retire}`);
+  }
+  if (move !== null) {
+    const [from, to] = move;
+    const r = moveKey({ record: readRaw(root, RECORD_FILE), from, to, sha256 });
+    if (!r.ok) {
+      console.error(`story: --move-puzzle: ${r.error}`);
+      return 2;
+    }
+    write(root, new Map([[RECORD_FILE, r.text]]));
+    keyNotes.push(`move-puzzle: ${r.appended.join(', ')}`);
+  }
+  // A release is validated here and appended at the very end of the run: only a run that ends with no error records one.
+  if (release !== null) {
+    const r = releaseKey({ record: readRaw(root, RECORD_FILE), label: release, sha256 });
+    if (!r.ok) {
+      console.error(`story: --mark-release: ${r.error}`);
       return 2;
     }
   }
@@ -780,6 +856,20 @@ export function main(argv: readonly string[], repoRoot: string): number {
     notes.push(`fix-ids: skipped (${assets === null ? 'assets/catalog.json' : 'story/cast.json'} has errors)`);
   }
   const worlds = readWorlds(root, chapters, found);
+  // The key record's chapters (per-player §3.8): the decoded worlds only, in list order, as the writers and the six
+  // rules read them.
+  const keyChapters = [...worlds].flatMap(([id, w]) => (w.kind === 'ok' ? [{ id, world: w.source }] : []));
+  if (fix && assets !== null && cast !== null && decoded?.ok === true) {
+    // The key step needs the decoded worlds, so it runs here and not in `fixPass`. An absent record is the empty log,
+    // so this is the only tool that can create the file; it writes nothing when it appends nothing.
+    const r = fixKeyIds({ record: readRaw(root, RECORD_FILE), chapters: keyChapters, sha256 });
+    if (!r.ok) {
+      notes.push(`fix-ids: keys not written: ${r.error}`);
+    } else if (r.text !== null) {
+      write(root, new Map([[RECORD_FILE, r.text]]));
+      notes.push(`fix-ids: keys +${r.appended.length} lines (${r.appended.join(', ')})`);
+    }
+  }
   const compiled = new Map<ChapterId, CompiledChapter>();
   const graphs = new Map<ChapterId, ChapterGraph>();
   const facts = new Map<ChapterId, GraphFacts>();
@@ -819,6 +909,9 @@ export function main(argv: readonly string[], repoRoot: string): number {
     found.push(...r.findings);
     sectionReports.set(ch.id, r.sections);
   }
+  // The key record's six rules (per-player §3.8), after the world stage: the record is read from `root` here, so the
+  // same call judges a plain run and a `--fix-ids` run that has just written it.
+  found.push(...lintPuzzleKeys({ record: readRaw(root, RECORD_FILE), chapters: keyChapters, sha256 }));
   // A VAR assigned and never read (D15), judged across the chapters only when every listed chapter compiled: a chapter
   // that did not would hide its reads, and the warnings of an error run would be spurious.
   const everyFacts = chapters.flatMap((c) => {
@@ -1056,6 +1149,19 @@ export function main(argv: readonly string[], repoRoot: string): number {
     }
     publicTexts.push(...[names.chapters, names.speakers, names.stories, names.teasers].flatMap((section) => Object.values(section).flatMap((n) => [n.ru, n.en])));
     findings.push(...paidLeak(readTree(root, OUT.storyGen, () => true), fp.value, worldNeedles(chapters, worlds, localized?.en ?? new Map(), publicTexts)));
+    // The release line (per-player §3.8) is the last statement that writes the record: only a run that ends with no
+    // error records a release, judged by the same predicate over the same array as the exit code below. `paid/leak` is
+    // an error pushed just above, after the outputs were written, so an earlier append could record a release for a run
+    // the tool itself reports as an error run.
+    if (release !== null && !findings.some((f) => f.severity === 'E')) {
+      const r = releaseKey({ record: readRaw(root, RECORD_FILE), label: release, sha256 });
+      if (!r.ok) {
+        console.error(`story: --mark-release: ${r.error}`);
+        return 2;
+      }
+      write(root, new Map([[RECORD_FILE, r.text]]));
+      keyNotes.push(`mark-release: ${r.appended.join(', ')}`);
+    }
   }
 
   // 8. Report.
@@ -1088,6 +1194,9 @@ export function main(argv: readonly string[], repoRoot: string): number {
     console.log(`${f.severity} ${f.file}:${f.line} ${f.code} ${f.message}`);
   }
   const errors = findings.filter((f) => f.severity === 'E').length;
+  for (const note of keyNotes) {
+    console.log(note);
+  }
   console.log(`story: ${errors} errors, ${findings.length - errors} warnings`);
   return errors > 0 ? 1 : 0;
 }

@@ -49,7 +49,7 @@ export type KeyMap = {
 const C0_TEXT = 'tg-novel puzzle-keys 1';
 const CHAIN_RE = /^[0-9a-f]{64}$/;
 /** Every finding of these rules names the record itself: it is build-only, and none of its lines is an author's. */
-const RECORD_FILE = 'story/puzzle-keys.json';
+export const RECORD_FILE = 'story/puzzle-keys.json';
 
 function isObject(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -328,6 +328,29 @@ export function lintPuzzleKeys(input: {
     }
   }
   return out;
+}
+
+/**
+ * `--check-extends`: whether the current record extends a previously released one. Both chains are verified first, then
+ * every line of the released log must be the same line at the same index of the current log. A prefix, never a length
+ * comparison: a restored pre-release copy with one line appended is exactly as long as the log it must not extend.
+ */
+export function checkExtends(current: string | null, previous: string | null, sha256: (text: string) => string): { ok: true } | { ok: false; index: number; reason: string } {
+  const now = parseRecord(current, sha256);
+  if (!now.ok) {
+    return { ok: false, index: 0, reason: `the current record is refused: ${now.error}` };
+  }
+  const was = parseRecord(previous, sha256);
+  if (!was.ok) {
+    return { ok: false, index: 0, reason: `the released record is refused: ${was.error}` };
+  }
+  for (const [i, line] of was.record.log.entries()) {
+    const at = now.record.log[i];
+    if (at !== line) {
+      return { ok: false, index: i, reason: `line ${i + 1} of the released log is ${JSON.stringify(line)}, the current log has ${JSON.stringify(at ?? null)}` };
+    }
+  }
+  return { ok: true };
 }
 
 /**

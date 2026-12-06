@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "log": [
+    "add ch1.gate",
+    "add ch1.drawer",
+    "add ch2.cabinet",
+    "add ch3.fuse_box",
+    "add ch3.chart",
+    "add ch3.cabinet",
+    "add ch3.dial",
+    "add ch3.fog_bells",
+    "add ch3.shrine_bells"
+  ],
+  "chain": "97ea5f515a5833ad27d75f9119e7d11a9a85ac2180c56f1503f6aa851cd350cf"
+}
