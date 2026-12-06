@@ -6549,6 +6549,9 @@ test("game: reduced motion reaches the scene's mount", async () => {
 test("game: the scene receives the session's cue subscription", async () => {
   const h = harness();
   await startManor(h);
+  h.game.lineShown(); // the dialogue box revealed the first line: the session's chunk request
+  await import('./yield-runtime.ts'); // lever Y: the session's bus is made when the runtime's chunk lands
+  await settle();
   expect(h.scene.cueSubs).toHaveLength(1);
   expect(typeof h.scene.cueSubs[0]).toBe('function');
   h.game.dispose();
