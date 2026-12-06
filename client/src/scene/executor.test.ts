@@ -10,7 +10,7 @@ import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
-import { createExecutor } from './executor.ts';
+import { SHIMMER_MS, createExecutor } from './executor.ts';
 import type { ExecutorDeps, GroupRef, LabelPlacement, LabelsCommand, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, patchPlan } from './flatten.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
@@ -24,7 +24,7 @@ import { backdropPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import { REVIVE_DEADLINE_MS, TRANSIENT_CAP_BYTES, createAssetRegistry } from './registry.ts';
 import type { AssetError, Decoded, FrameCut, GenerateLabel, LoadError, LoadImage, TextureHandle } from './registry.ts';
-import { IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
+import { AMBIENT_FPS, IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
 import { camFraming, restFraming, worldOf } from './shot-view.ts';
@@ -3405,7 +3405,7 @@ function faceAt(faces: readonly FakeFace[], i: number): FakeFace {
 }
 
 /** A loop the test drives: `run` plays display frames, each firing the due timers and then one tick. `fps`: the cap. */
-function drivenLoop(fps?: number) {
+function drivenLoop(fps?: number, input?: EventTarget) {
   let clock = 0;
   const listeners = new Set<() => void>();
   let id = 0;
@@ -3421,6 +3421,7 @@ function drivenLoop(fps?: number) {
     },
     render: () => {},
     ...(fps === undefined ? {} : { fps }),
+    ...(input === undefined ? {} : { input }),
     now: () => clock,
     timer: {
       set: (fn, ms) => {
@@ -5677,4 +5678,232 @@ test('executor: a label follows its anchor through fade, crossfade and rebind', 
   expect(h.ex.stats().labels).toBe(1);
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The shimmer (per-player §6.3, lane GM6d1): the label model's one ambient source, on a real loop the test drives.
+
+/** The shimmer's alpha `ms` past a view's phase origin. */
+const shimmerAt = (ms: number): number => 0.775 + 0.225 * Math.cos((2 * Math.PI * ms) / SHIMMER_MS);
+/** The one sprite under the one label node of a stage. */
+const maskedSprite = (s: { liveNodes(): Node[] }): Node => labelSprite(s, one(labelNodes(s)));
+
+test('executor: a masked label shimmers and reduced motion fades', async () => {
+  const d = drivenLoop(60);
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  const node = one(labelNodes(h));
+  const sprite = labelSprite(h, node);
+  expect([h.ex.stats().labels, h.ex.stats().labelLoops]).toEqual([1, 1]);
+  // A new view's sprite is created at alpha 1, and the first frame drawn after it became masked is its phase origin.
+  expect(h.worldAlpha(sprite)).toBe(1);
+  const seen: number[] = [];
+  for (let i = 0; i < 61; i += 1) {
+    d.run(1000 / 60);
+    seen.push(sprite.p.alpha ?? 0);
+  }
+  // One second of 60 Hz frames: alpha(tc) = 0.775 + 0.225 cos(2 pi (tc - tc0) / SHIMMER_MS) on the sprite, while the
+  // node keeps its own alpha (the shimmer writes the sprite only).
+  seen.forEach((a, i) => {
+    expect(a, `frame ${i}`).toBeCloseTo(shimmerAt((i * 1000) / 60), 6);
+  });
+  expect(Math.min(...seen)).toBeCloseTo(0.55, 6);
+  expect(node.p.alpha).toBe(1);
+  h.ex.destroy();
+  d.loop.destroy();
+
+  // Reduced motion: the shimmer stays (opacity only) and a label's own change is a 150 ms crossfade, never a cut.
+  const r = drivenLoop(60);
+  const g = harness(S390, r.loop, undefined, undefined, undefined, { reduced: true });
+  await g.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  r.loop.setAnimation({ reduced: true });
+  const change = track(g.ex.apply([labels('study', 'room', label('l1', SIGN, 'OPEN', { masked: true }))], NOW));
+  await flush();
+  advance(75);
+  const content = g.contentOf(one(g.anchors('bg')));
+  const nodes = g.drawOrder(content).filter((x) => x.role === 'node');
+  expect(nodes.length).toBe(2);
+  for (const n of nodes) {
+    expect(n.p.alpha).toBeCloseTo(0.5, 2);
+  }
+  advance(100);
+  await change;
+  expect(g.drawOrder(content).filter((x) => x.role === 'node').length).toBe(1);
+  const alphas = new Set<number>();
+  for (let i = 0; i < 30; i += 1) {
+    r.run(1000 / 60);
+    alphas.add(maskedSprite(g).p.alpha ?? 0);
+  }
+  expect(alphas.size).toBeGreaterThanOrEqual(3);
+  g.ex.destroy();
+  r.loop.destroy();
+});
+
+test('executor: a masked label draws frames with no batch running', async () => {
+  // The gate: the real loop on a fake ticker, clock, timer and input. One masked label, the batch run to its end,
+  // then a second of 60 Hz ticks: the loop draws at its ambient cap, no timeline is active, and the sprite moves.
+  const d = drivenLoop(undefined, new EventTarget());
+  const h = harness(S390, d.loop);
+  const batch = h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  const applied = track(batch);
+  await batch;
+  expect(applied.done, 'the batch ran to its end').toBe(true);
+  expect(h.ex.stats().activeTimelines).toBe(0);
+  const sprite = maskedSprite(h);
+  // The batch's own end frame, then the measured second.
+  d.run(1000 / 60);
+  const before = d.loop.stats();
+  const alphas = new Set<number>();
+  for (let i = 0; i < 60; i += 1) {
+    d.run(1000 / 60);
+    alphas.add(sprite.p.alpha ?? 0);
+  }
+  const after = d.loop.stats();
+  const cap = AMBIENT_FPS.AVERAGE + 1;
+  expect(after.frames - before.frames).toBeGreaterThanOrEqual(0.8 * cap);
+  expect(after.frames - before.frames).toBeLessThanOrEqual(cap);
+  expect(after.ambientFrames - before.ambientFrames).toBeGreaterThanOrEqual(0.8 * cap);
+  expect(after.ambientFrames - before.ambientFrames).toBeLessThanOrEqual(cap);
+  expect(h.ex.stats().activeTimelines).toBe(0);
+  expect(alphas.size).toBeGreaterThanOrEqual(3);
+  for (const a of alphas) {
+    expect(a).toBeGreaterThanOrEqual(0.55);
+    expect(a).toBeLessThanOrEqual(1);
+  }
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: an unmasked label leaves the shimmer and the loop idles', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE'))], NOW);
+  expect([h.ex.stats().labels, h.ex.stats().labelLoops]).toEqual([1, 0]);
+  d.run(100);
+  const before = d.loop.stats();
+  d.run(1000);
+  // No masked view: continuous() is false, so the loop stops listening and draws no frame for nothing.
+  expect([d.loop.stats().frames - before.frames, d.loop.stats().ambientFrames - before.ambientFrames]).toEqual([0, 0]);
+  expect(d.loop.stats().listening).toBe(false);
+  expect(h.worldAlpha(maskedSprite(h))).toBe(1);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a frozen loop holds masked labels at alpha 1', async () => {
+  const d = drivenLoop(60);
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  const sprite = maskedSprite(h);
+  d.run(400);
+  expect(sprite.p.alpha).toBeLessThan(1);
+  // Frozen: every masked sprite at alpha 1 at once, one frame to draw it, and no ambient frame after it.
+  d.loop.setAnimation({ frozen: true });
+  expect(sprite.p.alpha).toBe(1);
+  d.run(1000 / 60);
+  const before = d.loop.stats();
+  d.run(1000);
+  expect([d.loop.stats().frames - before.frames, d.loop.stats().ambientFrames - before.ambientFrames]).toEqual([0, 0]);
+  expect(sprite.p.alpha).toBe(1);
+  // Live again: it resumes from the phase it held.
+  d.loop.setAnimation({ frozen: false });
+  d.run(400);
+  expect(sprite.p.alpha).toBeLessThan(1);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: rebind keeps the shimmer source and steps the new sprites', async () => {
+  const d = drivenLoop(60);
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  d.run(200);
+  const sources = d.loop.stats().ambientSources;
+  // A new stage (an unrecoverable context loss): the same source, nothing registered again.
+  const fresh = recordingStage(S390, h.freed);
+  h.ex.rebind(fresh.adapter);
+  expect(d.loop.stats().ambientSources).toBe(sources);
+  const drawn = maskedSprite(fresh);
+  expect(fresh.worldAlpha(drawn)).toBe(1);
+  // The next drawn frames step the new sprite from its own phase origin.
+  d.run(400);
+  expect(drawn.p.alpha).toBeLessThan(1);
+  expect(h.ex.stats().labelLoops).toBe(1);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: destroy removes the shimmer source', async () => {
+  const d = drivenLoop(60);
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  expect(d.loop.stats().ambientSources).toBe(1);
+  d.run(200);
+  h.ex.destroy();
+  // The remover ran: the loop has no source left and draws no frame for it.
+  expect(d.loop.stats().ambientSources).toBe(0);
+  const before = d.loop.stats();
+  d.run(1000);
+  expect([d.loop.stats().frames - before.frames, d.loop.stats().ambientFrames - before.ambientFrames]).toEqual([0, 0]);
+  d.loop.destroy();
+});
+
+test('executor: a masked label waiting for its anchor draws no ambient frame', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop);
+  await h.ex.apply(
+    [bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp']), labels('study', 'room', label('l1', CODE, 'CODE', { on: 'room.drawer', masked: true }))],
+    NOW,
+  );
+  expect([h.ex.stats().labels, h.ex.stats().labelLoops]).toEqual([1, 0]);
+  d.run(100);
+  const before = d.loop.stats();
+  d.run(1000);
+  // A view waiting for its anchor is not stepped: no ambient frame, and the loop stops listening.
+  expect([d.loop.stats().frames - before.frames, d.loop.stats().ambientFrames - before.ambientFrames]).toEqual([0, 0]);
+  expect(d.loop.stats().listening).toBe(false);
+  // The anchor arrives: the view joins the source and the frames follow.
+  await h.ex.apply([props(['lamp', LAMP, 'room.lamp'], ['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect(h.ex.stats().labelLoops).toBe(1);
+  d.run(100);
+  const after = d.loop.stats();
+  d.run(1000);
+  expect(d.loop.stats().ambientFrames).toBeGreaterThan(after.ambientFrames);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: the shimmer is held under a CG and under the puzzle frame', async () => {
+  const d = drivenLoop(60);
+  const h = harness(S390, d.loop);
+  await h.ex.apply([bg('room', 'cut'), labels('study', 'room', label('l1', SIGN, 'CODE', { masked: true }))], NOW);
+  const sprite = maskedSprite(h);
+  d.run(200);
+  const held = sprite.p.alpha;
+  expect(held).toBeLessThan(1);
+  // A CG covers the stage's layer: the source is held, so no ambient frame and the mask stays where it was.
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  d.run(100);
+  const before = d.loop.stats();
+  d.run(1000);
+  expect([d.loop.stats().frames - before.frames, d.loop.stats().ambientFrames - before.ambientFrames]).toEqual([0, 0]);
+  expect(sprite.p.alpha).toBe(held);
+  // The CG goes: it resumes from the phase it held.
+  await h.ex.apply([cg(null, 'cut')], NOW);
+  d.run(100);
+  const resumed = d.loop.stats();
+  d.run(400);
+  expect(d.loop.stats().ambientFrames).toBeGreaterThan(resumed.ambientFrames);
+  // The opaque puzzle frame covers every layer: held again, and live again when it goes.
+  d.loop.setCovered('panel', true);
+  d.run(100);
+  const under = d.loop.stats();
+  d.run(1000);
+  expect([d.loop.stats().frames - under.frames, d.loop.stats().ambientFrames - under.ambientFrames]).toEqual([0, 0]);
+  d.loop.setCovered('panel', false);
+  d.run(400);
+  expect(d.loop.stats().ambientFrames).toBeGreaterThan(under.ambientFrames);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
 

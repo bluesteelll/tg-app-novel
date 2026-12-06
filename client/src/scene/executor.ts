@@ -75,6 +75,12 @@ export type LabelPlacement = {
  * the bg the batch leaves on stage, so a room's labels never land on another shot's root.
  */
 export type LabelsCommand = { readonly kind: 'labels'; readonly room: RoomId; readonly bg: BgId; readonly labels: readonly LabelPlacement[] };
+/**
+ * alpha(tc) = 0.775 + 0.225 * cos(2 pi (tc - tc0) / SHIMMER_MS), tc0 = the loop's `tc` at the first step after the view
+ * became masked (a new view's sprite is created at alpha 1), so a new mask starts at alpha 1; 0.55 <= alpha <= 1.
+ * Durations are CLAIM defaults for design-animation (R-A3).
+ */
+export const SHIMMER_MS = 1_200;
 export type SceneSnapshot = Omit<StagingSnapshot, 'bgm'>;
 
 /** An adapter-owned sprite; the executor only hands it back. */
@@ -556,8 +562,19 @@ type PropAnchor<T> = { readonly node: AnchorRef; readonly rect: Rect; views: Pro
 type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null; readonly locks: readonly HairLock<T>[]; readonly content: GroupRef | null };
 /** A generated label record the model holds: its id and the handle it is bound to (the registry's identity rule). */
 type LabelRec<T> = { readonly id: GeneratedId; readonly handle: TextureHandle<T> };
-/** A label view: the node in its anchor's `content`, the sprite in it, and the record it draws. */
-type LabelView<T> = { readonly node: GroupRef; readonly sprite: SpriteRef; readonly content: GroupRef; readonly rec: LabelRec<T> };
+/**
+ * A label view: the node in its anchor's `content`, the sprite in it, and the record it draws. `tc0` is the shimmer's
+ * phase origin (the loop's `tc` at the first step after the view became masked; null until then) and `alpha` the
+ * sprite's alpha as the shimmer last wrote it.
+ */
+type LabelView<T> = {
+  readonly node: GroupRef;
+  readonly sprite: SpriteRef;
+  readonly content: GroupRef;
+  readonly rec: LabelRec<T>;
+  tc0: number | null;
+  alpha: number;
+};
 /**
  * One label of the model, keyed by (room, id): what it draws, the record it holds, and the view it has on stage. A
  * view always draws `rec` (`view.rec === rec` while a view is attached), so a crossfade takes the old view out before
@@ -1981,7 +1998,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.dropGroup(node);
       throw err;
     }
-    e.view = { node, sprite, content, rec };
+    e.view = { node, sprite, content, rec, tc0: null, alpha: 1 };
     placeLabel(e);
     fade(node, 0, 1, ms);
   };
@@ -2005,6 +2022,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const syncLabels = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, fade: Fade, ms: number): void => {
     const cmd = find(b.cmds, 'labels');
     if (cmd !== undefined) {
+      offShimmer ??= loop.addAmbient(shimmerSource);
       const changeMs = deps.reduced === true ? LABEL_CHANGE_MS_REDUCED : LABEL_CHANGE_MS;
       const want = new Map<string, LabelPlacement>();
       for (const p of cmd.labels) {
@@ -2156,6 +2174,58 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       });
     }
   };
+
+  /**
+   * The label model's one source for every masked label view (per-player §6.3): the loop draws a frame for it at the
+   * ambient cap while no batch runs. It is never in `active`, so `stats().activeTimelines` does not count it,
+   * `complete()` never ends it and `apply` never waits on it.
+   */
+  let shimmerFrozen = false;
+  const shimmerSource: AmbientSource = {
+    layer: 'stage',
+    continuous: () => !shimmerFrozen && [...labels.values()].some((e) => e.masked && e.view !== null),
+    step: (time) => {
+      for (const e of labels.values()) {
+        const v = e.view;
+        if (v === null || !e.masked) {
+          continue;
+        }
+        v.tc0 ??= time.tc;
+        const alpha = 0.775 + 0.225 * Math.cos((2 * Math.PI * (time.tc - v.tc0)) / SHIMMER_MS);
+        // The sprite only: the node takes the batch's fades and motions (one writer per property).
+        adapter.set(v.sprite, { alpha });
+        v.alpha = alpha;
+      }
+    },
+    nextChangeMs: () => null,
+    setMode: (m) => {
+      shimmerFrozen = m.frozen;
+      if (!m.frozen) {
+        return false;
+      }
+      // The e2e rest picture: every masked sprite at alpha 1, and one frame to draw it.
+      let changed = false;
+      for (const e of labels.values()) {
+        const v = e.view;
+        if (v === null || !e.masked || v.alpha === 1) {
+          continue;
+        }
+        adapter.set(v.sprite, { alpha: 1 });
+        v.alpha = 1;
+        changed = true;
+      }
+      if (changed) {
+        loop.requestRender();
+      }
+      return changed;
+    },
+  };
+  /**
+   * The source is registered once, when the model first takes a `labels` command, and stays registered for the
+   * executor's life (`rebind` registers nothing); the remover runs in `destroy()`. Registering it at construction
+   * would add a source to the loop of every executor, including the ones that never show a label.
+   */
+  let offShimmer: (() => void) | null = null;
 
   const finish = (b: Batch<T>): void => {
     if (b.finished) {
@@ -3383,6 +3453,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       unfinished.length = 0;
       active.clear();
+      // The shimmer source goes with the executor (per-player §6.3).
+      offShimmer?.();
+      offShimmer = null;
       // The label views go before the anchors that hold them.
       clearLabels();
       // Before the roots, which a patch lives in; no release is reported (S4's rule for the swap, review O4).
