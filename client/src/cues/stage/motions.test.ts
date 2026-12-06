@@ -498,8 +498,7 @@ test("cues: the camera push is a bounded share of the box's offset", () => {
     el: null,
   };
   const world = SCENE_MOTIONS['scene:push'].build(event, fakeTargets()).filter((c) => c.target === 'world');
-  // The clamp is what produces the y term: the share alone overshoots it.
-  expect(-630 * 0.06).toBeLessThan(-24);
+  // The clamp is what produces the y term: the share alone overshoots it (-630 * 0.06 < -24).
   expect(world.filter((c) => c.prop === 'x').map((c) => c.to)).toEqual([-340 * 0.06, 0]);
   expect(world.filter((c) => c.prop === 'y').map((c) => c.to)).toEqual([-24, 0]);
 });

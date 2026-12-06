@@ -299,7 +299,7 @@ const REST_TERM: WorldTerm = Object.freeze({ x: 0, y: 0 });
 const REST_FACE: FaceTerm = Object.freeze({ nod: 0, shake: 0 });
 /**
  * D12 (a): the cues that end a hosted device view - exactly `yields.ts`' `DropCue`. A `puzzle:*` cue is emitted only
- * while its frame is shown, so every other name proves a device view is on screen.
+ * while its frame is shown, so every other name proves a frame is shown.
  */
 const FRAME_END_CUES: readonly PuzzleCue[] = ['solved', 'failed', 'closed'];
 const sameWorld = (a: WorldDelta, b: WorldDelta): boolean => a.x === b.x && a.y === b.y && a.scale === b.scale;
@@ -2822,9 +2822,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     },
     cue(e) {
       // D12 (a): read before the kit's early return, so a frame that opens before the motion kit lands still holds
-      // the guard when a later cue arrives.
+      // the guard when a later cue arrives. A frame is on screen from its appearance, which precedes the `puzzle:*`
+      // cue by the host chunk's load (I1), so that `ui-state` cue opens the window too.
       if (e.cue.kind === 'puzzle') {
         frameOpen = !FRAME_END_CUES.includes(e.cue.name);
+      } else if (e.cue.kind === 'ui-state' && e.cue.name === 'panel-open' && e.cue.panel === 'puzzle') {
+        frameOpen = true;
       }
       const table = kit?.sceneMotions;
       if (destroyed || table === undefined) {

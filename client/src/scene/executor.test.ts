@@ -5040,6 +5040,17 @@ const frameCue = (name: 'opened' | 'solved'): CueEvent => ({
   diff: [],
   el: null,
 });
+/**
+ * D12 (a) / I1: a frame's appearance - the `ui-state` `panel-open` cue of the puzzle panel, emitted at the frame
+ * write (`yields.ts`' `appear`) before the `puzzle:*` cue that waits on the host chunk.
+ */
+const frameAppearCue = (): CueEvent => ({
+  cue: { kind: 'ui-state', name: 'panel-open', panel: 'puzzle', item: null },
+  box: null,
+  point: null,
+  diff: [],
+  el: null,
+});
 /** A `move:*` cue into a room: the camera pushes toward `box`, the root dips and the first face on stage nods. */
 const moveCue = (box: Box = { x: 300, y: 600, w: 80, h: 60 }): CueEvent => ({
   cue: { kind: 'move', from: null, to: 'room' as RoomId, via: null, how: 'walk' },
@@ -5377,6 +5388,26 @@ test('executor: a cue lifts no prop anchor while a device view is open', async (
   advance(600);
   expect(lamp.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
   c.ex.destroy();
+});
+
+test("executor: a cue lifts no prop anchor from the frame's appearance to its puzzle cue", async () => {
+  // I1: the frame is on screen from its appearance - `openPuzzle` writes it and `appear(o)` emits the `ui-state`
+  // `panel-open` cue of the puzzle panel - while the `puzzle:opened` cue that opens the held window waits on the host
+  // chunk. A fact cue arriving in that window still starts its tween and dips the alpha, and moves no geometry.
+  const h = harness();
+  h.ex.cue(frameAppearCue());
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  h.ex.cue(factCue('room.lamp'));
+  expect([h.ex.stats().cueTweens, h.ex.stats().activeTimelines]).toEqual([1, 1]);
+  expect(h.ex.stats().cueTargets).toEqual(['prop:room.lamp']);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
 });
 
 test('executor: a cue lifts no prop anchor while a pointer is down', async () => {
