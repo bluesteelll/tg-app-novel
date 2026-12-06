@@ -34,7 +34,7 @@ export type LineView = {
   speaker: string | null;
   text: string;
   readonly runs?: readonly TextRun[];
-  readonly reveal?: number;
+  readonly reveal: number;
 };
 /** One option; `index` is the runner's choice index, `runs` its text's value runs (GM6c3). */
 export type ChoiceView = { index: number; lineId: LineId; text: string; readonly runs?: readonly TextRun[] };

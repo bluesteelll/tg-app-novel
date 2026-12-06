@@ -7,6 +7,7 @@
   import { untrack } from 'svelte';
 
   import { t, type Lang } from '../i18n/index.ts';
+  import type { TextRun } from '../world/values.ts';
   import ValueText from './ValueText.svelte';
   import type { LineView } from './state.svelte.ts';
   import { browserFrameClock, createTypewriter, type FrameClock, type TextSpeed, type Typewriter } from './typewriter.ts';
@@ -45,6 +46,38 @@
     });
   }
 
+  /**
+   * The reveal target's run elements: one per run inside each span, a value run carrying `data-value`. They are built
+   * here and not rendered: the writer fills a span's own `textContent` for a line without runs, and that destroys the
+   * anchors of a block rendered inside the span (measured: after such a write an `{#each}` in the span inserts
+   * nothing). Rebuilding before every write keeps the target and the runs in step.
+   */
+  function runElements(runs: readonly TextRun[] | undefined): void {
+    const list = runs ?? [];
+    for (const host of [shownEl, restEl]) {
+      if (host === undefined) {
+        continue;
+      }
+      while (host.children.length > list.length) {
+        host.lastElementChild?.remove();
+      }
+      while (host.children.length < list.length) {
+        host.append(document.createElement('span'));
+      }
+      for (const [i, run] of list.entries()) {
+        const el = host.children[i];
+        if (el === undefined) {
+          continue;
+        }
+        if (run.kind === 'value') {
+          el.setAttribute('data-value', run.puzzle);
+        } else {
+          el.removeAttribute('data-value');
+        }
+      }
+    }
+  }
+
   // Mount: the typewriter lives as long as the box. Its clock is read once: a new identity is no new box.
   $effect(() => {
     if (shownEl === undefined || restEl === undefined) {
@@ -62,17 +95,31 @@
     };
   });
 
-  // Each new line restarts the reveal; the speed and motion settings apply from the next line on. The effect can
-  // re-run for the same line (a parent re-rendering its props), which must not restart it.
+  // Each new line restarts the reveal; a new view of the SAME reveal (a value change re-renders the line in
+  // place) retexts it and keeps the reveal in progress. The effect can re-run for the same line (a parent
+  // re-rendering its props), which must not restart it.
   $effect(() => {
     const next = line;
     untrack(() => {
       if (typewriter === null || next === started) {
         return;
       }
+      const sameReveal =
+        next !== null && started !== null && started !== undefined && next.reveal === started.reveal;
       started = next;
+      if (sameReveal) {
+        // The generation continues: `current` is NOT replaced, so a reported end still counts and no second
+        // `ondone` can be queued; the typewriter's own contract reports no second done for a finished line.
+        runElements(next.runs);
+        typewriter.retext(next.text, next.runs, { speed, reducedMotion });
+        if (paused) {
+          typewriter.pause();
+        }
+        return;
+      }
       current = next === null ? null : {};
-      typewriter.start(next?.text ?? '', { speed, reducedMotion });
+      runElements(next?.runs);
+      typewriter.start(next?.text ?? '', { speed, reducedMotion, runs: next?.runs });
       if (paused) {
         typewriter.pause();
       }

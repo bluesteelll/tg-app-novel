@@ -1,7 +1,7 @@
 // L14a in happy-dom: the time-based grapheme typewriter and the dialogue box that owns one (PROTOTYPE-PLAN
 // "Localization", F2 "Tap"). Frames come from a hand-driven clock, so every frame and its cancel is counted.
 import { cleanup, render } from '@testing-library/svelte';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 
 import type { LineId, PuzzleLocalId } from '../story/staging.ts';
 import type { TextRun, ValueState } from '../world/values.ts';
@@ -465,4 +465,85 @@ test("dialogue: the stage tap shows only with no line and the game's offer", asy
   expect(result.container.querySelector('button')?.closest('.dialogue'), "the dialogue's own tap").not.toBeNull();
   await result.rerender({ line: null, stageTap: false });
   expect(count(), 'the offer withdrawn').toBe(1);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c3 C4: the box's guard keys on `LineView.reveal` (a value change re-renders the line in place), and its reveal
+// target holds one element per run.
+
+/**
+ * `Element.prototype.animate` stubbed for this test (happy-dom has a real one, whose `finished` promise rejects when a
+ * value span's motion is cancelled and nothing awaits it), restored after it.
+ */
+function stubAnimate(): void {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: () => ({ cancel: () => {}, finish: () => {} }),
+  });
+  onTestFinished(() => {
+    if (own === undefined) {
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    } else {
+      Object.defineProperty(Element.prototype, 'animate', own);
+    }
+  });
+}
+
+test('dialogue-box: a new line view with the same reveal retexts without restarting', async () => {
+  stubAnimate();
+  const mask: readonly TextRun[] = [plain('The code is '), value('···', 'pending'), plain('.')];
+  const digits: readonly TextRun[] = [plain('The code is '), value('12-7-30', 'shown'), plain('.')];
+  // One generation for both views: the re-render is a value change, not a new line.
+  const reveal = 41;
+  const { clock, ondone, shown, result } = box({ line: lineOf('The code is ···.', 'ch1.l1', null, reveal, mask) });
+  clock.frame(300); // 13 steps at 45/s: the whole plain run and the whole value run
+  expect(shown()).toBe('The code is ···');
+  await result.rerender({ line: lineOf('The code is 12-7-30.', 'ch1.l1', null, reveal, digits) });
+  // The generation continues: the revealed count is kept, its frame stays pending and no end is reported.
+  expect(shown()).toBe('The code is 12-7-30');
+  expect([clock.pending, ondone.mock.calls.length]).toEqual([1, 0]);
+  // The value lands in the reveal target's own element, which the box makes for the run.
+  expect(result.container.querySelector('[data-reveal="shown"] [data-value]')?.textContent).toBe('12-7-30');
+  expect(result.container.querySelector('[data-reveal="rest"] [data-value]')?.textContent).toBe('');
+});
+
+test('dialogue-box: a retext after the line ended reports no second done', async () => {
+  stubAnimate();
+  const mask: readonly TextRun[] = [plain('The code is '), value('···', 'pending')];
+  const digits: readonly TextRun[] = [plain('The code is '), value('12-7-30', 'shown')];
+  const reveal = 42;
+  const { clock, ondone, shown, result } = box({ line: lineOf('The code is ···', 'ch1.l1', null, reveal, mask) });
+  while (shown() !== 'The code is ···') {
+    clock.frame(16);
+  }
+  await Promise.resolve();
+  expect(ondone).toHaveBeenCalledTimes(1);
+  // A strictly longer new text, so a finished write must use the recomputed total and not the old count.
+  await result.rerender({ line: lineOf('The code is 12-7-30', 'ch1.l1', null, reveal, digits) });
+  expect([shown(), result.container.querySelector('[data-reveal="rest"]')?.textContent, clock.pending]).toEqual([
+    'The code is 12-7-30',
+    '',
+    0,
+  ]);
+  clock.frame(16);
+  clock.frame(16);
+  await Promise.resolve();
+  expect([ondone.mock.calls.length, clock.pending]).toEqual([1, 0]);
+});
+
+test('dialogue-box: a new line view with a new reveal restarts the reveal', async () => {
+  stubAnimate();
+  // A verification pin (green on arrival): the other half of the guard - a new generation starts from nothing.
+  const { clock, ondone, shown, result } = box({ line: lineOf(LONG, 'ch1.l1', null, 43) });
+  clock.frame(200);
+  expect(shown().length).toBe(9);
+  await result.rerender({ line: lineOf('y'.repeat(100), 'ch1.l2', null, 44) });
+  expect(shown()).toBe('');
+  while (shown() !== 'y'.repeat(100)) {
+    clock.frame(100);
+  }
+  await Promise.resolve();
+  expect([ondone.mock.calls.length, clock.pending]).toEqual([1, 0]);
 });
