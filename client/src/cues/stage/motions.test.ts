@@ -5,16 +5,20 @@ import { expect, test } from 'vitest';
 import { EMPTY_WORLD_STATE } from '../../explore/state.ts';
 import type { WorldState } from '../../explore/state.ts';
 import { KERNEL_FACT_KINDS, SILENT_FIELDS } from '../../mechanics/contract.ts';
-import type { FactKind } from '../../mechanics/contract.ts';
+import type { AnchorKey, FactKind, MechanicId, StateName } from '../../mechanics/contract.ts';
+import { SCENE_MOTIONS, sceneMotionIdOf } from '../../scene/motion/scene-motions.ts';
+import type { MotionNode, SceneTargets } from '../../scene/motion/scene-motions.ts';
+import type { PuzzleLocalId } from '../../story/staging.ts';
+import type { RoomId } from '../../world/types.ts';
 import { MECHANIC_DATA } from '../../mechanics/data/index.ts';
 import { MECHANIC_RULES } from '../../mechanics/rules/index.ts';
 import type { PuzzleTypeData } from '../../puzzles/rules/index.ts';
 import { CORE_CONTROLS, FRAME_OPEN_MS, MIN_VISIBLE_MS, MOVE_HOWS, PUZZLE_CUES, UI_STATE_CUES } from '../types.ts';
-import type { ControlCue, Cue, CueKey } from '../types.ts';
+import type { ControlCue, Cue, CueEvent, CueKey, MoveHow, PuzzleCue, UiStateCue, VisualDiff } from '../types.ts';
 import { keyframesVisible, LAYER_MOTIONS } from '../visible.ts';
 import type { LayerMotion } from '../visible.ts';
-import { CUE_MOTIONS, declaredControls, motionOf, UI_MOTIONS, uiMotion } from './motions.ts';
-import type { MotionSpec, WithMotion } from './motions.ts';
+import { CUE_MOTIONS, declaredControls, motionOf, SCENE_MOTION_IDS, UI_MOTIONS, uiMotion } from './motions.ts';
+import type { MotionSpec, SceneMotionId, WithMotion } from './motions.ts';
 import { PRESET_SITE, PRESETS } from './presets.ts';
 
 type Motion = Omit<MotionSpec, 'byCause' | 'with'> | WithMotion;
@@ -308,4 +312,176 @@ test("motions: a device's work presses its part and its outcome lands on its box
     ['glint', 'box', null],
     ['jam', 'box', 'error'],
   ]);
+});
+// ---------------------------------------------------------------------------------------------------------------
+// The scene half of the presenter (lane SH10, engine plan 8.5): every key and every control default names a scene
+// motion, every named motion moves its target, and the id the scene derives from a live cue is the one its row names.
+
+/** A spec's scene id, widened so a row and a tightened `byCause` variant are judged by one comparison. */
+const sceneOf = (s: { readonly scene: SceneMotionId | null } | undefined): SceneMotionId | null => s?.scene ?? null;
+
+/** The cue an emitter builds for a key; the ids are fixture strings, the brands are earned upstream. */
+function cueOf(key: string): Cue {
+  const [kind, a = '', b = ''] = key.split(':');
+  switch (kind) {
+    case 'fact':
+      return { kind: 'fact', fact: { kind: a as FactKind, id: 'f' }, change: b as 'added' | 'removed', cause: { verb: 'tap', at: null, item: null, via: null } };
+    case 'move':
+      return { kind: 'move', from: 'a' as RoomId, to: 'b' as RoomId, via: null, how: a as MoveHow };
+    case 'module':
+      return { kind: 'module', module: a as MechanicId, name: b, at: null, item: null };
+    case 'ui-state':
+      return { kind: 'ui-state', name: a as UiStateCue, panel: null, item: null };
+    case 'puzzle':
+      return { kind: 'puzzle', puzzle: 'p' as PuzzleLocalId, name: a as PuzzleCue, index: null };
+    default:
+      return { kind: 'ui', control: a as ControlCue, item: null, index: null };
+  }
+}
+
+/** A cue event for a key: the study drawer's diff, so a `fact` cue names a scene target the fake stage can hold. */
+function eventOf(key: string): CueEvent {
+  const diff: readonly VisualDiff[] = [{ at: 'study.drawer' as AnchorKey, from: null, to: 'open' as StateName }];
+  return { cue: cueOf(key), box: { x: 120, y: 300, w: 80, h: 60 }, point: null, diff, el: null };
+}
+
+/** Targets that resolve everything, at rest: the gate reads the commands, never the stage. */
+function fakeTargets(): SceneTargets {
+  const node = (): MotionNode => ({ x: 0, y: 0, scale: 1, alpha: 1 });
+  return { world: () => ({ x: 0, y: 0 }), bg: node, closeup: node, prop: node, face: () => ({ nod: 0, shake: 0 }) };
+}
+
+test('cues: no scene motion pending', () => {
+  const rows: Readonly<Record<string, MotionSpec>> = CUE_MOTIONS;
+  // The plan's goal is every cue key and every control default (I1): a `with` entry carries no `scene` at all, so it
+  // is not in the set. Non-vacuous: the key set is the registries', and it is not small.
+  const keyed: Array<readonly [string, MotionSpec | undefined]> = [
+    ...nonControlKeys().map((k): readonly [string, MotionSpec | undefined] => [k, rows[k]]),
+    ...controls().map((c): readonly [string, MotionSpec | undefined] => [`ui:${c}`, uiMotion(c)]),
+    ['ui control default', UI_MOTIONS.control],
+    ['ui gesture step', UI_MOTIONS.gesture],
+  ];
+  expect(keyed.length).toBeGreaterThan(60);
+  const problems: string[] = [];
+  for (const [label, spec] of keyed) {
+    if (spec === undefined) {
+      problems.push(`${label}: no row`);
+      continue;
+    }
+    if (sceneOf(spec) === null) {
+      problems.push(`${label}: scene is null`);
+    }
+    for (const [cause, variant] of Object.entries(spec.byCause ?? {})) {
+      if (sceneOf(variant) === null) {
+        problems.push(`${label}~${cause}: scene is null`);
+      }
+    }
+  }
+  for (const [name, spec] of Object.entries(UI_MOTIONS.overrides)) {
+    if (sceneOf(spec) === null) {
+      problems.push(`override ${name}: scene is null`);
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
+/** The source's camera bound (`scene-motions.ts` `PUSH_MAX_PX`); RULING 124 (d) fixes the push's clamp at 24 px. */
+const PUSH_MAX_PX = 24;
+
+test('cues: every scene motion moves its target', () => {
+  const keys = nonControlKeys();
+  const problems: string[] = [];
+  for (const id of SCENE_MOTION_IDS) {
+    // Non-vacuous: a key the registries build plays the id, and the fake targets resolve everything.
+    const key = keys.find((k) => sceneMotionIdOf(eventOf(k)) === id);
+    if (key === undefined) {
+      problems.push(`${id}: no key plays it`);
+      continue;
+    }
+    const e = eventOf(key);
+    const cmds = SCENE_MOTIONS[id].build(e, fakeTargets());
+    if (cmds.length === 0) {
+      problems.push(`${id}: builds nothing`);
+    }
+    if (cmds.every((c) => c.from === c.to)) {
+      problems.push(`${id}: every command is a no-op`);
+    }
+    for (const c of cmds) {
+      if (!(c.ms >= MIN_VISIBLE_MS)) {
+        problems.push(`${id}: ms ${c.ms} < ${MIN_VISIBLE_MS}`);
+      }
+      if (c.ms > 600) {
+        problems.push(`${id}: ms ${c.ms} > 600 (D5)`);
+      }
+      // I3's answer, pinned: no id but `scene:push` writes the camera.
+      if (c.target === 'world' && id !== 'scene:push') {
+        problems.push(`${id}: writes the camera`);
+      }
+    }
+    if (id === 'scene:push') {
+      // RULING 124 (d): the camera term points at the event's box and is bounded. The far box judges the bound: the
+      // share alone would overshoot the clamp there.
+      const camera = (event: CueEvent, label: string): void => {
+        const box = event.box;
+        if (box === null) {
+          problems.push(`${label}: the event names no box`);
+          return;
+        }
+        const world = SCENE_MOTIONS[id].build(event, fakeTargets()).filter((c) => c.target === 'world');
+        for (const axis of ['x', 'y'] as const) {
+          const out = world.find((c) => c.prop === axis);
+          if (out === undefined) {
+            problems.push(`${label}: no world ${axis} term`);
+            continue;
+          }
+          const centre = axis === 'x' ? box.x + box.w / 2 : box.y + box.h / 2;
+          const delta = out.to - out.from;
+          if (delta === 0) {
+            problems.push(`${label}: world ${axis} does not move`);
+          }
+          if (Math.sign(delta) !== -Math.sign(centre)) {
+            problems.push(`${label}: world ${axis} moves away from the box`);
+          }
+          if (Math.abs(delta) > PUSH_MAX_PX) {
+            problems.push(`${label}: world ${axis} moves ${Math.abs(delta)} px, over the ${PUSH_MAX_PX} px bound`);
+          }
+        }
+      };
+      camera(e, id);
+      camera({ ...e, box: { x: 2000, y: 2000, w: 80, h: 60 } }, `${id} (far box)`);
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
+test("cues: a cue's scene motion is the one its row names", () => {
+  const rows: Readonly<Record<string, MotionSpec>> = CUE_MOTIONS;
+  const keys = nonControlKeys();
+  expect(keys.length).toBeGreaterThan(60);
+  const problems: string[] = [];
+  for (const key of keys) {
+    const spec = rows[key];
+    if (spec === undefined) {
+      problems.push(`${key}: no row`);
+      continue;
+    }
+    const id = sceneMotionIdOf(eventOf(key));
+    if (spec.scene !== id) {
+      problems.push(`${key}: the row names ${spec.scene}, the scene plays ${id}`);
+    }
+    for (const [cause, variant] of Object.entries(spec.byCause ?? {})) {
+      if (variant.scene !== id) {
+        problems.push(`${key}~${cause}: the variant names ${variant.scene}, the scene plays ${id}`);
+      }
+    }
+  }
+  for (const control of controls()) {
+    if (uiMotion(control).scene !== 'scene:stage') {
+      problems.push(`ui:${control}: the default names ${uiMotion(control).scene}`);
+    }
+    if (sceneMotionIdOf(eventOf(`ui:${control}`)) !== 'scene:stage') {
+      problems.push(`ui:${control}: the scene plays another id`);
+    }
+  }
+  expect(problems).toEqual([]);
 });
