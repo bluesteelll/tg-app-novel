@@ -1,0 +1,1311 @@
+{
+  "format": 1,
+  "items": {
+    "fuse": {
+      "name": {
+        "id": "ch3.fuse.f8g4",
+        "ru": "Предохранитель"
+      },
+      "desc": {
+        "id": "ch3.fuse.tcv7",
+        "ru": "Тяжёлый керамический цилиндр. В щитке лампы не хватало именно такого."
+      },
+      "glyph": "gear"
+    }
+  },
+  "docs": {
+    "log": {
+      "title": {
+        "id": "ch3.log.64dw",
+        "ru": "Страница журнала рации"
+      },
+      "body": [
+        {
+          "id": "ch3.log.2xs3",
+          "ru": "Запись рукой смотрителя: «Если голоса пробиваются сквозь шторм, крути настройку по старой схеме»."
+        },
+        {
+          "id": "ch3.log.nqw6",
+          "ru": "«Волна — на второй отметке. Громкость — на нуле. Тон — на третьей»."
+        }
+      ]
+    },
+    "song": {
+      "title": {
+        "id": "ch3.song.eibn",
+        "ru": "Песня смотрителя"
+      },
+      "body": [
+        {
+          "id": "ch3.song.hrgq",
+          "ru": "Матвей напевал её, когда оставался у лампы один. Слова записаны на полях тетради."
+        },
+        {
+          "id": "ch3.song.q31p",
+          "ru": "«Сначала третий колокол — он самый низкий. Потом первый, самый высокий. Потом четвёртый. И в конце второй»."
+        }
+      ]
+    }
+  },
+  "puzzles": {
+    "fuse_box": {
+      "type": "path",
+      "title": {
+        "id": "ch3.fuse_box.69yf",
+        "ru": "Щиток лампы"
+      },
+      "prompt": {
+        "id": "ch3.fuse_box.hut2",
+        "ru": "Проведи линию от одного контакта до другого через все свободные клетки."
+      },
+      "closeup": null,
+      "params": {
+        "cols": 3,
+        "rows": 3,
+        "ends": [
+          0,
+          3
+        ],
+        "blocked": [
+          4
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        0,
+        1,
+        2,
+        5,
+        8,
+        7,
+        6,
+        3
+      ],
+      "hints": [],
+      "clues": []
+    },
+    "chart": {
+      "type": "grid",
+      "title": {
+        "id": "ch3.chart.9ags",
+        "ru": "Таблица сигналов"
+      },
+      "prompt": {
+        "id": "ch3.chart.914l",
+        "ru": "Заполни таблицу: в каждом ряду и столбце каждый знак встречается один раз."
+      },
+      "closeup": null,
+      "params": {
+        "rows": 3,
+        "cols": 3,
+        "symbols": 3,
+        "given": [
+          1,
+          2,
+          3,
+          2,
+          0,
+          0,
+          3,
+          0,
+          0
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        1,
+        2,
+        3,
+        2,
+        3,
+        1,
+        3,
+        1,
+        2
+      ],
+      "hints": [],
+      "clues": []
+    },
+    "cabinet": {
+      "type": "levers",
+      "title": {
+        "id": "ch3.cabinet.xsoi",
+        "ru": "Шкаф с рычагами"
+      },
+      "prompt": {
+        "id": "ch3.cabinet.vcuw",
+        "ru": "Выставь рычаги по нарисованной схеме."
+      },
+      "closeup": null,
+      "params": {
+        "parts": 4,
+        "positions": 2,
+        "couples": [
+          [
+            1
+          ],
+          [
+            2
+          ],
+          [
+            3
+          ],
+          []
+        ],
+        "target": [
+          1,
+          1,
+          1,
+          0
+        ],
+        "rects": [
+          [
+            100,
+            900,
+            190,
+            300
+          ],
+          [
+            330,
+            900,
+            190,
+            300
+          ],
+          [
+            560,
+            900,
+            190,
+            300
+          ],
+          [
+            790,
+            900,
+            190,
+            300
+          ]
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "hints": [
+        {
+          "id": "ch3.cabinet.pdcf",
+          "ru": "Рычаг тянет за собой соседа: один бросок считается за два."
+        },
+        {
+          "id": "ch3.cabinet.acbl",
+          "ru": "Бросай рычаги по одному: [moves]."
+        }
+      ],
+      "clues": []
+    },
+    "dial": {
+      "type": "setting",
+      "title": {
+        "id": "ch3.dial.tdne",
+        "ru": "Настройка рации"
+      },
+      "prompt": {
+        "id": "ch3.dial.onnp",
+        "ru": "Выстави ручки приёмника — волна, громкость, тон — и потяни рычаг."
+      },
+      "closeup": null,
+      "params": {
+        "parts": 3,
+        "positions": 4,
+        "rects": [
+          [
+            110,
+            900,
+            190,
+            300
+          ],
+          [
+            340,
+            900,
+            190,
+            300
+          ],
+          [
+            570,
+            900,
+            190,
+            300
+          ]
+        ],
+        "pull": [
+          800,
+          900,
+          190,
+          300
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        2,
+        0,
+        3
+      ],
+      "hints": [],
+      "clues": [
+        {
+          "doc": "log"
+        }
+      ]
+    },
+    "fog_bells": {
+      "type": "sequence",
+      "title": {
+        "id": "ch3.fog_bells.cs5a",
+        "ru": "Туманные колокола"
+      },
+      "prompt": {
+        "id": "ch3.fog_bells.z3mg",
+        "ru": "Повтори порядок, который показывают колокола."
+      },
+      "closeup": null,
+      "params": {
+        "parts": 4,
+        "order": [
+          0,
+          2,
+          1,
+          3
+        ],
+        "rects": [
+          [
+            85,
+            900,
+            150,
+            300
+          ],
+          [
+            275,
+            900,
+            150,
+            300
+          ],
+          [
+            465,
+            900,
+            150,
+            300
+          ],
+          [
+            655,
+            900,
+            150,
+            300
+          ]
+        ],
+        "replay": [
+          845,
+          900,
+          150,
+          300
+        ]
+      },
+      "maxAttempts": 3,
+      "giveUp": false,
+      "solution": [
+        0,
+        2,
+        1,
+        3
+      ],
+      "hints": [],
+      "clues": []
+    },
+    "shrine_bells": {
+      "type": "ritual",
+      "title": {
+        "id": "ch3.shrine_bells.eaiw",
+        "ru": "Колокола у лампы"
+      },
+      "prompt": {
+        "id": "ch3.shrine_bells.f5n4",
+        "ru": "Нажми колокола в том порядке, о котором поёт смотритель."
+      },
+      "closeup": null,
+      "params": {
+        "parts": 4,
+        "length": 4,
+        "rects": [
+          [
+            100,
+            900,
+            190,
+            300
+          ],
+          [
+            330,
+            900,
+            190,
+            300
+          ],
+          [
+            560,
+            900,
+            190,
+            300
+          ],
+          [
+            790,
+            900,
+            190,
+            300
+          ]
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        2,
+        0,
+        3,
+        1
+      ],
+      "hints": [],
+      "clues": [
+        {
+          "doc": "song"
+        }
+      ]
+    }
+  },
+  "sections": {
+    "beacon": {
+      "start": "tower",
+      "bgm": "storm",
+      "rooms": {
+        "tower": {
+          "bg": "lighthouse",
+          "title": {
+            "id": "ch3.beacon.3eu5",
+            "ru": "Площадка под лампой"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "leave",
+              "kind": "exit",
+              "rect": [
+                420,
+                200,
+                240,
+                240
+              ],
+              "label": {
+                "id": "ch3.beacon.1dkt",
+                "ru": "Спуститься к рации"
+              },
+              "to": {
+                "story": "beacon_out"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "fuse",
+              "kind": "take",
+              "rect": [
+                120,
+                620,
+                220,
+                220
+              ],
+              "label": {
+                "id": "ch3.beacon.sxqf",
+                "ru": "Предохранитель в щитке"
+              },
+              "gives": {
+                "item": "fuse"
+              },
+              "prop": null
+            },
+            {
+              "id": "fuse_box",
+              "kind": "object",
+              "rect": [
+                700,
+                600,
+                280,
+                280
+              ],
+              "label": {
+                "id": "ch3.beacon.339t",
+                "ru": "Щиток лампы"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [
+                  {
+                    "accepts": "fuse"
+                  }
+                ],
+                "puzzle": "fuse_box",
+                "locked": {
+                  "id": "ch3.beacon.ky8p",
+                  "ru": "В щитке пустое гнездо: нужен предохранитель."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "chart",
+              "kind": "object",
+              "rect": [
+                400,
+                980,
+                300,
+                300
+              ],
+              "label": {
+                "id": "ch3.beacon.ufse",
+                "ru": "Таблица сигналов"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "chart",
+                "locked": {
+                  "id": "ch3.beacon.x8nn",
+                  "ru": "Таблица заполнена наполовину."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "to_lamp",
+              "kind": "exit",
+              "rect": [
+                120,
+                1400,
+                260,
+                300
+              ],
+              "label": {
+                "id": "ch3.beacon.4rsx",
+                "ru": "В ламповую"
+              },
+              "to": {
+                "room": "lamp_room"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "to_gallery",
+              "kind": "exit",
+              "rect": [
+                700,
+                1400,
+                260,
+                300
+              ],
+              "label": {
+                "id": "ch3.beacon.td2i",
+                "ru": "На галерею"
+              },
+              "to": {
+                "room": "fog_gallery"
+              },
+              "lock": null,
+              "sfx": "steps"
+            }
+          ]
+        },
+        "lamp_room": {
+          "bg": "lamp_room",
+          "title": {
+            "id": "ch3.beacon.m832",
+            "ru": "Ламповая"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "to_tower",
+              "kind": "exit",
+              "rect": [
+                120,
+                1400,
+                260,
+                300
+              ],
+              "label": {
+                "id": "ch3.beacon.aapt",
+                "ru": "На площадку"
+              },
+              "to": {
+                "room": "tower"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "to_cabinet",
+              "kind": "exit",
+              "rect": [
+                400,
+                700,
+                260,
+                260
+              ],
+              "label": {
+                "id": "ch3.beacon.krur",
+                "ru": "Шкаф с рычагами"
+              },
+              "to": {
+                "room": "cabinet_view"
+              },
+              "lock": null,
+              "sfx": null
+            },
+            {
+              "id": "to_radio",
+              "kind": "exit",
+              "rect": [
+                720,
+                700,
+                260,
+                260
+              ],
+              "label": {
+                "id": "ch3.beacon.ruli",
+                "ru": "Рация"
+              },
+              "to": {
+                "room": "radio_view"
+              },
+              "lock": null,
+              "sfx": null
+            },
+            {
+              "id": "log",
+              "kind": "take",
+              "rect": [
+                400,
+                1100,
+                280,
+                200
+              ],
+              "label": {
+                "id": "ch3.beacon.bg5d",
+                "ru": "Страница журнала"
+              },
+              "gives": {
+                "doc": "log"
+              },
+              "prop": "note"
+            }
+          ]
+        },
+        "cabinet_view": {
+          "bg": "lamp_room",
+          "title": {
+            "id": "ch3.beacon.p3o8",
+            "ru": "Шкаф с рычагами"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "cabinet",
+              "kind": "object",
+              "rect": [
+                80,
+                760,
+                920,
+                460
+              ],
+              "label": {
+                "id": "ch3.beacon.n4cr",
+                "ru": "Рычаги"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "cabinet",
+                "locked": {
+                  "id": "ch3.beacon.ja6g",
+                  "ru": "Рычаги стоят по схеме, а дверца не поддаётся."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "plate",
+              "kind": "look",
+              "rect": [
+                400,
+                1260,
+                280,
+                180
+              ],
+              "label": {
+                "id": "ch3.beacon.ctjt",
+                "ru": "Табличка на дверце"
+              },
+              "look": {
+                "id": "ch3.beacon.zdy2",
+                "ru": "«Не тяни рычаг, пока не посмотришь на схему»."
+              },
+              "then": []
+            }
+          ],
+          "view": {
+            "of": "lamp_room"
+          },
+          "device": "cabinet",
+          "decor": [
+            {
+              "id": "lever_0",
+              "prop": "lever_down",
+              "rect": [
+                100,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "up": {
+                  "prop": "lever_up"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "cabinet",
+                      "index": 0,
+                      "is": 1
+                    }
+                  },
+                  "state": "up"
+                }
+              ]
+            },
+            {
+              "id": "lever_1",
+              "prop": "lever_down",
+              "rect": [
+                330,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "up": {
+                  "prop": "lever_up"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "cabinet",
+                      "index": 1,
+                      "is": 1
+                    }
+                  },
+                  "state": "up"
+                }
+              ]
+            },
+            {
+              "id": "lever_2",
+              "prop": "lever_down",
+              "rect": [
+                560,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "up": {
+                  "prop": "lever_up"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "cabinet",
+                      "index": 2,
+                      "is": 1
+                    }
+                  },
+                  "state": "up"
+                }
+              ]
+            },
+            {
+              "id": "lever_3",
+              "prop": "lever_down",
+              "rect": [
+                790,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "up": {
+                  "prop": "lever_up"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "cabinet",
+                      "index": 3,
+                      "is": 1
+                    }
+                  },
+                  "state": "up"
+                }
+              ]
+            }
+          ]
+        },
+        "radio_view": {
+          "bg": "lamp_room",
+          "title": {
+            "id": "ch3.beacon.0tpb",
+            "ru": "Рация"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "dial",
+              "kind": "object",
+              "rect": [
+                80,
+                760,
+                920,
+                460
+              ],
+              "label": {
+                "id": "ch3.beacon.v3uo",
+                "ru": "Ручки приёмника"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "dial",
+                "locked": {
+                  "id": "ch3.beacon.6jjy",
+                  "ru": "Приёмник молчит: ручки стоят не по схеме."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "plate",
+              "kind": "look",
+              "rect": [
+                400,
+                1260,
+                280,
+                180
+              ],
+              "label": {
+                "id": "ch3.beacon.jeez",
+                "ru": "Наклейка на корпусе"
+              },
+              "look": {
+                "id": "ch3.beacon.gb12",
+                "ru": "«Три ручки: волна, громкость, тон. Тяни рычаг, когда выставишь»."
+              },
+              "then": []
+            }
+          ],
+          "view": {
+            "of": "lamp_room"
+          },
+          "device": "dial",
+          "decor": [
+            {
+              "id": "knob_0",
+              "prop": "dial_mark",
+              "rect": [
+                110,
+                900,
+                190,
+                300
+              ],
+              "z": 1
+            },
+            {
+              "id": "knob_1",
+              "prop": "dial_mark",
+              "rect": [
+                340,
+                900,
+                190,
+                300
+              ],
+              "z": 1
+            },
+            {
+              "id": "knob_2",
+              "prop": "dial_mark",
+              "rect": [
+                570,
+                900,
+                190,
+                300
+              ],
+              "z": 1
+            }
+          ]
+        },
+        "fog_gallery": {
+          "bg": "fog_gallery",
+          "title": {
+            "id": "ch3.beacon.gkdd",
+            "ru": "Туманная галерея"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "to_tower",
+              "kind": "exit",
+              "rect": [
+                120,
+                1400,
+                260,
+                300
+              ],
+              "label": {
+                "id": "ch3.beacon.db30",
+                "ru": "На площадку"
+              },
+              "to": {
+                "room": "tower"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "to_fog",
+              "kind": "exit",
+              "rect": [
+                400,
+                700,
+                260,
+                260
+              ],
+              "label": {
+                "id": "ch3.beacon.9gsl",
+                "ru": "Туманные колокола"
+              },
+              "to": {
+                "room": "fog_view"
+              },
+              "lock": null,
+              "sfx": null
+            },
+            {
+              "id": "to_shrine",
+              "kind": "exit",
+              "rect": [
+                720,
+                700,
+                260,
+                260
+              ],
+              "label": {
+                "id": "ch3.beacon.85ya",
+                "ru": "Колокола у лампы"
+              },
+              "to": {
+                "room": "shrine_view"
+              },
+              "lock": null,
+              "sfx": null
+            },
+            {
+              "id": "song",
+              "kind": "take",
+              "rect": [
+                400,
+                1100,
+                280,
+                200
+              ],
+              "label": {
+                "id": "ch3.beacon.km1w",
+                "ru": "Тетрадь смотрителя"
+              },
+              "gives": {
+                "doc": "song"
+              },
+              "prop": "note"
+            }
+          ]
+        },
+        "fog_view": {
+          "bg": "fog_gallery",
+          "title": {
+            "id": "ch3.beacon.53tn",
+            "ru": "Туманные колокола"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "fog_bells",
+              "kind": "object",
+              "rect": [
+                80,
+                760,
+                920,
+                460
+              ],
+              "label": {
+                "id": "ch3.beacon.wjut",
+                "ru": "Колокола"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "fog_bells",
+                "locked": {
+                  "id": "ch3.beacon.hl2q",
+                  "ru": "Колокола ждут сигнала."
+                },
+                "onOpen": [],
+                "onFail": [
+                  {
+                    "story": "fog_bells_jammed"
+                  }
+                ]
+              },
+              "then": []
+            },
+            {
+              "id": "plate",
+              "kind": "look",
+              "rect": [
+                400,
+                1260,
+                280,
+                180
+              ],
+              "label": {
+                "id": "ch3.beacon.q1un",
+                "ru": "Табличка на раме"
+              },
+              "look": {
+                "id": "ch3.beacon.58vi",
+                "ru": "«Повтори порядок. Собьёшься трижды — заклинит»."
+              },
+              "then": []
+            }
+          ],
+          "view": {
+            "of": "fog_gallery"
+          },
+          "device": "fog_bells",
+          "decor": [
+            {
+              "id": "bell_0",
+              "prop": "bell_lit",
+              "rect": [
+                85,
+                900,
+                150,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "jammed": {
+                  "prop": "bell"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "failed": "fog_bells"
+                  },
+                  "state": "jammed"
+                }
+              ]
+            },
+            {
+              "id": "bell_1",
+              "prop": "bell_lit",
+              "rect": [
+                275,
+                900,
+                150,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "jammed": {
+                  "prop": "bell"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "failed": "fog_bells"
+                  },
+                  "state": "jammed"
+                }
+              ]
+            },
+            {
+              "id": "bell_2",
+              "prop": "bell_lit",
+              "rect": [
+                465,
+                900,
+                150,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "jammed": {
+                  "prop": "bell"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "failed": "fog_bells"
+                  },
+                  "state": "jammed"
+                }
+              ]
+            },
+            {
+              "id": "bell_3",
+              "prop": "bell_lit",
+              "rect": [
+                655,
+                900,
+                150,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "jammed": {
+                  "prop": "bell"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "failed": "fog_bells"
+                  },
+                  "state": "jammed"
+                }
+              ]
+            }
+          ]
+        },
+        "shrine_view": {
+          "bg": "fog_gallery",
+          "title": {
+            "id": "ch3.beacon.kzkd",
+            "ru": "Колокола у лампы"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "shrine_bells",
+              "kind": "object",
+              "rect": [
+                80,
+                760,
+                920,
+                460
+              ],
+              "label": {
+                "id": "ch3.beacon.uw4v",
+                "ru": "Колокола"
+              },
+              "look": null,
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "shrine_bells",
+                "locked": {
+                  "id": "ch3.beacon.teos",
+                  "ru": "Колокола молчат."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "plate",
+              "kind": "look",
+              "rect": [
+                400,
+                1260,
+                280,
+                180
+              ],
+              "label": {
+                "id": "ch3.beacon.ijvx",
+                "ru": "Табличка на раме"
+              },
+              "look": {
+                "id": "ch3.beacon.pfl5",
+                "ru": "«Их порядок поёт смотритель. Слушай»."
+              },
+              "then": []
+            }
+          ],
+          "view": {
+            "of": "fog_gallery"
+          },
+          "device": "shrine_bells",
+          "decor": [
+            {
+              "id": "bell_0",
+              "prop": "bell",
+              "rect": [
+                100,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "lit": {
+                  "prop": "bell_lit"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "shrine_bells",
+                      "index": 1,
+                      "is": 0
+                    }
+                  },
+                  "state": "lit"
+                }
+              ]
+            },
+            {
+              "id": "bell_1",
+              "prop": "bell",
+              "rect": [
+                330,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "lit": {
+                  "prop": "bell_lit"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "shrine_bells",
+                      "index": 3,
+                      "is": 1
+                    }
+                  },
+                  "state": "lit"
+                }
+              ]
+            },
+            {
+              "id": "bell_2",
+              "prop": "bell",
+              "rect": [
+                560,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "lit": {
+                  "prop": "bell_lit"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "shrine_bells",
+                      "index": 0,
+                      "is": 2
+                    }
+                  },
+                  "state": "lit"
+                }
+              ]
+            },
+            {
+              "id": "bell_3",
+              "prop": "bell",
+              "rect": [
+                790,
+                900,
+                190,
+                300
+              ],
+              "z": 1,
+              "states": {
+                "lit": {
+                  "prop": "bell_lit"
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "part": {
+                      "puzzle": "shrine_bells",
+                      "index": 2,
+                      "is": 3
+                    }
+                  },
+                  "state": "lit"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

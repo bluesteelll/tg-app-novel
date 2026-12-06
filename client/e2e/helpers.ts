@@ -431,22 +431,50 @@ export function catalogTitle(id: string): string {
   throw new Error(`catalog.json has no title for ${id}`);
 }
 
-/** What the specs read of `story/ch1/world.json`; the story gate has checked the file's shape. */
-type WorldJson = {
+/** What the specs read of a chapter's `story/<ch>/world.json`; the story gate has checked the file's shape. */
+export type WorldJson = {
   items: Record<string, { name: { ru: string } }>;
-  puzzles: Record<string, { title: { ru: string }; params: { pieces?: string[] }; solution: number[] }>;
-  sections: Record<string, { rooms: Record<string, { hotspots: Array<{ id: string; label: { ru: string } }> }> }>;
+  puzzles: Record<
+    string,
+    {
+      title: { ru: string };
+      params: {
+        pieces?: string[];
+        cols?: number;
+        rows?: number;
+        given?: number[];
+        parts?: number;
+        positions?: number;
+        target?: number[];
+        order?: number[];
+        length?: number;
+      };
+      solution: number[];
+    }
+  >;
+  sections: Record<string, { rooms: Record<string, { hotspots: Array<{ id: string; label: { ru: string }; look?: { ru: string } | null }> }> }>;
 };
 
-/** ch1's world, read in Node only: its solutions never enter the bundle (principle 0). */
-function ch1World(): WorldJson {
+/** A chapter's world, read in Node only: its solutions never enter the bundle (principle 0). */
+export function worldOf(ch: string = 'ch1'): WorldJson {
   // A cast of a repository file the story gate validates; a missing field throws in the readers below.
-  return JSON.parse(readFileSync(path.join(CLIENT_DIR, '..', 'story', 'ch1', 'world.json'), 'utf8')) as WorldJson;
+  return JSON.parse(readFileSync(path.join(CLIENT_DIR, '..', 'story', ch, 'world.json'), 'utf8')) as WorldJson;
+}
+
+/** A room of `w`, in whichever section holds it: a chapter's rooms are named per section. */
+function roomOf(w: WorldJson, room: string): { hotspots: Array<{ id: string; label: { ru: string }; look?: { ru: string } | null }> } | undefined {
+  for (const section of Object.values(w.sections)) {
+    const found = section.rooms[room];
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
 }
 
 /** The demo's solutions: the gate's order and the drawer's code. */
 export function worldSolutions(): { gate: number[]; drawer: number[] } {
-  const w = ch1World();
+  const w = worldOf();
   const of = (id: string): number[] => {
     const p = w.puzzles[id];
     if (p === undefined) {
@@ -457,39 +485,40 @@ export function worldSolutions(): { gate: number[]; drawer: number[] } {
   return { gate: of('gate'), drawer: of('drawer') };
 }
 
-/** A ch1 hotspot's label in Russian: its button's `aria-label`. */
-export function hotspotLabel(room: string, id: string): string {
-  const label = ch1World().sections['manor']?.rooms[room]?.hotspots.find((h) => h.id === id)?.label.ru;
+/** A hotspot's label in Russian: its button's `aria-label`. */
+export function hotspotLabel(room: string, id: string, ch: string = 'ch1'): string {
+  const label = roomOf(worldOf(ch), room)?.hotspots.find((h) => h.id === id)?.label.ru;
   if (label === undefined) {
     throw new Error(`world.json has no hotspot ${room}.${id}`);
   }
   return label;
 }
 
-/** A ch1 item's name in Russian. */
-export function itemName(id: string): string {
-  const name = ch1World().items[id]?.name.ru;
+/** An item's name in Russian. */
+export function itemName(id: string, ch: string = 'ch1'): string {
+  const name = worldOf(ch).items[id]?.name.ru;
   if (name === undefined) {
     throw new Error(`world.json has no item ${id}`);
   }
   return name;
 }
 
-/** A ch1 puzzle's title in Russian: its frame's heading. */
-export function puzzleTitle(id: string): string {
-  const title = ch1World().puzzles[id]?.title.ru;
+/** A puzzle's title in Russian: its frame's heading. */
+export function puzzleTitle(id: string, ch: string = 'ch1'): string {
+  const title = worldOf(ch).puzzles[id]?.title.ru;
   if (title === undefined) {
     throw new Error(`world.json has no puzzle ${id}`);
   }
   return title;
 }
 
-/** A ch1 hotspot's button, found by its label. */
-export const hotspot = (page: Page, room: string, id: string): Locator =>
-  page.getByRole('button', { name: hotspotLabel(room, id), exact: true });
+/** A hotspot's button, found by its label. */
+export const hotspot = (page: Page, room: string, id: string, ch: string = 'ch1'): Locator =>
+  page.getByRole('button', { name: hotspotLabel(room, id, ch), exact: true });
 
 /** The open puzzle's frame (PuzzleHost's labelled section). */
-export const puzzleFrame = (page: Page, id: string): Locator => page.getByRole('region', { name: puzzleTitle(id), exact: true });
+export const puzzleFrame = (page: Page, id: string, ch: string = 'ch1'): Locator =>
+  page.getByRole('region', { name: puzzleTitle(id, ch), exact: true });
 
 /**
  * The scene at rest: no load and no transition, on two reads 100 ms apart. A room's hotspots show while its
@@ -520,23 +549,23 @@ export async function atRest(page: Page): Promise<void> {
 }
 
 /** Taps a hotspot of the current room once the scene is at rest; a room change, a take or a lock answers on screen. */
-export async function tapHotspot(page: Page, room: string, id: string): Promise<void> {
-  const h = hotspot(page, room, id);
+export async function tapHotspot(page: Page, room: string, id: string, ch: string = 'ch1'): Promise<void> {
+  const h = hotspot(page, room, id, ch);
   await expect(h).toBeVisible({ timeout: STEP_MS });
   await atRest(page);
   await h.tap();
 }
 
 /** An exit, then the next room's own exit button. */
-export async function walk(page: Page, room: string, exit: string, to: string, toExit: string): Promise<void> {
-  await tapHotspot(page, room, exit);
-  await expect(hotspot(page, to, toExit)).toBeVisible({ timeout: STEP_MS });
+export async function walk(page: Page, room: string, exit: string, to: string, toExit: string, ch: string = 'ch1'): Promise<void> {
+  await tapHotspot(page, room, exit, ch);
+  await expect(hotspot(page, to, toExit, ch)).toBeVisible({ timeout: STEP_MS });
 }
 
 /** A `take`: its button goes with the prop. */
-export async function take(page: Page, room: string, id: string): Promise<void> {
-  await tapHotspot(page, room, id);
-  await expect(hotspot(page, room, id)).toBeHidden({ timeout: STEP_MS });
+export async function take(page: Page, room: string, id: string, ch: string = 'ch1'): Promise<void> {
+  await tapHotspot(page, room, id, ch);
+  await expect(hotspot(page, room, id, ch)).toBeHidden({ timeout: STEP_MS });
 }
 
 /** The code lock: each dial stepped up to its digit, then Try; the frame closes once solved. */
@@ -562,7 +591,7 @@ async function solveCode(page: Page, puzzle: string, code: readonly number[]): P
 export async function arrangeOrder(page: Page, puzzle: string, order: readonly number[]): Promise<void> {
   const frame = puzzleFrame(page, puzzle);
   await expect(frame).toBeVisible({ timeout: STEP_MS });
-  const pieces = ch1World().puzzles[puzzle]?.params.pieces ?? [];
+  const pieces = worldOf().puzzles[puzzle]?.params.pieces ?? [];
   const want = order.map((i) => itemName(pieces[i] ?? ''));
   const slots = frame.locator('.slots button');
   await expect(slots).toHaveCount(want.length);
@@ -591,6 +620,21 @@ export async function enterManor(page: Page, picks: Readonly<Record<string, numb
   await reachLine(page, 'ch1.manor_arrive.a008', picks);
   await page.locator('.dialogue .tap').tap();
   await expect(hotspot(page, 'hall', 'to_study'), 'the hotspot layer').toBeVisible({ timeout: STEP_MS });
+}
+
+/**
+ * From the tide's first line into ch3's explore section (`# explore: beacon`): the lamp's platform shows its hotspots. The
+ * picks take the lighthouse at the shore and the lamp at the stairs (the stairs' first option stays with the radio).
+ *
+ * The section is one, so this stops at the room the story yields into. Were it split along the plan's seam (`beacon` for
+ * the tower and the lamp room, `beacon_top` for the gallery, with the leave knot `beacon_climb` named by `beacon`'s exit
+ * hotspot), the walk would go on: tap `beacon`'s exit into the gallery, tap through `beacon_climb`, and only then wait
+ * for the first room of the section the story yields into.
+ */
+export async function enterBeacon(page: Page): Promise<void> {
+  await reachLine(page, 'ch3.beacon_enter.gzps', { 'ch3.shore.c001': 1, 'ch3.lighthouse_stairs.z5i9': 1 });
+  await page.locator('.dialogue .tap').tap();
+  await expect(hotspot(page, 'tower', 'to_lamp', 'ch3'), 'the hotspot layer').toBeVisible({ timeout: STEP_MS });
 }
 
 /**
