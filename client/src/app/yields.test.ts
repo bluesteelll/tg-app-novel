@@ -38,11 +38,41 @@ import type { CueStageProps } from '../ui/state.svelte.ts';
 import { decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { DecodeOptions } from '../world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
-import type { WaitRow } from '../requests.test.ts';
-import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, coreCue, createYields, heldBy } from './yields.ts';
+import type { UnheldRow, WaitRow } from '../requests.test.ts';
+import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, createYields, heldBy } from './yields.ts';
 import type { ExploreChunk, LazyChunks, Yields, YieldsHost } from './yields.ts';
-import * as yieldsModule from './yields.ts';
-import yieldsSource from './yields.ts?raw';
+import { coreCue } from './yield-runtime.ts';
+import * as runtimeModule from './yield-runtime.ts';
+import runtimeSource from './yield-runtime.ts?raw';
+
+/**
+ * The runtime chunk's factory: the real one, or a test's stand-in (lever Y: the facade's contract is what it answers
+ * before the chunk lands and what it delegates once it has, so a few cases read the delegation on a recorder). `load`
+ * holds the chunk's own request pending (RULING 144's proof case) and `loads` counts the requests that reached it.
+ */
+const runtimeGate = vi.hoisted(() => ({
+  create: null as null | ((h: YieldsHost, seed: WorldState) => Yields),
+  load: null as null | Promise<void>,
+  loads: 0,
+}));
+/** The chunk's own request: counted, and held while `runtimeGate.load` is set. */
+async function chunkRequest(): Promise<void> {
+  runtimeGate.loads += 1;
+  if (runtimeGate.load !== null) {
+    await runtimeGate.load;
+  }
+}
+/** The chunk's exports as the facade's `import()` receives them: the real ones, its factory through the gate. */
+function gatedRuntime(real: typeof import('./yield-runtime.ts')): typeof import('./yield-runtime.ts') {
+  return {
+    ...real,
+    createYieldRuntime: (h: YieldsHost, seed: WorldState): Yields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed),
+  };
+}
+vi.mock('./yield-runtime.ts', async (importOriginal) => {
+  await chunkRequest();
+  return gatedRuntime(await importOriginal<typeof import('./yield-runtime.ts')>());
+});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixtures: a world in the source format (decoded and stamped, as controller.test.ts does) and its chapter
@@ -474,11 +504,21 @@ function rig(o: RigOptions = {}) {
   };
 }
 
-/** Lets the promise callbacks queued so far run. */
+/** Lets the promise callbacks queued so far run, the facade's chunk import (lever Y) with them. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 30; i += 1) {
     await Promise.resolve();
   }
+  await import('./yield-runtime.ts'); // a facade request in flight lands with this one; its queue drains below
+  for (let i = 0; i < 30; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+/** The facade's chunk import has landed and its queue has drained. */
+async function runtimeLive(): Promise<void> {
+  await import('./yield-runtime.ts');
+  await settle();
 }
 
 /** The rooms of the manor section, entered from its yield. */
@@ -713,12 +753,16 @@ test('yields: the root-back returns after a notice', async () => {
   r.yields.dispose();
 });
 
-test('yields: lazy chunks are prefetched after the first line', () => {
+test('yields: lazy chunks are prefetched after the first line', async () => {
+  // Lever Y: the facade requests its own chunk at `lineShown` and replays the body's prefetch once it lands, so the
+  // families are warmed one import later than before - never before the runtime, and still once per chapter.
   const r = rig();
   expect([r.calls.explore, r.calls.host]).toEqual([0, 0]);
   r.yields.lineShown();
+  await settle();
   expect([r.calls.explore, r.calls.host]).toEqual([1, 1]);
   r.yields.lineShown(); // once per chapter
+  await settle();
   expect([r.calls.explore, r.calls.host]).toEqual([1, 1]);
   r.yields.dispose();
 });
@@ -893,7 +937,10 @@ test('yields: the cue stage loads before a section or a puzzle opens', async () 
 
 test("yields: the scene role gets the session's cue subscription once", async () => {
   const r = rig({ world: cueWorld() });
-  // Right after the bus exists: before any step of the session.
+  // Right after the bus exists: before any step of the session (lever Y: the bus is made when the runtime's chunk
+  // lands, so the first trigger's chunk is all it takes).
+  r.yields.lineShown();
+  await settle();
   expect(r.sceneCalls()).toBe(1);
   await inHall(r);
   r.yields.layer.ontap(key('hall.medal')); // a take: a cue and a batch
@@ -1916,10 +1963,12 @@ test('yields: a resume onto a yield prefetches its chunks', async () => {
   // A resume onto a story line: its first line prefetches, as a fresh start's does.
   r.yields.restore(EMPTY_WORLD_STATE, null, null);
   expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([0, 0, 0]);
-  // A resume onto a yield shows no line first: the yield's chunks and the stage are requested at once.
+  // A resume onto a yield shows no line first: the yield's chunks and the stage are requested at once. Lever Y: the
+  // facade requests its own chunk and queues the restore; the replay's `prefetch` warms the families.
   r.yields.restore(EMPTY_WORLD_STATE, null, { kind: 'explore', section: MANOR });
-  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([1, 1, 1]);
+  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([0, 0, 0]);
   await settle();
+  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([1, 1, 1]);
   expect(r.vm.cueStage?.component).toBe(STAGE);
   r.yields.dispose();
 });
@@ -1927,8 +1976,9 @@ test('yields: a resume onto a yield prefetches its chunks', async () => {
 test('yields: a yield step prefetches its chunks ahead of its transition', async () => {
   const r = rig();
   r.yields.ahead({ kind: 'puzzle', puzzle: DRAWER, then: AFTER });
-  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([1, 1, 1]);
+  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([0, 0, 0]); // lever Y: the facade warms no family itself
   await settle();
+  expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([1, 1, 1]); // the replay's `prefetch`
   // Once per chapter; the stage, once in, stays for the session.
   r.yields.ahead({ kind: 'explore', section: MANOR });
   r.yields.lineShown();
@@ -2785,11 +2835,11 @@ test('yields: the host hears every change of the shown frame', async () => {
 });
 
 test('yields: every attempt starts through post', () => {
-  // The one attempt starter (per-player R-E28): `session.attempt(` occurs once in yields.ts, inside `const post`.
-  const sites = [...yieldsSource.matchAll(/\.session\.attempt\(/g)].map((m) => m.index);
+  // The one attempt starter (per-player R-E28): `session.attempt(` occurs once in the runtime, inside `const post`.
+  const sites = [...runtimeSource.matchAll(/\.session\.attempt\(/g)].map((m) => m.index);
   expect(sites).toHaveLength(1);
-  const start = yieldsSource.indexOf('  const post = ');
-  const end = yieldsSource.indexOf('\n  };\n', start);
+  const start = runtimeSource.indexOf('  const post = ');
+  const end = runtimeSource.indexOf('\n  };\n', start);
   expect(start).toBeGreaterThan(-1);
   expect(sites[0]).toBeGreaterThan(start);
   expect(sites[0]).toBeLessThan(end);
@@ -3311,10 +3361,10 @@ test('yields: a Hint tap while the ladder is busy only shows the ladder', async 
 
 test('yields: the ladder has one writer', () => {
   // Engine plan §8.1: every write of `puzzle.ladder` goes through `setLadder`, which emits its hold's edges.
-  const writes = [...yieldsSource.matchAll(/\bpuzzle\.ladder = /g)].map((m) => m.index);
+  const writes = [...runtimeSource.matchAll(/\bpuzzle\.ladder = /g)].map((m) => m.index);
   expect(writes).toHaveLength(1);
-  const start = yieldsSource.indexOf('  const setLadder = ');
-  const end = yieldsSource.indexOf('\n  };\n', start);
+  const start = runtimeSource.indexOf('  const setLadder = ');
+  const end = runtimeSource.indexOf('\n  };\n', start);
   expect([start > -1, writes.every((i) => i > start && i < end)]).toEqual([true, true]);
 });
 
@@ -4217,6 +4267,60 @@ test('yields: every wait of the views holds a motion', async () => {
   }
 });
 
+type UnheldCase = (row: string) => Promise<void>;
+
+/** Lets the facade's chunk request reach its loader, which stays pending: nothing can land while it waits. */
+async function chunkRequested(): Promise<void> {
+  for (let i = 0; i < 100 && runtimeGate.loads === 0; i += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/** One case per `UnheldRow` (tsc keeps the table and the rows equal): no wait-cue while the request runs. */
+const UNHELD_CASES: { readonly [R in UnheldRow]: UnheldCase } = {
+  // The facade's own chunk request (lever Y, RULING 144): the step transition covers it, and the session's bus is
+  // created inside the runtime, so no cue of any kind can exist between the trigger and the landing; the yield's holds
+  // begin only once the runtime has landed. A hold emitted in that window fails this case.
+  'app/yields.ts loadRuntime import()': async (row) => {
+    const chunks = chunkQueue<Result<ExploreChunk, ChunkError>>();
+    const gate = deferred<void>();
+    runtimeGate.load = gate.promise;
+    runtimeGate.loads = 0;
+    // The registered factory again: it invalidates the chunk's cached module, so the facade's request runs the loader.
+    vi.doMock('./yield-runtime.ts', async (importOriginal) => {
+      await chunkRequest();
+      return gatedRuntime(await importOriginal<typeof import('./yield-runtime.ts')>());
+    });
+    try {
+      const r = rig({ world: cueWorld(), loaders: { explore: chunks.loader } });
+      void r.yields.onYield({ kind: 'explore', section: MANOR }); // the trigger: the facade requests its chunk
+      await chunkRequested();
+      // (i) the request happened inside this window, and its loader is still pending.
+      expect(runtimeGate.loads, `${row}: the chunk request ran the loader`).toBe(1);
+      // (ii) no wait-cue of any kind from the trigger to the landing: no bus exists, so nothing can carry one.
+      expect([r.sceneCalls(), r.cues], `${row}: no cue while the chunk is pending`).toEqual([0, []]);
+      expect(
+        [r.calls.explore, r.calls.host, r.log.filter((l) => l.startsWith('apply:')), r.explore.layer],
+        `${row}: the yield has not run`,
+      ).toEqual([0, 0, [], null]);
+      // (iii) the landing: the holds appear as before, which proves the observation itself works.
+      await script(row, r, [
+        ['the runtime chunk lands: the yield\'s hold', () => gate.resolve(), ['+room']],
+        ['the explore chunk, then the first room batch', () => chunks.land({ ok: true, value: { create: createExploreController, layer: LAYER } }), ['-room', '+room', '-room']],
+      ]);
+      r.yields.dispose();
+    } finally {
+      runtimeGate.load = null;
+    }
+  },
+};
+
+test('yields: every unheld request of the views holds no motion', async () => {
+  for (const [row, run] of Object.entries(UNHELD_CASES)) {
+    await run(row);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // GM8h: a device drawn inside its view room (engine plan §7.5 "Host", "Lifecycle", "Working state", "Full commit",
 // "Posting per reply kind", "Demonstration", "Attempts"). No registered type is a view before GM8a
@@ -4646,7 +4750,7 @@ test("yields: the cue subject table is motions.ts's box rows", () => {
   // `box` row of the stage's motion table, which the engine may not import. Read through the namespace, so a missing
   // export fails here by assertion. Every fact and module key, under the default cause and each `byCause` variant: the
   // subject is the cue's hotspot exactly when its motion lands on `box`. No other kind of cue has one.
-  expect(typeof yieldsModule.cueSubject).toBe('function');
+  expect(typeof runtimeModule.cueSubject).toBe('function');
   const at = key('hall.box');
   const drift: string[] = [];
   let subjects = 0;
@@ -4664,7 +4768,7 @@ test("yields: the cue subject table is motions.ts's box rows", () => {
     cues.forEach(([name, c], i) => {
       const box = motionOf(c).target === 'box';
       subjects += box && i === 0 ? 1 : 0; // the default row (`tap`), not a variant
-      if (yieldsModule.cueSubject(c) !== (box ? at : null)) {
+      if (runtimeModule.cueSubject(c) !== (box ? at : null)) {
         drift.push(name);
       }
     });
@@ -4675,7 +4779,7 @@ test("yields: the cue subject table is motions.ts's box rows", () => {
     { kind: 'ui-state', name: 'waiting', panel: null, item: null },
     { kind: 'puzzle', puzzle: DRAWER, name: 'input', index: 0 },
   ];
-  expect([drift, others.map((c) => yieldsModule.cueSubject(c))]).toEqual([[], [null, null, null, null]]);
+  expect([drift, others.map((c) => runtimeModule.cueSubject(c))]).toEqual([[], [null, null, null, null]]);
   // The floor: the table's 24 box rows were seen, and its three `byCause` variants.
   expect([subjects, variants]).toEqual([24, 3]);
 });
@@ -5673,6 +5777,258 @@ test('yields: the first input stops the demonstration and a wrong one replays it
   r.yields.dispose();
 });
 
+// ---------------------------------------------------------------------------------------------------------------
+// Lever Y: the facade's pre-load contract (cut_r2.md §1.5). `createYields` is a deferred delegate: until the runtime
+// chunk lands it answers from a world mirror and an order-preserving queue, and it requests that chunk only at the
+// four triggers (the first `ahead`, `onYield`, `lineShown`, `restore(at !== null)`). A dynamic `import()` never
+// settles in the caller's turn, so every assertion made right after a trigger is made before the runtime resolves.
+
+/** A recorder standing in for the runtime chunk: every call it takes, in order, and the world it was seeded with. */
+function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; create: (h: YieldsHost, seed: WorldState) => Yields } {
+  const calls: string[] = [];
+  let seeded: WorldState | null = null;
+  const yields: Yields = {
+    ahead: (y) => calls.push(`ahead:${y.kind}`),
+    onYield: async (y) => {
+      calls.push(`onYield:${y.kind}`);
+    },
+    lineShown: () => calls.push('lineShown'),
+    world: () => EMPTY_WORLD_STATE,
+    roomFor: () => null,
+    restore: (_w, reset, at) => calls.push(`restore:${reset ?? '-'}:${at?.kind ?? '-'}`),
+    chapterChanged: () => calls.push('chapterChanged'),
+    rootShown: () => calls.push('rootShown'),
+    screensChanged: () => calls.push('screensChanged'),
+    relabel: () => calls.push('relabel'),
+    disposePuzzle: () => calls.push('disposePuzzle'),
+    dispose: () => calls.push('dispose'),
+    presence: () => ({ explore: false, puzzle: false }),
+    layer: {
+      ontap: (k) => calls.push(`ontap:${k}`),
+      oninventory: () => calls.push('oninventory'),
+      onreveal: () => calls.push('onreveal'),
+      onread: (doc) => calls.push(`onread:${doc}`),
+      oninsert: (k, item) => calls.push(`oninsert:${k}:${item}`),
+      onclose: () => calls.push('onclose'),
+      onselect: (item) => calls.push(`onselect:${item}`),
+      ondeselect: () => calls.push('ondeselect'),
+      onuse: (item, target) => calls.push(`onuse:${item}:${target}`),
+      oncombine: (a, b) => calls.push(`oncombine:${a}:${b}`),
+      onleaveview: () => calls.push('onleaveview'),
+    },
+    host: {
+      item: (id) => {
+        calls.push(`item:${id}`);
+        return null;
+      },
+      onchange: () => calls.push('onchange'),
+      ontry: () => calls.push('ontry'),
+      ongiveup: () => calls.push('ongiveup'),
+      onhint: () => calls.push('onhint'),
+      onretry: () => calls.push('onretry'),
+      onusehint: (tier) => calls.push(`onusehint:${tier}`),
+      ongetmore: () => calls.push('ongetmore'),
+      oncue: () => calls.push('oncue'),
+      onreach: () => calls.push('onreach'),
+      onwork: () => calls.push('onwork'),
+      oncommit: () => calls.push('oncommit'),
+      ondemo: () => calls.push('ondemo'),
+      onblocked: () => calls.push('onblocked'),
+    },
+  };
+  return {
+    calls,
+    seeded: () => seeded,
+    create: (_h, seed) => {
+      seeded = seed;
+      return yields;
+    },
+  };
+}
+
+/** The panel cues the session's bus carried, as `name:panel`. */
+const panelCuesOf = (r: Rig): string[] => r.cues.flatMap((e) => (e.cue.kind === 'ui-state' && e.cue.panel !== null ? [`${e.cue.name}:${e.cue.panel}`] : []));
+
+test('the facade requests the runtime chunk at the first ahead and replays its prefetch', async () => {
+  const r = rig();
+  r.yields.ahead({ kind: 'explore', section: MANOR });
+  expect([r.calls.explore, r.calls.host]).toEqual([0, 0]); // pre-load: the facade warms no family itself
+  await runtimeLive();
+  expect([r.calls.explore, r.calls.host]).toEqual([1, 1]); // the replay: the body's prefetch
+  r.yields.dispose();
+});
+
+test('the facade requests the runtime chunk at lineShown', async () => {
+  const r = rig();
+  r.yields.lineShown();
+  expect([r.calls.explore, r.calls.host]).toEqual([0, 0]);
+  await runtimeLive();
+  expect([r.calls.explore, r.calls.host]).toEqual([1, 1]);
+  r.yields.dispose();
+});
+
+test('the facade answers world() with the restored world before the runtime resolves', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig();
+    const w: WorldState = { ...EMPTY_WORLD_STATE, room: 'hall' as RoomId };
+    r.yields.restore(w, null, { kind: 'explore', section: MANOR });
+    expect(r.yields.world()).toBe(w); // the mirror: the very object the resume handed over
+    await runtimeLive();
+    expect(f.seeded()).toBe(w); // and the runtime is seeded with it
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
+test('roomFor answers null before the runtime resolves, as it does before the explore controller exists', async () => {
+  const r = rig({ world: cueWorld() });
+  r.yields.ahead({ kind: 'explore', section: MANOR });
+  expect(r.yields.roomFor('hall' as BgId)).toBeNull();
+  await runtimeLive();
+  expect(r.yields.roomFor('hall' as BgId)).toBeNull(); // the runtime agrees: no controller until a section opens
+  r.yields.dispose();
+});
+
+test('a resume before the chunk resolves keeps the world, the root-back and the area-reset toast', async () => {
+  const r = rig();
+  const w: WorldState = { ...EMPTY_WORLD_STATE, room: 'hall' as RoomId };
+  r.screens.setRootBack(() => undefined);
+  r.explore.inView = true;
+  r.yields.restore(w, MANOR, { kind: 'puzzle', puzzle: DRAWER, then: AFTER });
+  // Today's host writes, at once: the mirror, the cleared root-back, the area-reset toast, and `disposeController`'s
+  // unconditional `explore.inView = false` (the `at?.kind !== 'explore'` path).
+  expect([r.yields.world(), r.vm.screens.backVisible, resetShown(r), r.explore.inView]).toEqual([w, false, true, false]);
+  await runtimeLive();
+  expect(r.vm.toasts.filter((e) => e.key === 'area_reset')).toHaveLength(1); // the replay passes `reset` as null
+  r.yields.dispose();
+});
+
+test('the facade answers world() with the empty world after chapterChanged before the runtime resolves', async () => {
+  const r = rig();
+  const w: WorldState = { ...EMPTY_WORLD_STATE, room: 'hall' as RoomId };
+  r.yields.restore(w, null, null);
+  r.explore.inView = true;
+  r.yields.chapterChanged();
+  expect([r.yields.world(), r.explore.inView, r.explore.layer]).toEqual([EMPTY_WORLD_STATE, false, null]);
+  await runtimeLive();
+  r.yields.dispose();
+});
+
+test('rootShown before the runtime resolves clears the root-back and is not replayed', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig();
+    r.screens.setRootBack(() => undefined);
+    expect(r.vm.screens.backVisible).toBe(true);
+    r.yields.rootShown();
+    expect(r.vm.screens.backVisible).toBe(false); // today's answer: no controller can exist before the runtime
+    r.yields.ahead({ kind: 'explore', section: MANOR });
+    await runtimeLive();
+    // The rig's own screens changes replay in order; `rootShown` is dropped: a replay would re-derive it from a later state.
+    expect(f.calls.filter((c) => c !== 'screensChanged')).toEqual(['ahead:explore']);
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
+test('a screens change before the runtime resolves emits no panel cue', async () => {
+  const r = rig({ world: cueWorld() });
+  const v = r.screens.view();
+  r.yields.ahead({ kind: 'explore', section: MANOR });
+  r.yields.screensChanged({ ...v, overlays: [{ kind: 'inventory' }] });
+  expect(panelCuesOf(r)).toEqual([]); // pre-load: the facade has no bus and emits nothing
+  await runtimeLive();
+  expect(panelCuesOf(r)).toEqual(['panel-open:inventory']); // the replay: the same diff, in queue order
+  r.yields.dispose();
+});
+
+test('relabel before the runtime resolves is a no-op', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig();
+    r.yields.ahead({ kind: 'explore', section: MANOR });
+    r.yields.relabel();
+    await runtimeLive();
+    expect(f.calls).toEqual(['ahead:explore']); // dropped: it could relabel a controller that did not exist at call time
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
+test('disposePuzzle before the runtime resolves leaves nothing queued', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig();
+    r.yields.ahead({ kind: 'explore', section: MANOR });
+    r.yields.disposePuzzle();
+    await runtimeLive();
+    expect(f.calls).toEqual(['ahead:explore']);
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
+test('a session disposed before the chunk resolves leaves no bus, no cue stage slot and no explore oncue', async () => {
+  const r = rig();
+  r.yields.ahead({ kind: 'explore', section: MANOR }); // the chunk is in flight
+  r.yields.dispose(); // the session ends first
+  expect([r.explore.oncue, r.vm.cueStage]).toEqual([undefined, null]);
+  await runtimeLive(); // the chunk lands afterwards: created and disposed at once
+  expect([r.explore.oncue, r.vm.cueStage, r.cues.length, r.explore.layer]).toEqual([undefined, null, 0, null]);
+});
+
+test('presence answers false/false before the runtime resolves', async () => {
+  const r = rig();
+  r.yields.ahead({ kind: 'explore', section: MANOR });
+  expect(r.yields.presence()).toEqual({ explore: false, puzzle: false });
+  await runtimeLive();
+  expect(r.yields.presence()).toEqual({ explore: false, puzzle: false }); // no section and no puzzle is open yet
+  r.yields.dispose();
+});
+
+test('a layer action before the runtime resolves is replayed in order once the chunk is live', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig();
+    r.yields.layer.oninventory();
+    r.yields.layer.onread('letter' as DocId);
+    expect(f.calls).toEqual([]);
+    r.yields.ahead({ kind: 'explore', section: MANOR });
+    await runtimeLive();
+    expect(f.calls).toEqual(['oninventory', 'onread:letter', 'ahead:explore']);
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
+test('the facade answers host.item before the runtime resolves and drops its other callbacks', async () => {
+  const f = fakeRuntime();
+  runtimeGate.create = f.create;
+  try {
+    const r = rig({ world: manorWorld() });
+    r.yields.ahead({ kind: 'explore', section: MANOR });
+    expect(r.yields.host.item('medal' as ItemId)).toEqual({ name: 'Медаль', glyph: 'sun' });
+    r.yields.host.onchange([1]);
+    r.yields.host.ontry();
+    await runtimeLive();
+    expect(f.calls).toEqual(['ahead:explore']); // the other callbacks were dropped, not queued
+    r.yields.dispose();
+  } finally {
+    runtimeGate.create = null;
+  }
+});
+
 test('yields: the demo control plays its first step at once', async () => {
   // §7.5 "Demonstration": the device's own replay control (the UI's `ondemo()`) plays the order from its first step at
   // the tap, with no `DEMO_STEP_MS` lead-in (the open's delay is the frame's appearance, not the control's).
@@ -5961,5 +6317,38 @@ test('yields: a mismatch on a device restarts its work', async () => {
     r.yields.dispose();
   } finally {
     errors.mockRestore();
+  }
+});
+
+test('a failed yield-runtime chunk is never cached and the next trigger imports again', async () => {
+  // RULING 134 (c): the sticky e2e cannot see a second request, so the property is pinned here. The chunk's factory
+  // throws on the first load and stands in on the second: a rejection of `loadRuntime()` either way, which is all the
+  // facade's `request()` and `onYield` see. A facade that cached the failed promise would surface the failure twice
+  // and never land a runtime; one that imports again lands it on the next trigger.
+  const f = fakeRuntime();
+  let loads = 0;
+  runtimeGate.create = (h, seed) => {
+    loads += 1;
+    if (loads === 1) {
+      throw new Error('chunk failed');
+    }
+    return f.create(h, seed);
+  };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const r = rig();
+    await r.yields.onYield({ kind: 'explore', section: MANOR }); // trigger 1: the chunk fails
+    expect([loads, f.calls, r.log.filter((l) => l === 'notice'), errors.mock.calls.map((c) => c[0])]).toEqual([
+      1,
+      [],
+      ['notice'],
+      ['yields: the yield-runtime chunk did not load'],
+    ]);
+    await r.yields.onYield({ kind: 'explore', section: MANOR }); // trigger 2: it imports again and lands
+    expect([loads, f.calls, r.log.filter((l) => l === 'notice'), errors.mock.calls.length]).toEqual([2, ['onYield:explore'], ['notice'], 1]);
+    r.yields.dispose();
+  } finally {
+    errors.mockRestore();
+    runtimeGate.create = null;
   }
 });
