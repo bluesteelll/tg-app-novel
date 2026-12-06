@@ -1385,6 +1385,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         // patch with the one cue (`renewed` when the run changed), or waits for the entry as an open does.
         o.waiting = true;
         settle(o, {}, null);
+        restartFull(o); // E-P12: a re-drawn value starts a full sequence over, so it never waits with nothing to post
         return;
       case 'busy':
         return; // another attempt is in flight: its own reply settles the frame

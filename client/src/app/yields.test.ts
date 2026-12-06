@@ -4870,8 +4870,8 @@ const CHANT = viewType('chant', {
   workFits: (p, w) => w.length <= p.parts && w.every((v) => Number.isInteger(v) && v >= 0 && v < p.parts),
 });
 const CHANT_TYPES: PuzzleTypes = [...DEVICE_TYPES, CHANT];
-/** The device world's knobs: its device's parts, attempt limit and hint tiers, the type registry, its part decor. */
-type DeviceWorldOptions = { parts?: number; maxAttempts?: number | null; hintTiers?: number; types?: PuzzleTypes; decor?: boolean };
+/** The device world's knobs: its device's parts, attempt limit and hint tiers, the type registry, its part decor, and whether the server draws its answer. */
+type DeviceWorldOptions = { parts?: number; maxAttempts?: number | null; hintTiers?: number; types?: PuzzleTypes; decor?: boolean; perPlayer?: boolean };
 const DEV = 'dev' as PuzzleLocalId;
 /** The device hotspot's own rect (GM8h2 D5): apart from every other hotspot's `RECT`, so a box read off the exit taken or
  *  any other button can never pass for the device's. */
@@ -4897,7 +4897,8 @@ function deviceWorld(type: string, o: DeviceWorldOptions = {}): WorldPublic {
     params: { parts },
     maxAttempts,
     giveUp: false,
-    solution: new Array<number>(parts).fill(1),
+    // Exactly one of `solution` / `perPlayer` (the decoder's own rule): the server draws a per-player device's answer.
+    ...(o.perPlayer === true && t === type ? { perPlayer: { positions: null, distinct: false, exclude: [] } } : { solution: new Array<number>(parts).fill(1) }),
     hints: Array.from({ length: o.hintTiers ?? 1 }, (_, i) => txt(`hint ${i + 1}`)),
   });
   const toKnot = (id: string): Json => ({ id, kind: 'exit', rect: RECT, label: txt(id), to: { story: 'after' }, lock: null, sfx: null });
@@ -4937,7 +4938,15 @@ function deviceWorld(type: string, o: DeviceWorldOptions = {}): WorldPublic {
   if (!r.ok) {
     throw new Error(`invariant: the device fixture world decodes: ${JSON.stringify(r.error)}`);
   }
-  return { ...toPublic(r.value), mods: r.value.mods, version: '8888888888888888' };
+  if (o.perPlayer !== true) {
+    return { ...toPublic(r.value), mods: r.value.mods, version: '8888888888888888' };
+  }
+  // A per-player puzzle's answer shape is the DECODER's (world/decode.ts `publicPuzzle`), never the emitted body's.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '8888888888888888' }, { types: o.types ?? DEVICE_TYPES });
+  if (!pub.ok) {
+    throw new Error(`invariant: the per-player device fixture world decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
 }
 
 /** A rig over the device world of `type`, its sessions given `types` (default `DEVICE_TYPES`). */
@@ -6148,6 +6157,29 @@ test('yields: a wrong or offline full sequence restarts from initial', async () 
   await settle();
   expect([r.posted.length, r.puzzle.frame?.line, r.puzzle.frame?.answer, r.yields.world().puzzles[DEV]?.work]).toEqual([2, 'offline', [], []]);
   expect(puzzleCuesOf(r, mark)).toEqual(['input@2', 'checking@null', 'offline@null', 'input@2']);
+  r.yields.dispose();
+});
+
+test('yields: a re-drawn value restarts a full sequence', async () => {
+  // E-P12 (per-player §5.5; engine plan §7.5 "Full commit"): a 409 `value_changed` compared nothing and the server
+  // drew a new value. A full-commit device's whole press sequence is no answer to the new value, so it starts over
+  // through the one write path - each part that went dark presses once - instead of staying on the device with
+  // nothing to post it.
+  const r = deviceRig('rite', {
+    parts: 2,
+    perPlayer: true,
+    attempts: [{ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(4, { value: [0, 1] }) }, retryAfter: null } }],
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ dev: body(3, { value: [1, 0] }) }));
+  await settle();
+  await atDevice(r);
+  expect([r.puzzle.frame?.presentation, r.puzzle.frame?.answer]).toEqual(['view', []]);
+  r.yields.host.onwork?.([1], false);
+  r.yields.host.onwork?.([1, 0], false); // the press that completes the sequence posts it
+  const mark = r.cues.length;
+  await settle();
+  expect([r.posted, r.puzzle.frame?.answer, r.yields.world().puzzles[DEV]?.work, partCuesOf(r, mark)]).toEqual([[[1, 0]], [], [], ['puzzle:input@1', 'puzzle:input@0']]);
   r.yields.dispose();
 });
 
