@@ -326,6 +326,41 @@ test('backlog: a line holding a value renders its span', () => {
   }
 });
 
+// GM6c3 follow-up M-1: an open panel follows a line the story adds, and leaves a reader who scrolled up where they are
+// when `lines` only changes identity (a values change rebuilds one entry and reassigns the whole array).
+
+test('backlog: an open panel keeps its place when lines only change identity', async () => {
+  const line = (n: number, text: string): BacklogLine => ({
+    lineId: `ch1.hall.000${n}` as LineId,
+    speaker: null,
+    text,
+    chosen: null,
+  });
+  const first = [line(1, 'The door creaks.'), line(2, 'Night falls.')];
+  const { container, rerender } = render(Backlog, { lines: first, lang: 'en' });
+  flushSync(); // the mount effect runs: the panel opens at the newest line
+  const panel = container.querySelector('.panel');
+  if (panel === null) {
+    throw new Error('the backlog panel expected');
+  }
+  // happy-dom lays nothing out, so the panel has no scroll range of its own: give it one and put the reader part-way up.
+  Object.defineProperty(panel, 'scrollHeight', { configurable: true, get: () => 1000 });
+  panel.scrollTop = 120;
+
+  // (a) A values change: a new array of the same length, one entry's text rebuilt. The reader stays where they are.
+  const rebuilt = [line(1, 'The door creaks.'), line(2, 'Night falls, and the safe shows 1847.')];
+  await rerender({ lines: rebuilt });
+  flushSync();
+  expect(container.querySelectorAll('[data-line-id]')).toHaveLength(2);
+  expect(panel.scrollTop).toBe(120);
+
+  // (b) A line the story adds still takes the panel to its end.
+  await rerender({ lines: [...rebuilt, line(3, 'You leave.')] });
+  flushSync();
+  expect(container.querySelectorAll('[data-line-id]')).toHaveLength(3);
+  expect(panel.scrollTop).toBe(1000);
+});
+
 test('menus: terms render in the app, links only by callback', () => {
   for (const lang of LANGS) {
     const { container, getByRole, queryAllByRole } = render(Terms, { lang });
