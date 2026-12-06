@@ -1027,6 +1027,7 @@ export function createGame(deps: GameDeps): Game {
     s.entry = 'entered'; // its first step and the restore before it load previews (shots §5.8 step 1)
     s.yields.chapterChanged(); // D11 / PZ F10: the puzzle session, then the controller; the world starts empty
     s.ch = ch;
+    s.yields.chapterEntered();
     s.assets = manifestIndex(ch.assets);
     s.lines = createLineText(ch.en);
     s.held.clear(); // setChapter releases every preload:* holder
@@ -2294,6 +2295,7 @@ export function createGame(deps: GameDeps): Game {
         void sound.resume(); // 'needs-gesture' reaches the chip through onNeedsGesture
       }
       s?.saves.onActivated();
+      s?.yields.activated();
       offer?.flow?.onActivated();
       if (autoHeld) {
         autoHeld = false;
