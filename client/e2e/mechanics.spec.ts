@@ -5,6 +5,8 @@
 // at once and the stage plays its exit on the root's ghost, so the evidence is the order of the DOM records.
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
+import { DEVICE_BAND_Y } from '../scripts/story/mechanics/devices.ts';
+import { cover, ROOM_SOURCE, toStage } from '../src/geom/cover.ts';
 import { t } from '../src/i18n/index.ts';
 import { decodeSave } from '../src/story/save-codec.ts';
 import {
@@ -13,6 +15,7 @@ import {
   chunkFile,
   debugStats,
   devToken,
+  enterBeacon,
   enterManor,
   events,
   expect,
@@ -26,14 +29,16 @@ import {
   playCh1ToGate,
   puzzleFrame,
   reachLine,
+  requests,
   solveOrder,
   take,
   tapHotspot,
   test,
   walk,
+  worldOf,
   worldSolutions,
 } from './helpers.ts';
-import type { E2eWindow } from './helpers.ts';
+import type { E2eWindow, WorldJson } from './helpers.ts';
 
 const LINE_MS = 30_000;
 /** A cue plays one flush after its emit; its motion lasts at most a second (§8.4). */
@@ -159,8 +164,8 @@ test('mechanics: no cue is orphaned across the demo walk', async ({ page }) => {
 /** The live explore layer. */
 const rooms = (page: Page): Locator => page.locator('.layer[data-cue-root]');
 /** A held item's slot in the live ribbon. */
-const ribbonSlot = (page: Page, item: string): Locator =>
-  rooms(page).locator('[data-cue-ribbon]').getByRole('button', { name: itemName(item), exact: true });
+const ribbonSlot = (page: Page, item: string, ch: string = 'ch1'): Locator =>
+  rooms(page).locator('[data-cue-ribbon]').getByRole('button', { name: itemName(item, ch), exact: true });
 /** A hotspot of the current room, in the live layer. */
 const liveHotspot = (page: Page, room: string, id: string): Locator =>
   rooms(page).getByRole('button', { name: hotspotLabel(room, id), exact: true });
@@ -477,13 +482,13 @@ function tgMock(page: Page, action: 'minimize' | 'restore'): Promise<void> {
   return page.evaluate((a) => (window as unknown as E2eWindow).__tgMock[a](), action);
 }
 
-/** The room of the server's `auto` of manor for this user, or null while there is none. */
-async function autoRoom(request: APIRequestContext, token: string): Promise<string | null> {
-  const res = await request.get('/api/saves/manor/auto', { headers: { Authorization: `Bearer ${token}` } });
+/** The room of the server's `auto` of `story` for this user, or null while there is none. */
+async function autoRoom(request: APIRequestContext, token: string, story: string = 'manor'): Promise<string | null> {
+  const res = await request.get(`/api/saves/${story}/auto`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status() === 404) {
     return null;
   }
-  expect(res.status(), 'GET /api/saves/manor/auto').toBe(200);
+  expect(res.status(), `GET /api/saves/${story}/auto`).toBe(200);
   const full = (await res.json()) as { body: string };
   const body = decodeSave(full.body);
   if (!body.ok) {
@@ -563,3 +568,467 @@ test('mechanics: a reload inside a view resumes there and offers Back', async ({
   await expect(leave(page)).toBeHidden();
   console.log(`live texture bytes after each move: ${live.join(', ')}`);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM8d (engine plan §12 GM8d): one demo puzzle of each new type in «Прилив» ch3's `beacon` section, proved in the real
+// layout. `path` and `grid` are overlay frames on the tower's locks; `levers`, `sequence` and `ritual` are devices
+// inside their rooms, whose compact bar and parts layer leave the room's own hotspots under them. Every uid is this
+// lane's own (9715-9726); ch3's world is read in Node through `worldOf('ch3')`, so no solution enters the bundle.
+
+/** ch3's world, read in Node only: its solutions never enter the bundle (principle 0). */
+const ch3World = (): WorldJson => worldOf('ch3');
+
+/** A puzzle of ch3's world, by its local id: its params and its solution. */
+function beacon(id: string) {
+  const p = ch3World().puzzles[id];
+  if (p === undefined) {
+    throw new Error(`ch3/world.json has no puzzle ${id}`);
+  }
+  return p;
+}
+
+/** A hotspot of ch3's world, in whichever section holds its room. */
+function hotspotOf(room: string, id: string) {
+  for (const section of Object.values(ch3World().sections)) {
+    const found = section.rooms[room]?.hotspots.find((h) => h.id === id);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  throw new Error(`ch3/world.json has no hotspot ${room}.${id}`);
+}
+
+/** The tide card's Start, then the first line. */
+async function startTide(page: Page): Promise<void> {
+  const start = page.locator('[data-story="tide"]').getByRole('button', { name: t('ru', 'stories.start') });
+  await expect(start).toBeVisible();
+  await start.tap();
+  await expect(page.locator('.dialogue[data-line-id]')).toBeVisible({ timeout: LINE_MS });
+}
+
+/** A device's part `index` in its open frame. */
+const part = (frame: Locator, index: number): Locator => frame.locator(`[data-cue-part="${index}"]`);
+
+/** The numeral a lever's part draws for its position (its first drawn span; the second is its target mark). */
+const leverAt = (frame: Locator, index: number): Locator => part(frame, index).locator('span[aria-hidden="true"]').first();
+
+/** The positions the device's `count` levers draw now. */
+async function drawn(frame: Locator, count: number): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push((await leverAt(frame, i).textContent()) ?? '');
+  }
+  return out;
+}
+
+/** Into a device view: the room's exit, then the device's bar and its first part. */
+async function intoDevice(page: Page, room: string, exit: string, puzzle: string): Promise<Locator> {
+  await tapHotspot(page, room, exit, 'ch3');
+  const frame = puzzleFrame(page, puzzle, 'ch3');
+  await expect(part(frame, 0), 'the device and its first part').toBeVisible({ timeout: LINE_MS });
+  return frame;
+}
+
+/** The fog bells' order, pressed on the open device. */
+async function ringOrder(frame: Locator): Promise<void> {
+  for (const i of beacon('fog_bells').params.order ?? []) {
+    await part(frame, i).tap();
+  }
+}
+
+/**
+ * Answers the first request matching `url` with `reply` (aborted, or fulfilled) and lets every later one fall back to
+ * the server: one attempt of a device can be made to fail while its own retry goes through.
+ */
+async function answerOnce(
+  page: Page,
+  url: string,
+  reply: { abort: true } | { status: number; headers: Record<string, string>; body: string },
+): Promise<void> {
+  let done = false;
+  await page.route(url, async (route) => {
+    if (done) {
+      await route.fallback();
+      return;
+    }
+    done = true;
+    if ('abort' in reply) {
+      await route.abort('failed');
+    } else {
+      await route.fulfill({ status: reply.status, headers: reply.headers, body: reply.body, contentType: 'application/json' });
+    }
+  });
+}
+
+/** The insets T12 measures under: the notch and Telegram's fullscreen header (layout.spec.ts's worst case). */
+const NOTCH = { top: 24, bottom: 34, left: 0, right: 0 };
+const HEADER = { top: 46, bottom: 0, left: 0, right: 0 };
+
+test('mechanics: draw the fuse path', async ({ page }) => {
+  test.setTimeout(180_000);
+  await launch(page, 9715);
+  await startTide(page);
+  await enterBeacon(page);
+  await take(page, 'tower', 'fuse', 'ch3');
+  const posts = requests(page, /\/api\/puzzles\/ch3\.fuse_box\/attempts/);
+  await tapHotspot(page, 'tower', 'fuse_box', 'ch3');
+  // The lock panel takes the fuse into its one slot; the frame opens over it.
+  const held = page.locator('.held-item', { hasText: itemName('fuse', 'ch3') });
+  await expect(held).toBeVisible({ timeout: STEP_MS });
+  await atRest(page);
+  await held.tap();
+  await expect(held).toBeHidden({ timeout: STEP_MS });
+  const frame = puzzleFrame(page, 'fuse_box', 'ch3');
+  await expect(frame).toBeVisible({ timeout: LINE_MS });
+  const surface = frame.locator('[data-cue-gesture="path-stroke"]');
+  await expect(surface).toBeVisible({ timeout: STEP_MS });
+  const box = await surface.boundingBox();
+  const { cols, rows } = beacon('fuse_box').params;
+  if (box === null || cols === undefined || rows === undefined) {
+    throw new Error('the path surface has no box, or the puzzle no cols and rows');
+  }
+  const centre = (cell: number): { x: number; y: number } => ({
+    x: box.x + ((cell % cols) + 0.5) * (box.width / cols),
+    y: box.y + (Math.floor(cell / cols) + 0.5) * (box.height / rows),
+  });
+  // One stroke from the line's first cell to its last: a down on that cell, a move through every cell of the solution.
+  const line = beacon('fuse_box').solution;
+  const first = centre(line[0] ?? 0);
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.down();
+  for (const cell of line.slice(1)) {
+    const at = centre(cell);
+    await page.mouse.move(at.x, at.y, { steps: 4 });
+  }
+  await page.mouse.up();
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the stroke played its cue' }).toContain('ui:path-stroke');
+  await expect.poll(() => posts.urls.length, { timeout: CUE_MS, message: 'the reached line posted once' }).toBe(1);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the path solved' }).toContain('puzzle:solved');
+  await expect(frame).toBeHidden({ timeout: STEP_MS });
+});
+
+test('mechanics: fill the signal chart', async ({ page }) => {
+  test.setTimeout(180_000);
+  await launch(page, 9716);
+  await startTide(page);
+  await enterBeacon(page);
+  const posts = requests(page, /\/api\/puzzles\/ch3\.chart\/attempts/);
+  await tapHotspot(page, 'tower', 'chart', 'ch3');
+  const frame = puzzleFrame(page, 'chart', 'ch3');
+  await expect(frame).toBeVisible({ timeout: LINE_MS });
+  const puzzle = beacon('chart');
+  const given = puzzle.params.given ?? [];
+  for (const [cell, want] of puzzle.solution.entries()) {
+    if ((given[cell] ?? 0) !== 0) {
+      continue; // a given cell keeps its symbol
+    }
+    const cellButton = frame.locator(`[data-cue="grid-cell"][data-cue-index="${cell}"]`);
+    await cellButton.tap();
+    await expect(cellButton).toHaveAttribute('aria-pressed', 'true');
+    await frame.locator(`[data-cue="grid-symbol"][data-cue-index="${want}"]`).tap();
+    await expect(cellButton).toHaveText(String(want));
+  }
+  await expect.poll(() => posts.urls.length, { timeout: CUE_MS, message: 'the filled chart posted once' }).toBe(1);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the chart solved' }).toContain('puzzle:solved');
+  await expect(frame).toBeHidden({ timeout: STEP_MS });
+});
+
+test('mechanics: throw the levers to the drawn pattern', async ({ page }) => {
+  test.setTimeout(180_000);
+  await launch(page, 9717);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_lamp', 'lamp_room', 'to_tower', 'ch3');
+  const frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
+  // The throws that reach the drawn pattern: part 0 moves part 1 with it, part 2 moves part 3, part 3 moves alone.
+  await part(frame, 0).tap();
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the first throw' }).toEqual(['2', '2', '1', '1']);
+  await part(frame, 2).tap();
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the second throw' }).toEqual(['2', '2', '2', '2']);
+  await part(frame, 3).tap();
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the pattern solved' }).toContain('puzzle:solved');
+  await expect(frame).toBeHidden({ timeout: CUE_MS });
+});
+
+test('mechanics: inside a device view the hotspots, the ribbon, the leave control and the inventory answer', async ({ page }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9718);
+  await startTide(page);
+  await enterBeacon(page);
+  await take(page, 'tower', 'fuse', 'ch3');
+  await walk(page, 'tower', 'to_lamp', 'lamp_room', 'to_tower', 'ch3');
+  const frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
+  // The room's own hotspot answers under the device's parts layer: the plate's look toast.
+  const look = hotspotOf('cabinet_view', 'plate').look?.ru;
+  if (look === undefined) {
+    throw new Error('the cabinet plate has no look text');
+  }
+  await tapHotspot(page, 'cabinet_view', 'plate', 'ch3');
+  await expect(page.locator('.toast', { hasText: look })).toBeVisible({ timeout: CUE_MS });
+  // The ribbon selects the held fuse.
+  const slot = ribbonSlot(page, 'fuse', 'ch3');
+  await expect(slot).toBeVisible({ timeout: CUE_MS });
+  await atRest(page);
+  await slot.tap();
+  await expect(slot).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the selection played' }).toContain('ui-state:select');
+  // The inventory opens over the device and lists the fuse; Back closes it again.
+  await atRest(page);
+  await page.getByRole('button', { name: t('ru', 'explore.bar_inventory') }).tap();
+  await expect(page.locator('.sheet[data-cue-panel="inventory"] .inventory .name', { hasText: itemName('fuse', 'ch3') })).toBeVisible({ timeout: CUE_MS });
+  await expect(part(frame, 0), 'the device stays mounted under the sheet').toBeAttached();
+  await expect.poll(() => backShown(page), { timeout: CUE_MS, message: 'Back closes the inventory' }).toBe(true);
+  await pressBack(page);
+  await expect(page.locator('.sheet[data-cue-panel="inventory"]')).toHaveCount(0, { timeout: CUE_MS });
+  // The leave control leaves the view.
+  await atRest(page);
+  await leave(page).tap();
+  await expect(hotspot(page, 'lamp_room', 'to_cabinet', 'ch3')).toBeVisible({ timeout: STEP_MS });
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the leave played' }).toContain('ui:view-leave');
+});
+
+test('mechanics: a device keeps its levers across a zoom-out and a reload', async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9719);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_lamp', 'lamp_room', 'to_tower', 'ch3');
+  let frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
+  await part(frame, 0).tap();
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the first throw' }).toEqual(['2', '2', '1', '1']);
+  // Out of the view and back in: the throw is still drawn. The leave control is an intent like any tap, and a tap
+  // while a batch runs only completes that batch (app/game.ts D7): the throw's own state batch is still running
+  // here, so the scene rests first, as T4 does before its own leave.
+  await atRest(page);
+  await leave(page).tap();
+  await expect(hotspot(page, 'lamp_room', 'to_cabinet', 'ch3')).toBeVisible({ timeout: STEP_MS });
+  frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the throw survived the zoom-out' }).toEqual(['2', '2', '1', '1']);
+  await part(frame, 2).tap();
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the second throw' }).toEqual(['2', '2', '2', '2']);
+  // The autosave, the reload and the resume: the device opens with its throws.
+  const token = await devToken(request, 9719);
+  await tgMock(page, 'minimize'); // `deactivated` writes the autosave
+  await expect.poll(() => autoRoom(request, token, 'tide'), { timeout: 10_000, message: "the server's auto: the cabinet view" }).toBe('cabinet_view');
+  await tgMock(page, 'restore');
+  await page.reload();
+  await page.getByRole('button', { name: t('ru', 'tap.continue_story', { story: catalogTitle('tide') }) }).tap();
+  frame = puzzleFrame(page, 'cabinet', 'ch3');
+  await expect(part(frame, 0), 'the device opened on the resume').toBeVisible({ timeout: LINE_MS });
+  await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the throws survived the reload' }).toEqual(['2', '2', '2', '2']);
+  // The third throw completes the pattern.
+  await part(frame, 3).tap();
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the third throw solved it' }).toContain('puzzle:solved');
+});
+
+test('mechanics: the fog bells play their order and three wrong rings jam them', async ({ page }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9720);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  const frame = await intoDevice(page, 'fog_gallery', 'to_fog', 'fog_bells');
+  // The demonstration: one cue per part of the order, once.
+  await expect
+    .poll(async () => (await played(page)).filter((k) => k === 'puzzle:demo').length, { timeout: CUE_MS, message: 'the order demonstrated once' })
+    .toBe(4);
+  // Three wrong rings (part 1 is not the order's first): the attempts count down, the third ends the run.
+  for (const left of [2, 1]) {
+    await part(frame, 1).tap();
+    await expect(frame.locator('[data-cue-attempts]')).toHaveText(t('ru', 'puzzle.attempts_left', { n: left }), { timeout: CUE_MS });
+  }
+  await part(frame, 1).tap();
+  await expect(frame).toBeHidden({ timeout: CUE_MS });
+  // The jam knot, then the room again: the device reports itself jammed and draws its jammed bells.
+  await reachLine(page, 'ch3.fog_bells_jammed.tywo');
+  await page.locator('.dialogue .tap').tap(); // `# explore: beacon`
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the device jammed' }).toContain('module:devices:jammed');
+  await expect
+    .poll(async () => (await propRects(page)).filter((r) => r.prop === 'bell').length, { timeout: CUE_MS, message: 'the jammed bells drawn' })
+    .toBe(4);
+  expect((await propRects(page)).map((r) => r.prop), 'no lit bell left').not.toContain('bell_lit');
+});
+
+test('mechanics: the shrine bells post at full length, and a rate-limited sequence posts when the countdown ends', async ({ page }) => {
+  test.setTimeout(300_000);
+  await launch(page, 9721);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_shrine', 'ch3');
+  const shrinePosts = requests(page, /\/api\/puzzles\/ch3\.shrine_bells\/attempts/);
+  const shrine = await intoDevice(page, 'fog_gallery', 'to_shrine', 'shrine_bells');
+  // A ritual reports no reach: its fourth press posts the whole list.
+  for (const i of beacon('shrine_bells').solution) {
+    await part(shrine, i).tap();
+  }
+  await expect.poll(() => shrinePosts.urls.length, { timeout: CUE_MS, message: 'the full list posted once' }).toBe(1);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the shrine solved' }).toContain('puzzle:solved');
+  await expect(shrine).toBeHidden({ timeout: CUE_MS });
+  // The fog bells with their first attempt answered 429: the countdown ends and the reached order posts again. The
+  // solved shrine's own batch (its lock opening, the lit bells) may still run, so the scene rests before the leave.
+  await atRest(page);
+  await leave(page).tap();
+  await expect(hotspot(page, 'fog_gallery', 'to_fog', 'ch3')).toBeVisible({ timeout: STEP_MS });
+  await answerOnce(page, '**/api/puzzles/ch3.fog_bells/attempts', { status: 429, headers: { 'Retry-After': '2' }, body: '{"error":"rate_limited"}' });
+  const fogPosts = requests(page, /\/api\/puzzles\/ch3\.fog_bells\/attempts/);
+  const fog = await intoDevice(page, 'fog_gallery', 'to_fog', 'fog_bells');
+  await ringOrder(fog);
+  await expect.poll(() => fogPosts.urls.length, { timeout: CUE_MS, message: 'the first attempt' }).toBe(1);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the 429 counted down' }).toContain('puzzle:rate-limited');
+  await expect.poll(() => fogPosts.urls.length, { timeout: 30_000, message: 'the attempt after the countdown' }).toBe(2);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the bells solved' }).toContain('puzzle:solved');
+});
+
+test('mechanics: Hint in a device view opens the ladder over the device', async ({ page }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9722);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_lamp', 'lamp_room', 'to_tower', 'ch3');
+  const frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
+  await frame.getByRole('button', { name: t('ru', 'puzzle.hint'), exact: true }).tap();
+  const sheet = page.locator('.sheet[data-cue-panel="hints"]');
+  await expect(sheet, 'the ladder sheet over the device').toBeVisible({ timeout: CUE_MS });
+  await expect(sheet.getByRole('region', { name: t('ru', 'hint.title') })).toBeVisible({ timeout: CUE_MS });
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the ladder opened' }).toContain('ui-state:panel-open@hints');
+  await expect(part(frame, 0), 'the parts stay mounted under the sheet').toBeAttached();
+});
+
+test('mechanics: a move that waits on its picture holds a motion', async ({ page }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9723);
+  await startTide(page);
+  // The gallery's picture is held from before the section's first room: the tower's own batch never waits on it.
+  const held = await counted(page, '**/assets/bg-fog_gallery-*', true);
+  await enterBeacon(page);
+  await expect.poll(() => held.count(), { timeout: CUE_MS, message: "the tower's preload of the gallery" }).toBeGreaterThan(0);
+  await settledWith(page, held.count);
+  // A raw tap (the held preload keeps the scene from ever being `atRest`): the move's cue waits for its picture.
+  await hotspot(page, 'tower', 'to_gallery', 'ch3').tap();
+  await expect.poll(() => lastWait(page), { timeout: CUE_MS, message: 'the move holds while its picture loads' }).toBe('ui-state:waiting');
+  await page.waitForTimeout(1500);
+  expect(await played(page), 'the move has not played while its picture is held').not.toContain('move:walk');
+  expect(await lastWait(page), 'still held').toBe('ui-state:waiting');
+  held.release();
+  await expect.poll(() => lastMove(page), { timeout: CUE_MS, message: 'the move played once its picture landed' }).toBe('move:walk');
+});
+
+test('mechanics: a last ring answered offline posts again from the bar', async ({ page }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9724);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  await answerOnce(page, '**/api/puzzles/ch3.fog_bells/attempts', { abort: true });
+  const posts = requests(page, /\/api\/puzzles\/ch3\.fog_bells\/attempts/);
+  const frame = await intoDevice(page, 'fog_gallery', 'to_fog', 'fog_bells');
+  await ringOrder(frame);
+  await expect(frame.locator('[data-cue-status]')).toHaveText(t('ru', 'puzzle.offline'), { timeout: CUE_MS });
+  const retry = frame.getByRole('button', { name: t('ru', 'puzzle.try'), exact: true });
+  await expect(retry, 'the bar offers the reached order again').toBeVisible({ timeout: CUE_MS });
+  await retry.tap();
+  await expect.poll(() => posts.urls.length, { timeout: CUE_MS, message: 'the bar posted the reached order again' }).toBe(2);
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the bells solved' }).toContain('puzzle:solved');
+});
+
+test('mechanics: after a reload the reached bells post at open', async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await launch(page, 9725);
+  await startTide(page);
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  await answerOnce(page, '**/api/puzzles/ch3.fog_bells/attempts', { abort: true });
+  const frame = await intoDevice(page, 'fog_gallery', 'to_fog', 'fog_bells');
+  await ringOrder(frame);
+  await expect(frame.locator('[data-cue-status]')).toHaveText(t('ru', 'puzzle.offline'), { timeout: CUE_MS });
+  const token = await devToken(request, 9725);
+  await tgMock(page, 'minimize'); // `deactivated` writes the autosave
+  await expect.poll(() => autoRoom(request, token, 'tide'), { timeout: 10_000, message: "the server's auto: the fog view" }).toBe('fog_view');
+  await tgMock(page, 'restore');
+  await page.reload();
+  const posts = requests(page, /\/api\/puzzles\/ch3\.fog_bells\/attempts/);
+  const held = await holdRequests(page, '**/api/puzzles/ch3.fog_bells/attempts');
+  await page.getByRole('button', { name: t('ru', 'tap.continue_story', { story: catalogTitle('tide') }) }).tap();
+  const resumed = puzzleFrame(page, 'fog_bells', 'ch3');
+  await expect(part(resumed, 0), 'the device opened on the resume').toBeVisible({ timeout: LINE_MS });
+  await expect.poll(() => posts.urls.length, { timeout: CUE_MS, message: 'the reached order posted at open' }).toBe(1);
+  await held.release();
+  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the bells solved' }).toContain('puzzle:solved');
+});
+
+test("mechanics: the device bar is no taller than its lint's bound", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 320, height: 569 });
+  await launch(page, 9726);
+  await startTide(page);
+  await enterBeacon(page);
+  // The lint's own model (scripts/story/mechanics/devices.ts): the derivation's width, and the worst top inset the mock
+  // reports - the notch and Telegram's fullscreen header, 70 px together.
+  await page.evaluate(
+    ([h, safe, content]) => {
+      const mock = (window as unknown as E2eWindow).__tgMock;
+      mock.setViewport(h);
+      mock.setSafeArea(safe, content);
+    },
+    [569, NOTCH, HEADER] as const,
+  );
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  await answerOnce(page, '**/api/puzzles/ch3.fog_bells/attempts', { abort: true });
+  const frame = await intoDevice(page, 'fog_gallery', 'to_fog', 'fog_bells');
+  await ringOrder(frame);
+  // The bar's fullest state: the offline status, the attempts line and the Try that re-posts the reached order.
+  await expect(frame.locator('[data-cue-status]')).toHaveText(t('ru', 'puzzle.offline'), { timeout: CUE_MS });
+  await expect(frame.getByRole('button', { name: t('ru', 'puzzle.try'), exact: true })).toBeVisible({ timeout: CUE_MS });
+  const m = await page.evaluate(() => {
+    const canvas = document.querySelector('canvas');
+    const device = document.querySelector('.device');
+    if (canvas === null || device === null) {
+      return null;
+    }
+    const bar = device.querySelector('.bar');
+    const root = device.querySelector('.device-parts');
+    if (bar === null || root === null) {
+      return null;
+    }
+    const c = canvas.getBoundingClientRect();
+    const b = bar.getBoundingClientRect();
+    return {
+      k: c.width / Number.parseFloat(getComputedStyle(canvas).width),
+      origin: c.top + window.scrollY,
+      barHeight: b.height,
+      barBottom: b.bottom + window.scrollY,
+      parts: [...device.querySelectorAll('[data-cue-part]')].map((el) => el.getBoundingClientRect().top + window.scrollY),
+      // The parts root's own layout size, and every part's laid-out box (its inline px, the type UI's `boxOf`): the
+      // device's cover is taken at this size, so the lint's canonical y reads in the same px.
+      root: { w: root.clientWidth, h: root.clientHeight },
+      boxes: [...device.querySelectorAll('[data-cue-part]')].map((el) => ({
+        top: Number.parseFloat((el as HTMLElement).style.top),
+        height: Number.parseFloat((el as HTMLElement).style.height),
+      })),
+    };
+  });
+  if (m === null) {
+    throw new Error('the device bar, its parts root or the canvas is not on the page');
+  }
+  // One unit system, page px: the lint's bound is in the column's own CSS px, so the bar's drawn height is divided by
+  // `k`, the column's scale (its client width over its layout width, 0.889 at 320 px); the bar's bottom and every
+  // part's top are read as page px, and the decor drawn under the parts is the canvas origin plus stage px times `k`.
+  expect(m.barHeight / m.k, 'the bar is no taller than the lint bound (120 CSS px)').toBeLessThanOrEqual(120);
+  for (const top of m.parts) {
+    expect(m.barBottom, 'the bar ends above every part').toBeLessThanOrEqual(top);
+  }
+  for (const r of await propRects(page)) {
+    expect(m.barBottom, `the drawn ${r.prop} starts below the bar`).toBeLessThanOrEqual(m.origin + (r.y - m.origin) * m.k);
+  }
+  // The lint's own frame check, on the parts as drawn: the band's canonical y (DEVICE_BAND_Y, room source px) over
+  // the parts root's cover - the same `cover` the type UI lays each part with - and every part's laid-out top at or
+  // below it. The bar's drawn bottom above is the bar at THIS viewport; the band is the lint's worst-cover bound, so
+  // a part that starts above it is refused by the story gate and has to be refused here as well. A part smaller
+  // than the tap minimum is grown around its centre, so its drawn top reads a little above its canonical one: the
+  // check is the stricter for it, never the looser.
+  const band = toStage([0, DEVICE_BAND_Y, 0, 0], cover({ w: m.root.w, h: m.root.h }, ROOM_SOURCE)).y;
+  for (const [i, box] of m.boxes.entries()) {
+    expect(box.top, `part ${i} starts at or below the device bar's band (${DEVICE_BAND_Y} source px)`).toBeGreaterThanOrEqual(band);
+  }
+});
+

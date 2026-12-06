@@ -64,25 +64,37 @@ export function patchPlan(rect: Box, xf: { readonly x: number; readonly y: numbe
 
 /** Anything Pixi emits `destroy` on once its GPU data is freed (TextureSource; pixi.js 8.22.0 `TextureSource.destroy`). */
 export type GpuObject = { once(event: 'destroy', fn: () => void): unknown };
-/** What the ledger counts (SH8 adds its mesh buffers). */
-export type GpuKind = 'target';
+/**
+ * What the ledger counts (SH8 adds its mesh buffers). A mesh's `Geometry` breaks `GpuObject`'s precondition: it emits
+ * `destroy` BEFORE it unloads its buffers (pixi.js 8.22.0 `Geometry.destroy`: the emit, then `unload()`). The destroy
+ * is synchronous, so a count read right after `geometry.destroy(true)` is still correct.
+ */
+export type GpuKind = 'target' | 'mesh';
 /** Live targets and their bytes; `targetsCreated` / `targetsDestroyed` are cumulative (E1's witness, A10). */
 export type GpuStats = { targets: number; targetBytes: number; targetsCreated: number; targetsDestroyed: number };
+/** The mesh family (SH8): live meshes and their buffer bytes, counted as the targets are and never inside `GpuStats`. */
+export type MeshStats = { meshes: number; meshBytes: number; meshesCreated: number; meshesDestroyed: number };
 /** D30: a tracked object's count drops only when Pixi destroys it; there is no untrack. */
 export interface GpuLedger {
-  /** Counts `obj` from now until its `destroy` event. */
+  /** Counts `obj` from now until its `destroy` event, in the family its `kind` names. */
   track(kind: GpuKind, bytes: number, obj: GpuObject): void;
   stats(): GpuStats;
+  meshStats(): MeshStats;
 }
+
+/** One family's counters: live objects, their bytes, and the cumulative made / destroyed. */
+type Family = { live: number; bytes: number; created: number; destroyed: number };
 
 /** One per mounted controller: it outlives a rebuild's adapter, so a target made before it is still counted. */
 export function createGpuLedger(): GpuLedger {
-  const stats: GpuStats = { targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0 };
+  const targets: Family = { live: 0, bytes: 0, created: 0, destroyed: 0 };
+  const meshes: Family = { live: 0, bytes: 0, created: 0, destroyed: 0 };
   return {
-    track(_kind, bytes, obj) {
-      stats.targets += 1;
-      stats.targetBytes += bytes;
-      stats.targetsCreated += 1;
+    track(kind, bytes, obj) {
+      const family = kind === 'mesh' ? meshes : targets;
+      family.live += 1;
+      family.bytes += bytes;
+      family.created += 1;
       let gone = false;
       obj.once('destroy', () => {
         // Counted down once, whatever the emitter repeats.
@@ -90,11 +102,12 @@ export function createGpuLedger(): GpuLedger {
           return;
         }
         gone = true;
-        stats.targets -= 1;
-        stats.targetBytes -= bytes;
-        stats.targetsDestroyed += 1;
+        family.live -= 1;
+        family.bytes -= bytes;
+        family.destroyed += 1;
       });
     },
-    stats: () => ({ ...stats }),
+    stats: () => ({ targets: targets.live, targetBytes: targets.bytes, targetsCreated: targets.created, targetsDestroyed: targets.destroyed }),
+    meshStats: () => ({ meshes: meshes.live, meshBytes: meshes.bytes, meshesCreated: meshes.created, meshesDestroyed: meshes.destroyed }),
   };
 }

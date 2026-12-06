@@ -1,6 +1,16 @@
 // The scene-motion chunk's root (lane SH7, D1): the face animator, which the scene controller import()s after the
 // session's first applied step; nothing reaches it statically from outside this directory (arch rule `scene-lazy`).
+// SH8 adds the plate warp's pure vertex math beside it.
 import { createFaceAnimator, TALK_MAX_MS } from './animator.ts';
 import type { MotionKit } from './animator.ts';
+import * as hair from './hair-mesh.ts';
+import * as warp from './warp.ts';
 
-export const motionKit: MotionKit = { face: createFaceAnimator, talkMaxMs: TALK_MAX_MS };
+/**
+ * The kit the controller's `import()` hands the executor, widened by SH8: the plate warp's vertex math and a hair
+ * lock's bend beside the face animator. The new members are optional, so a kit that predates them (a test's fake) still
+ * fits `setMotion`; the executor reaches them only through the kit, never by importing this directory.
+ */
+export type ShotMotionKit = MotionKit & { readonly warp?: typeof warp; readonly hair?: typeof hair };
+
+export const motionKit: ShotMotionKit = { face: createFaceAnimator, talkMaxMs: TALK_MAX_MS, warp, hair };

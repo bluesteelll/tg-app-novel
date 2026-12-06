@@ -6,20 +6,23 @@ import type { Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
 import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
-import type { AssetId, BgId, CamState, CgId, CharId, ExprId, PropId, Rect, Slot } from '../story/staging.ts';
+import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, Rect, Slot } from '../story/staging.ts';
 import { createMotionLoader } from './controller.ts';
 import { createExecutor } from './executor.ts';
-import type { ExecutorDeps, Layer, Placement, StageAdapter, VisualCommand } from './executor.ts';
-import { patchPlan } from './flatten.ts';
+import type { ExecutorDeps, GroupRef, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
+import { createGpuLedger, patchPlan } from './flatten.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
-import type { FlatPlan } from './flatten.ts';
+import * as hair from './motion/hair-mesh.ts';
+import type { ShotMotionKit } from './motion/index.ts';
+import * as warp from './motion/warp.ts';
+import type { FlatPlan, GpuLedger, GpuObject } from './flatten.ts';
 import { backdropPlacement, propPlacement } from './layout.ts';
 import type { StageWindow } from './preload.ts';
 import { REVIVE_DEADLINE_MS, TRANSIENT_CAP_BYTES, createAssetRegistry } from './registry.ts';
-import type { AssetError, Decoded, FrameCut, LoadError, LoadImage } from './registry.ts';
+import type { AssetError, Decoded, FrameCut, LoadError, LoadImage, TextureHandle } from './registry.ts';
 import { IDLE_AFTER_MS, createRenderLoop } from './render-loop.ts';
-import type { RenderLoop, Ticker } from './render-loop.ts';
+import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
 import { camFraming, restFraming, worldOf } from './shot-view.ts';
 import type { WorldDelta } from './shot-view.ts';
@@ -75,15 +78,37 @@ type Node = {
 
 const S390: Size = { w: 390, h: 844 };
 
+/** A GpuObject whose `destroy` the fake's `dropMesh` emits: the ledger counts the mesh family down on it. */
+function fakeGeometry(): GpuObject & { emit(): void } {
+  const fns: Array<() => void> = [];
+  return {
+    once: (_event, fn) => {
+      fns.push(fn);
+    },
+    emit: () => {
+      fns.forEach((fn) => fn());
+    },
+  };
+}
+
 /**
  * `freed`: the textures whose Decoded.release() ran (by identity: every load decodes a new texture object). `targets`
  * (opt-in): the stage draws transition targets (`draw`), or answers every `flatten` with null (`refuse`: a closed
  * render gate), and draws the camera (each world delta written, in `worlds`); absent, it has neither member, as every
- * stage before lane SH6.
+ * stage before lane SH6. `ledger`: the GPU ledger the meshes are counted in (a rebuild shares the mount's one).
  */
-function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets?: 'draw' | 'refuse') {
+function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets?: 'draw' | 'refuse', ledger: GpuLedger = createGpuLedger()) {
   let n = 0;
   const log: string[] = [];
+  /** Every mesh asked for, in order, with the lattice it was asked over (SH8, RULING 85 a). */
+  const asks: Array<{ id: number; parent: GroupRef; tex: TextureHandle<Tex>; grid: Lattice }> = [];
+  /** Every `dropMesh` call, in order. */
+  const drops: Array<{ parent: GroupRef; mesh: number }> = [];
+  /** Every affine written through `matrix`, in order. */
+  const matrices: Array<{ target: SpriteRef | GroupRef; m: warp.Affine }> = [];
+  /** Each mesh id's tracked geometry, and the last offsets it was written with. */
+  const owned = new Map<number, ReturnType<typeof fakeGeometry>>();
+  const writes = new Map<number, Float32Array>();
   /** Every `set` that wrote an alpha: its target's role and key. */
   const alphas: Array<{ role: Role; key: string; alpha: number }> = [];
   const nodes = new Map<number, Node>();
@@ -176,6 +201,27 @@ function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets
     fx(alpha) {
       log.push(`fx:${alpha}`);
     },
+    // SH8 (RULING 85 a): a mesh is recorded, never modelled - no node, no `node:` / `create:` line - so every list
+    // that exists today is untouched; the ledger counts its buffers and only `dropMesh` lets them go.
+    mesh(parent, tex, grid) {
+      n += 1;
+      // The id is captured here: `write` runs long after the ask, and `n` has moved on by then.
+      const id = n;
+      asks.push({ id, parent, tex, grid });
+      const geometry = fakeGeometry();
+      ledger.track('mesh', grid.cols * grid.rows * 2 * 4, geometry);
+      owned.set(id, geometry);
+      return { mesh: id, write: (offsets) => void writes.set(id, offsets) };
+    },
+    dropMesh(parent, m) {
+      drops.push({ parent, mesh: m.mesh });
+      owned.get(m.mesh)?.emit();
+      owned.delete(m.mesh);
+    },
+    // SH8: a head node's affine (05a §5.6); the fake records it and models no matrix.
+    matrix(target, m) {
+      matrices.push({ target, m });
+    },
   };
   if (targets !== undefined) {
     adapter.world = (p) => {
@@ -244,7 +290,30 @@ function recordingStage(size: Size, freed: ReadonlySet<Tex> = new Set(), targets
     }
     return c;
   };
-  return { adapter, log, alphas, live, flats, plans, worlds, inGroup, liveNodes, anchors, rolesAbove, worldAlpha, worldBox, drawOrder, contentOf, stage };
+  return {
+    adapter,
+    log,
+    alphas,
+    live,
+    flats,
+    plans,
+    worlds,
+    inGroup,
+    liveNodes,
+    anchors,
+    rolesAbove,
+    worldAlpha,
+    worldBox,
+    drawOrder,
+    contentOf,
+    stage,
+    /** SH8: the meshes asked for and dropped, and the ledger's mesh family. */
+    meshes: () => ({ asks, drops, family: ledger.meshStats().meshes }),
+    /** SH8: the affines written through `matrix`, and the last offsets each mesh was written with. */
+    matrices: () => matrices,
+    writes: () => writes,
+    ledger,
+  };
 }
 
 /** The one node of a list (a test reads a single anchor or sprite). */
@@ -319,10 +388,10 @@ function harness(
   shots?: { rigs(): ReadonlyMap<BgId, ShotRig> | null; half(): boolean },
   seat?: Pick<ExecutorDeps<Tex>, 'swapped' | 'released'>,
   targets?: 'draw' | 'refuse',
-  extra?: Pick<ExecutorDeps<Tex>, 'wantMotion' | 'reduced'>,
+  extra?: Pick<ExecutorDeps<Tex>, 'wantMotion' | 'reduced' | 'frozen'>,
 ) {
   const freed = new Set<Tex>();
-  const stage = recordingStage(size, freed, targets);
+  const stage = recordingStage(size, freed, targets, createGpuLedger());
   const loads = new Map<string, number>();
   const released = new Map<string, number>();
   const byUrl = new Map(Object.values(ENTRIES).map((e) => [e.avif.url, e]));
@@ -3302,8 +3371,8 @@ function faceAt(faces: readonly FakeFace[], i: number): FakeFace {
   return f;
 }
 
-/** A loop the test drives: `run` plays display frames, each firing the due timers and then one tick. */
-function drivenLoop() {
+/** A loop the test drives: `run` plays display frames, each firing the due timers and then one tick. `fps`: the cap. */
+function drivenLoop(fps?: number) {
   let clock = 0;
   const listeners = new Set<() => void>();
   let id = 0;
@@ -3318,6 +3387,7 @@ function drivenLoop() {
       },
     },
     render: () => {},
+    ...(fps === undefined ? {} : { fps }),
     now: () => clock,
     timer: {
       set: (fn, ms) => {
@@ -3370,7 +3440,7 @@ test('executor: a shot built before the motion kit shows rest faces and gains it
   // O1: the logical stage's motion slot is taken now, once for both faces, and each face gains its group and source.
   expect(h.loadsOf('sheet/lamp')).toBe(1);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   expect(faces.map((f) => f.set.talk.length)).toEqual([1, 1]);
   // Built hidden (A15): the rest's members from the sheet's record and the mouth from the talk file.
   expect(membersOf(h, 'ally').map((m) => [m.frame, m.alpha])).toEqual(ALLY_REST.map((f) => [f, 0]));
@@ -3393,7 +3463,7 @@ test('executor: a shot built before the motion kit shows rest faces and gains it
   g.ex.setMotion(fakeKit().kit);
   await flush();
   expect(motionNodes(g).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   g.ex.destroy();
 });
 
@@ -3403,14 +3473,14 @@ test("executor: a face's animator leaves with its shot", async () => {
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // A cut: the old shot's groups go with its root; the new shot's one face gains its own.
   h.log.length = 0;
   await h.ex.apply([bg('lamp_cu', 'cut')], NOW);
   await flush();
   expect(h.log.indexOf('drop:motion:ally')).toBeLessThan(h.log.indexOf('drop:bg/lamp'));
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally']);
-  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(d.loop.stats().ambientSources).toBe(2);
   // A legacy bg: no shot, no face, no source.
   await h.ex.apply([scene('cafe', 'cut')], NOW);
   await flush();
@@ -3546,7 +3616,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // The production order (W2): a failed revive with no rebind (a restored context), then the flow's reacquire, before
   // the resume frame: no group sprite stays over the ended record, and the sources go.
   await failOnRevive(h, 'sheet/lamp');
@@ -3559,7 +3629,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   expect(h.loadsOf('sheet/lamp')).toBe(2);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
   expect(membersOf(h, 'ally').filter((m) => m.node.tex !== null && h.freed.has(m.node.tex))).toEqual([]);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // While a batch still waits on its loads (the groups' own sync waits for its end), the reacquire still takes them off
   // at once.
   const go = h.deferLoad('face/lamp/ally/smile');
@@ -3598,7 +3668,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   const fresh = recordingStage(S390, g.freed);
   g.ex.rebind(fresh.adapter);
   expect(fresh.liveNodes().filter((x) => x.role === 'node').map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   // Arm: a relayout keeps the group and its source, and its members move with the root's framing.
   const member = fresh.liveNodes().find((x) => x.role === 'sprite' && x.tex?.url.endsWith('#300,0,80,30') === true);
   const box = member === undefined ? undefined : fresh.worldBox(member);
@@ -3606,7 +3676,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
   g.ex.relayout();
   expect(member?.alive).toBe(true);
   expect(member === undefined ? undefined : fresh.worldBox(member)).not.toEqual(box);
-  expect(r.loop.stats().ambientSources).toBe(2);
+  expect(r.loop.stats().ambientSources).toBe(3);
   // Arm: a rebind after a failed revive of the sheet leaves no group, and no source.
   await failOnRevive(g, 'sheet/lamp');
   const other = recordingStage(S390, g.freed);
@@ -3618,7 +3688,7 @@ test("executor: a rebind rebuilds a face's motion and a failed revive removes it
 
 test("executor: frozen holds a face's motion and leaves a camera move, a cut and a dissolve running", async () => {
   const d = drivenLoop();
-  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw', { frozen: () => true });
   const { kit, faces } = fakeKit();
   h.ex.setMotion(kit);
   d.loop.setAnimation({ frozen: true });
@@ -3696,7 +3766,7 @@ test('executor: a failed kit is retried at the next shot build, at most 3 times 
   await flush();
   expect([imports, loader.state()]).toEqual([5, 'ready']);
   expect(motionNodes(h).map((x) => x.key)).toEqual(['motion:ally', 'motion:stranger']);
-  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(d.loop.stats().ambientSources).toBe(3);
   // With the kit, a shot build asks for nothing more.
   await h.ex.apply([scene('lamp_cu', 'cut')], NOW);
   await flush();
@@ -3870,7 +3940,7 @@ test("executor: a face's mouths join its group when its talk file lands after th
     expect.soft(membersOf(h, 'ally').map((m) => [m.frame, m.alpha]), '(a) the mouth after the landing').toEqual(ALLY_REST.map((f) => [f, 0]));
     expect.soft(counts(faces), '(a) a new face for ally, the stranger kept').toEqual([0, 1, 1]);
     expect.soft(d.loop.stats().frames - drawn, '(a) the dropped member drawn away').toBe(1);
-    expect(d.loop.stats().ambientSources).toBe(2);
+    expect(d.loop.stats().ambientSources).toBe(3);
     // A whole group is not rebuilt by a later sync.
     h.ex.relayout();
     await flush();
@@ -3961,7 +4031,7 @@ test("executor: a build that throws on one face's part still takes another chang
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 2]);
+  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 3]);
   throwOn(h, 'face/lamp/ally/smile');
   await applyFailing(h, [face('ally', 'smile'), face('stranger', 'smile')]);
   expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([[], 0]);
@@ -3977,7 +4047,7 @@ test('executor: a batch end between a failed revive and its reacquire drops the 
   h.ex.setMotion(fakeKit().kit);
   await h.ex.apply([scene('lamp', 'cut')], NOW);
   await flush();
-  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 2]);
+  expect([motionNodes(h).map((x) => x.key), loop.stats().ambientSources]).toEqual([['motion:ally', 'motion:stranger'], 3]);
   await failOnRevive(h, 'sheet/lamp');
   // No reacquire yet: the pass has not settled.
   await h.ex.apply([face('stranger', 'neutral')], { instant: true });
@@ -3993,7 +4063,7 @@ test('executor: the kit landing and a talk landing ask for no frame when no memb
   // The kit lands under frozen over a drawn shot: its groups are built and held.
   {
     const d = drivenLoop();
-    const h = harness(S390, d.loop, MOTION);
+    const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => true });
     d.loop.setAnimation({ frozen: true });
     await h.ex.apply([scene('lamp', 'cut')], NOW);
     await flush();
@@ -4009,7 +4079,7 @@ test('executor: the kit landing and a talk landing ask for no frame when no memb
   // live before the face's first change).
   for (const frozen of [true, false]) {
     const d = drivenLoop();
-    const h = frozen ? harness(S390, d.loop, MOTION, undefined, 'draw') : harness(S390, d.loop, MOTION);
+    const h = frozen ? harness(S390, d.loop, MOTION, undefined, 'draw', { frozen: () => true }) : harness(S390, d.loop, MOTION);
     const { kit, faces } = fakeKit();
     h.ex.setMotion(kit);
     if (frozen) {
@@ -4163,7 +4233,7 @@ test('executor: a throw in the motion path leaves its face at rest and settles e
       const b = track(h.ex.apply([], NOW));
       await flush();
       expect.soft([a.done, b.done], '(a) both batches settled').toEqual([true, true]);
-      expect.soft([motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(a) the groups').toEqual([['motion:stranger'], 1]);
+      expect.soft([motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(a) the groups').toEqual([['motion:stranger'], 2]);
       expect.soft(logged(from), '(a) the log').toEqual(["scene: ally's motion was not built"]);
       h.ex.destroy();
     }
@@ -4202,7 +4272,7 @@ test('executor: a throw in the motion path leaves its face at rest and settles e
       const a = track(h.ex.apply([scene('lamp', 'cut')], NOW));
       await flush();
       h.ex.talk('ally' as CharId);
-      expect.soft([a.done, motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(c) the groups').toEqual([true, ['motion:stranger'], 1]);
+      expect.soft([a.done, motionNodes(h).map((x) => x.key), d.loop.stats().ambientSources], '(c) the groups').toEqual([true, ['motion:stranger'], 2]);
       expect.soft(faces.map((f) => f.talks), '(c) the talk').toEqual([[], [{ on: false }]]);
       expect.soft(logged(from), '(c) the log').toEqual(["scene: ally's motion was not built"]);
       h.ex.destroy();
@@ -4351,5 +4421,584 @@ test('executor: a relayout and a rebind write the world only when it changes', a
   expectWorld(next.worlds[0], framed(PUSH));
   h.ex.relayout();
   expect([rest.worlds.length, next.worlds.length]).toEqual([1, 1]);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Riding (lane SH8, 05a §5.6): the plate's warp mesh, the head nodes' affine and the hair locks' bend are written by
+// the shot's one drive source, and the plate mesh exists exactly while that drive does (RULING 85 b).
+
+/** The fake face animator beside SH8's vertex math. */
+const warpKit = (): ShotMotionKit => ({ ...fakeKit().kit, warp, hair });
+
+/** The idle state the drive writes at `tc` (05a §5.6, SH8's defaults): breathing 0.006 on 3.8 s, sway 0.35 deg on 7.3 s. */
+const idleMotion = (cast: number, tc: number): warp.WarpMotion => ({
+  idle: Array.from({ length: cast }, () => ({
+    breath: 1 + 0.006 * Math.sin((2 * Math.PI * tc) / 3_800),
+    sway: ((0.35 * Math.PI) / 180) * Math.sin((2 * Math.PI * tc) / 7_300),
+    dy: 0,
+    lean: 1,
+  })),
+});
+
+/** An affine field by field: the drive composes floats, so no field is compared as one object. */
+const expectAffine = (got: warp.Affine | undefined, want: warp.Affine, digits = 9): void => {
+  expect(got).toBeDefined();
+  for (const k of ['a', 'b', 'c', 'd', 'tx', 'ty'] as const) {
+    expect(got?.[k], k).toBeCloseTo(want[k], digits);
+  }
+};
+
+/** The wide's rig, its warp fields and ally's hair lock. */
+const wide = (): { rig: ShotRig; fields: warp.WarpFields; lock: { member: Member; pivot: readonly [number, number] } } => {
+  const rig = MOTION_RIGS.get('lamp' as BgId);
+  const lock = rig?.cast.find((m) => m.char === 'ally')?.hair[0];
+  if (rig === undefined || lock === undefined) {
+    throw new Error('invariant: the wide carries ally with a hair lock');
+  }
+  return { rig, fields: warp.warpFields(rig), lock };
+};
+
+test("executor: a head node takes its character's affine", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const { rig, fields } = wide();
+  // At this cap every tick draws, so the drive's last write is the run's end.
+  d.run(500);
+  const want = warp.groupAffine(fields, 0, idleMotion(rig.cast.length, 500));
+  const nodeId = (key: string): number => one(h.liveNodes().filter((x) => x.role === 'node' && x.key === key)).id;
+  const last = (key: string): warp.Affine | undefined =>
+    [...h.matrices()].reverse().find((x) => 'group' in x.target && x.target.group === nodeId(key))?.m;
+  // The face's part and its motion group both take the affine of the head group they belong to (M-SH8i).
+  expectAffine(last('face:ally'), want);
+  expectAffine(last('motion:ally'), want);
+  h.ex.destroy();
+});
+
+test('executor: a hair lock bends about its root and rides the head', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const { lock } = wide();
+  const box = lock.member.at;
+  d.run(500);
+  // The lock is its own 5 x 8 mesh on the face's node, so the head's affine carries it (M-SH8j).
+  const faceNode = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'face:ally'));
+  const asks = h.meshes().asks.filter((a) => a.grid.cols === hair.HAIR_COLS);
+  expect(asks).toHaveLength(1);
+  expect(asks[0]?.parent.group).toBe(faceNode.id);
+  expect(asks[0]?.grid).toEqual({ cols: 5, rows: 8, x: box[0], y: box[1], w: box[2], h: box[3] });
+  // Its root row does not move; its tip row does.
+  const o = h.writes().get(asks[0]?.id ?? -1);
+  if (o === undefined) {
+    throw new Error('invariant: the drive wrote the lock');
+  }
+  const root = hair.hairRootRow(box, lock.pivot);
+  for (let i = 0; i < hair.HAIR_COLS; i += 1) {
+    expect([o[2 * (root * hair.HAIR_COLS + i)], o[2 * (root * hair.HAIR_COLS + i) + 1]]).toEqual([0, 0]);
+  }
+  const tip = (hair.HAIR_ROWS - 1) * hair.HAIR_COLS + hair.HAIR_COLS - 1;
+  expect(Math.hypot(o[2 * tip] ?? 0, o[2 * tip + 1] ?? 0)).toBeGreaterThan(0);
+  // And the node it sits on took the head's affine (the riding half).
+  expect(h.matrices().some((x) => 'group' in x.target && x.target.group === faceNode.id)).toBe(true);
+  h.ex.destroy();
+});
+
+test('executor: a plate mesh leaves its anchor with its shot', async () => {
+  const h = harness(S390, quietLoop(), MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  // While the shot is up the executor asked for the plate mesh once, on the shot root's content.
+  expect(h.meshes().asks.filter((a) => a.parent.group === content.id)).toHaveLength(1);
+  expect(h.meshes().family).toBe(1);
+  // The shot leaves: the mesh goes with its anchor, exactly once, and the ledger's mesh family is empty (M-SH8o).
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().drops.filter((x) => x.parent.group === content.id)).toHaveLength(1);
+  expect(h.meshes().family).toBe(0);
+  h.ex.destroy();
+});
+
+test("executor: a live shot's drive and plate mesh leave when the loop turns frozen", async () => {
+  let frozen = false;
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => frozen });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // Live: two face sources and the shot's drive, with the plate mesh the drive writes.
+  expect([d.loop.stats().ambientSources, h.meshes().family]).toEqual([3, 1]);
+  // The loop turns frozen; the next sync - a settled batch, the kit landed - drops the drive and the mesh (M-SH8p).
+  d.loop.setAnimation({ frozen: true });
+  frozen = true;
+  await h.ex.apply([wait(1)], { instant: true });
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(2);
+  expect(h.meshes().drops).toHaveLength(1);
+  expect(h.meshes().family).toBe(0);
+  h.ex.destroy();
+});
+
+test('executor: a rebuild and a re-place keep one plate mesh and drop the old one', async () => {
+  const h = harness(S390, quietLoop(), MOTION);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().family).toBe(1);
+  // A re-place: nothing is dropped and nothing is made again.
+  h.ex.relayout();
+  expect(h.meshes().drops).toEqual([]);
+  expect(h.meshes().family).toBe(1);
+  // A rebuild: the mesh made on the old stage is dropped before the new stage's is made - one family, never two (M-SH8t).
+  const fresh = recordingStage(S390, h.freed, undefined, h.ledger);
+  h.ex.rebind(fresh.adapter);
+  await flush();
+  expect(h.meshes().drops).toHaveLength(1);
+  expect(fresh.meshes().asks).toHaveLength(1);
+  expect(h.ledger.meshStats().meshes).toBe(1);
+  h.ex.destroy();
+  expect(h.ledger.meshStats().meshes).toBe(0);
+});
+
+test('executor: no plate mesh is asked for when the loop starts frozen', async () => {
+  // Asserted first: the same build on a live loop asks for the plate mesh once.
+  const live = harness(S390, drivenLoop().loop, MOTION);
+  live.ex.setMotion(warpKit());
+  await live.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(live.meshes().asks).toHaveLength(1);
+  // Frozen from the start: no drive is made, so nothing is asked for (M-SH8s).
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, MOTION, undefined, undefined, { frozen: () => true });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect(h.meshes().asks).toEqual([]);
+  expect(d.loop.stats().ambientSources).toBe(2);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Motions (lane SH8, 05a §5.6): an `anim:` one-shot tweens a cast member's head plateau and figure field, which the
+// shot's drive reads on every frame it steps, and an `fx:` one-shot jitters the world or flashes the fx rect. Every
+// motion ends at identity (CH D23); under reduced motion no timeline is made and the drive steps as it always does.
+
+/** `anim:` / `fx:` as the parser types them (`ms: null`: the motion's own default). */
+const anim = (c: string, motion: Motion, ms: number | null = null): VisualCommand => ({ kind: 'anim', char: c as CharId, motion, ms });
+const fx = (name: 'shake' | 'flash', ms: number | null = null): VisualCommand => ({ kind: 'fx', fx: name, ms });
+
+/** The plateau bitmask of the plate's 25 x 47 vertices inside `box` (assets/shots.ts: one bit per vertex, MSB first). */
+const plateauOf = (box: Box4, plate: { readonly w: number; readonly h: number }): string => {
+  const bytes = new Uint8Array(Math.ceil((warp.PLATE_COLS * warp.PLATE_ROWS) / 8));
+  for (let k = 0; k < warp.PLATE_COLS * warp.PLATE_ROWS; k += 1) {
+    const [x, y] = warp.vertexAt(k, warp.PLATE_COLS, warp.PLATE_ROWS, plate);
+    if (x >= box[0] && x <= box[0] + box[2] && y >= box[1] && y <= box[1] + box[3]) {
+      bytes[k >> 3] = (bytes[k >> 3] ?? 0) | (0x80 >> (k & 7));
+    }
+  }
+  let text = '';
+  for (const b of bytes) {
+    text += String.fromCharCode(b);
+  }
+  return btoa(text);
+};
+const ALLY_PLATEAU = plateauOf(ALLY_AT, { w: 1080, h: 2048 });
+/**
+ * The wide with ally's head plateau in a head group of its own (group 1) and the stranger outside every group (group
+ * 0): what a nod may move is then falsifiable - one group's plateau, nothing of the other.
+ */
+const ANIM_RIG: ShotRig = (() => {
+  const base = MOTION_RIGS.get('lamp' as BgId);
+  if (base === undefined) {
+    throw new Error('invariant: the wide is a fixture rig');
+  }
+  return { ...base, cast: base.cast.map((m) => (m.char === 'ally' ? { ...m, group: 1, plateau: ALLY_PLATEAU } : { ...m, group: 0 })) };
+})();
+const ANIM: { rigs(): ReadonlyMap<BgId, ShotRig>; half(): boolean } = { rigs: () => new Map([['lamp' as BgId, ANIM_RIG]]), half: () => false };
+
+/** The last affine written to the node `key` through `matrix` (a head node of the shot on stage). */
+const lastMatrix = (h: ReturnType<typeof harness>, key: string): warp.Affine | undefined => {
+  const node = h.liveNodes().find((x) => x.role === 'node' && x.key === key);
+  return node === undefined ? undefined : [...h.matrices()].reverse().find((x) => 'group' in x.target && x.target.group === node.id)?.m;
+};
+/** The plate mesh's last written offsets. */
+const plateWrite = (h: ReturnType<typeof harness>): Float32Array => {
+  const asks = h.meshes().asks;
+  const ask = asks.find((a) => a.grid.cols === warp.PLATE_COLS);
+  const o = ask === undefined ? undefined : h.writes().get(ask.id);
+  if (o === undefined) {
+    const grids = asks.map((a) => `${a.id}:${a.grid.cols}x${a.grid.rows}`).join(', ') || 'none';
+    const written = [...h.writes().keys()].join(', ') || 'none';
+    throw new Error(`invariant: the drive wrote the plate (asks ${grids}; writes ${written})`);
+  }
+  return o;
+};
+
+test('executor: anim nod moves only the head plateau and returns', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, ANIM);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const fields = warp.warpFields(ANIM_RIG);
+  const cast = ANIM_RIG.cast.length;
+  const batch = track(h.ex.apply([anim('ally', 'nod')], NOW));
+  await flush();
+  // The nod at its peak (200 ms into its 400 ms): ally's head nodes take their group's affine with the nod in it.
+  advance(200);
+  d.run(200);
+  const peak = warp.groupAffine(fields, 1, { ...idleMotion(cast, 200), head: [{ nod: 6, shake: 0 }, { nod: 0, shake: 0 }] });
+  expectAffine(lastMatrix(h, 'face:ally'), peak, 5);
+  expectAffine(lastMatrix(h, 'motion:ally'), peak, 5);
+  // Only ally's plateau: the stranger's head takes its own group's idle affine, with no nod in it.
+  expectAffine(lastMatrix(h, 'motion:stranger'), warp.groupAffine(fields, 0, idleMotion(cast, 200)));
+  // The plate under the head moves exactly with that affine (M-SH8l: the nod reaches the plateau, not the face group).
+  const o = plateWrite(h);
+  for (const k of warp.plateauVertices(ALLY_PLATEAU, warp.PLATE_COLS, warp.PLATE_ROWS)) {
+    const [vx, vy] = warp.vertexAt(k, warp.PLATE_COLS, warp.PLATE_ROWS, ANIM_RIG);
+    const [mx, my] = warp.apply(peak, vx, vy);
+    expect(o[2 * k], `vertex ${k}`).toBeCloseTo(mx - vx, 3);
+    expect(o[2 * k + 1], `vertex ${k}`).toBeCloseTo(my - vy, 3);
+  }
+  // A vertex in the figure's ellipse, off the plateau and its band, keeps the idle figure motion; one off every figure
+  // and every plateau does not move at all.
+  const body = [...Array(warp.PLATE_COLS * warp.PLATE_ROWS).keys()].find((k) => {
+    const [x, y] = warp.vertexAt(k, warp.PLATE_COLS, warp.PLATE_ROWS, ANIM_RIG);
+    const m = ANIM_RIG.cast[0];
+    return m !== undefined && warp.figureWeight(m.body, x, y) > 0 && warp.groupWeights(fields, x, y).sum === 0;
+  });
+  if (body === undefined) {
+    throw new Error('invariant: the figure has a vertex off every plateau');
+  }
+  const [bx, by] = warp.vertexAt(body, warp.PLATE_COLS, warp.PLATE_ROWS, ANIM_RIG);
+  const [ix, iy] = warp.warpOffset(fields, idleMotion(cast, 200), bx, by);
+  expect(o[2 * body]).toBeCloseTo(ix, 3);
+  expect(o[2 * body + 1]).toBeCloseTo(iy, 3);
+  expect(o[0]).toBeCloseTo(0, 9);
+  expect(o[1]).toBeCloseTo(0, 9);
+  // And it returns: the batch is over, the anim state is identity again and the head takes the pure idle affine.
+  advance(400);
+  d.run(400);
+  await flush();
+  expect(batch.done).toBe(true);
+  expectAffine(lastMatrix(h, 'face:ally'), warp.groupAffine(fields, 1, idleMotion(cast, 600)));
+  h.ex.destroy();
+});
+
+test('executor: fx shake moves the world', async () => {
+  const h = harness(S390, quietLoop(), ANIM, undefined, 'draw');
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  const before = h.worlds.length;
+  const batch = track(h.ex.apply([fx('shake')], NOW));
+  await flush();
+  // Mid-shake the world container is jittered off its rest (M-SH8m: the shake is the world's, not a layer's).
+  advance(200);
+  const mid = h.worlds.slice(before);
+  expect(mid.length).toBeGreaterThan(0);
+  expect(mid.some((w) => w.x !== 0 || w.y !== 0)).toBe(true);
+  // And it ends at rest (CH D23).
+  advance(300);
+  await flush();
+  expect(batch.done).toBe(true);
+  expectWorld(lastWorld(h.worlds), REST);
+  h.ex.destroy();
+});
+
+test('executor: reduced motion skips anim and shake while the drive still registers', async () => {
+  // The control first: without reduced motion the same two one-shots run - a timeline each, the head nodded, the
+  // world jittered. It is what makes the reduced arm below falsifiable.
+  const dc = drivenLoop(1_000);
+  const live = harness(S390, dc.loop, ANIM, undefined, 'draw');
+  live.ex.setMotion(warpKit());
+  await live.ex.apply([scene('lamp', 'cut')], NOW);
+  const nodded = track(live.ex.apply([anim('ally', 'nod')], NOW));
+  await flush();
+  advance(200);
+  dc.run(200);
+  expect([nodded.done, live.ex.stats().activeTimelines]).toEqual([false, 1]);
+  const idle = warp.groupAffine(warp.warpFields(ANIM_RIG), 1, idleMotion(ANIM_RIG.cast.length, 200));
+  expect(Math.abs((lastMatrix(live, 'motion:ally')?.ty ?? 0) - idle.ty)).toBeGreaterThan(1);
+  advance(400);
+  await flush();
+  const shaken = track(live.ex.apply([fx('shake')], NOW));
+  await flush();
+  advance(200);
+  expect([shaken.done, live.worlds.some((w) => w.x !== 0 || w.y !== 0)]).toEqual([false, true]);
+  live.ex.destroy();
+
+  // Reduced (RULING 85 c): no timeline is made and no pixel moves, while the drive registers and steps like any
+  // other source.
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, ANIM, undefined, 'draw', { reduced: true });
+  h.ex.setMotion(warpKit());
+  const batch = track(h.ex.apply([scene('lamp', 'cut'), anim('ally', 'nod'), fx('shake')], NOW));
+  await flush();
+  expect([batch.done, h.ex.stats().activeTimelines, h.worlds]).toEqual([true, 0, []]);
+  expect(d.loop.stats().ambientSources).toBe(3);
+  d.run(500);
+  expectAffine(lastMatrix(h, 'motion:ally'), warp.groupAffine(warp.warpFields(ANIM_RIG), 1, idleMotion(ANIM_RIG.cast.length, 500)));
+  expect(plateWrite(h)).toHaveLength(warp.PLATE_COLS * warp.PLATE_ROWS * 2);
+  h.ex.destroy();
+});
+
+test('executor: hop without a figure plane is skipped and logged', async () => {
+  const h = harness(S390, quietLoop(), ANIM);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  const spy = spyErrors();
+  const batch = track(h.ex.apply([anim('ally', 'hop')], NOW));
+  await flush();
+  spy.restore();
+  // The lamp rigs draw no figure plane: the motion is skipped and logged, the batch ends at once and nothing throws.
+  expect(spy.errors).toEqual([['scene: ally has no figure plane, so hop was skipped']]);
+  expect(batch.done).toBe(true);
+  expect(h.ex.stats().activeTimelines).toBe(0);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Planes, props, rooms and the CG cover (lane SH8, 05a §5.1, §5.4): a shot's planes draw in its root and in the props
+// layer, a prop's depth node takes the grid depth at its rect centre, a room's world holds cover() while its nearest
+// layer drifts, and a CG holds the stage's sources while its own drift keeps running.
+
+/** A rig's depth grid (13 x 24 u8, rows top to bottom) as base64: `at(col, row)` in 0..255. */
+const gridOf = (at: (c: number, r: number) => number): string => {
+  const bytes = Uint8Array.from({ length: warp.DEPTH_COLS * warp.DEPTH_ROWS }, (_, k) => at(k % warp.DEPTH_COLS, Math.floor(k / warp.DEPTH_COLS)));
+  let text = '';
+  for (const b of bytes) {
+    text += String.fromCharCode(b);
+  }
+  return btoa(text);
+};
+/** The plate's top half is its nearest layer (255) and its bottom half the farthest (0): a rect centre reads 1 or 0. */
+const HALF_DEPTH = gridOf((_c, r) => (r < 12 ? 255 : 0));
+/** A shot dep over one rig on the wide's bg id. */
+const shotsOf = (rig: ShotRig): typeof MOTION => ({ rigs: () => new Map([['lamp' as BgId, rig]]), half: () => false });
+/** The wide with a far back plane over the plate and a near front plane in the props layer. */
+const PLANES_RIG: ShotRig = {
+  ...wide().rig,
+  planes: [
+    { member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), depth: 0.2, pivot: [750, 1200], front: false },
+    { member: mem('sheet/lamp', [100, 0, 100, 100], [100, 100, 200, 200]), depth: 0.8, pivot: [200, 300], front: true },
+  ],
+};
+/** The wide with a depth grid, and the same wide as a room (its framing is cover() exactly). */
+const DEPTH_RIG: ShotRig = { ...wide().rig, depth: HALF_DEPTH };
+const ROOM_RIG: ShotRig = { ...DEPTH_RIG, frame: 'room' };
+const PLANES = shotsOf(PLANES_RIG);
+const DEPTH = shotsOf(DEPTH_RIG);
+const ROOM_SHOTS = shotsOf(ROOM_RIG);
+
+/** The `depth` node of the prop anchor `key`. */
+const depthNode = (h: ReturnType<typeof harness>, key: string): Node | undefined => {
+  const a = h.liveNodes().find((x) => x.role === 'anchor' && x.key === key);
+  return a === undefined ? undefined : h.liveNodes().find((x) => x.role === 'depth' && x.parent === a.id);
+};
+
+test('executor: a front plane draws above the props and leaves with its shot', async () => {
+  const h = harness(S390, quietLoop(), PLANES);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  const f = restFraming(PLANES_RIG, S390, 2, false);
+  // The back plane is a node in the shot root's content, over the plate (z 0) and under every cast part (z >= 1).
+  const back = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'plane:0'));
+  expect([back.p.z, back.parent]).toEqual([0.5, h.contentOf(one(h.anchors('bg'))).id]);
+  // The front plane is a shot-owned anchor in the props layer, drawn above every prop anchor, at the shot's framing so
+  // its art sits at plate px.
+  expect(h.anchors('props').map((a) => a.key).sort()).toEqual(['lamp', 'plane:1']);
+  expect(h.drawOrder('props').map((a) => a.key)).toEqual(['lamp', 'plane:1']);
+  const front = one(h.anchors('props').filter((a) => a.key === 'plane:1'));
+  expect(front.p).toMatchObject({ x: f.x, y: f.y, scale: f.k });
+  const art = one(h.liveNodes().filter((x) => x.role === 'sprite' && x.parent === h.contentOf(front).id));
+  expect(art.p).toMatchObject({ x: 100, y: 100, w: 200, h: 200 });
+  expect(art.tex?.url).toBe('/assets/sheet_lamp.avif#100,0,100,100');
+  // And both leave with their shot.
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(h.liveNodes().filter((x) => x.key.startsWith('plane:'))).toEqual([]);
+  h.ex.destroy();
+});
+
+test("executor: a prop's depth node shifts by the grid depth at its rect centre", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, DEPTH);
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP], ['key', KEY])], NOW);
+  await flush();
+  d.run(500);
+  const c = warp.driveCenter(warp.DRIVE_SHOT, 500);
+  // The lamp's rect centre reads the plate's nearest half (n = 1) and the key's its farthest (n = 0): the depth node of
+  // each takes (1 - g0) * n * c(t), in stage px.
+  const lamp = depthNode(h, 'lamp')?.p;
+  const key = depthNode(h, 'key')?.p;
+  expect(lamp?.x).toBeCloseTo(0.6 * c[0], 9);
+  expect(lamp?.y).toBeCloseTo(0.6 * c[1], 9);
+  expect(key?.x).toBeCloseTo(0, 9);
+  expect(key?.y).toBeCloseTo(0, 9);
+  h.ex.destroy();
+});
+
+test('executor: a room holds cover() during explore while its nearest layer moves at most 4 CSS px', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, ROOM_SHOTS, undefined, 'draw');
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  // Asserted first: a room's framing is cover() exactly, so its plate reaches past the stage on one axis only.
+  expect(restFraming(ROOM_RIG, S390, 2, false).k).toBeCloseTo(backdropPlacement(S390).scale, 9);
+  // A room's drive gives the world no part of the drift (g0 = 0): the plate never leaves cover().
+  const at: Array<[number, number]> = [];
+  for (let t = 0; t < 26_000; t += 1_000) {
+    d.run(1_000);
+    const p = depthNode(h, 'lamp')?.p;
+    at.push([p?.x ?? 0, p?.y ?? 0]);
+  }
+  expect(h.worlds.length).toBeGreaterThan(0);
+  expect(h.worlds.every((w) => w.x === 0 && w.y === 0 && w.scale === 1)).toBe(true);
+  const o = plateWrite(h);
+  for (let k = 0; k < warp.PLATE_COLS * warp.PLATE_ROWS; k += 1) {
+    const [x, y] = warp.vertexAt(k, warp.PLATE_COLS, warp.PLATE_ROWS, ROOM_RIG);
+    if (x === 0 || y === 0 || x === ROOM_RIG.w || y === ROOM_RIG.h) {
+      expect([o[2 * k], o[2 * k + 1]], `border vertex ${k}`).toEqual([0, 0]);
+    }
+  }
+  // Its nearest layer (n = 1) takes the whole drive: 4 x 3 CSS px at most, and it does move.
+  expect(Math.max(...at.map(([x]) => Math.abs(x)))).toBeLessThanOrEqual(4);
+  expect(Math.max(...at.map(([, y]) => Math.abs(y)))).toBeLessThanOrEqual(3);
+  expect(Math.max(...at.map(([x, y]) => Math.hypot(x, y)))).toBeGreaterThan(0);
+  h.ex.destroy();
+});
+
+test('executor: a CG on stage holds the stage sources and leaves the top one running', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  // Every source the executor registers records its layer when the loop steps it (the loop steps only live sources).
+  const stepped: string[] = [];
+  const add = d.loop.addAmbient;
+  d.loop.addAmbient = (s: AmbientSource) => {
+    const step = s.step;
+    return add({ ...s, step: (t) => {
+      stepped.push(s.layer);
+      step(t);
+    } });
+  };
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).toContain('stage');
+  // The CG comes up: the cover holds every stage source and the CG's own drift keeps running (M-SH8h).
+  stepped.length = 0;
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  await flush();
+  const anchor = one(h.anchors('cg'));
+  const placed = h.worldBox(anchor).x;
+  const held = h.worlds.length;
+  d.run(200);
+  expect(stepped).not.toContain('stage');
+  expect(stepped).toContain('top');
+  // The CG's own drift (05a 5.4: g0 = 1 on a 'top' source) moves the CG: the cg layer is a sibling of world, so the
+  // anchor takes it and the shot under the cover writes no world delta at all.
+  expect(h.worlds.length, 'the shot under the CG writes no world delta').toBe(held);
+  expect(h.worldBox(anchor).x, "the CG's own drift moves the CG").not.toBe(placed);
+  // It leaves: the stage sources step again and the CG's own does not.
+  stepped.length = 0;
+  await h.ex.apply([cg(null, 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).toContain('stage');
+  expect(stepped).not.toContain('top');
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review r1 I1: the drive is the only writer of a head node's affine, a plane's shift node and a prop anchor's depth
+// node, so a drive that goes while its shot stays drawn has to put every one of them back at the rest its build left.
+
+/** The wide with a far back plane, a near front plane and a depth grid: every kind of node the drive writes. */
+const LAYERED_RIG: ShotRig = { ...PLANES_RIG, depth: HALF_DEPTH };
+const LAYERED = shotsOf(LAYERED_RIG);
+
+test('executor: a dropped drive leaves every node it wrote at rest', async () => {
+  let frozen = false;
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, LAYERED, undefined, undefined, { frozen: () => frozen });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), props(['lamp', LAMP], ['key', KEY])], NOW);
+  await flush();
+  d.run(500);
+  // Asserted first: while the drive steps, every node only it writes carries its offset.
+  const back = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'plane:0'));
+  const front = depthNode(h, 'plane:1');
+  const lamp = depthNode(h, 'lamp');
+  expect(Math.hypot(back.p.x ?? 0, back.p.y ?? 0)).toBeGreaterThan(0);
+  expect(Math.hypot(front?.p.x ?? 0, front?.p.y ?? 0)).toBeGreaterThan(0);
+  expect(Math.hypot(lamp?.p.x ?? 0, lamp?.p.y ?? 0)).toBeGreaterThan(0);
+  expect(warp.isIdentity(lastMatrix(h, 'face:ally') ?? warp.IDENTITY)).toBe(false);
+  expect(warp.isIdentity(lastMatrix(h, 'motion:ally') ?? warp.IDENTITY)).toBe(false);
+  expect(warp.isIdentity(lastMatrix(h, 'motion:stranger') ?? warp.IDENTITY)).toBe(false);
+  // The loop turns frozen: the next sync drops the drive and its plate mesh while the shot stays on stage (M-SH8p's
+  // path). The hair lock's mesh stays with its part.
+  d.loop.setAnimation({ frozen: true });
+  frozen = true;
+  await h.ex.apply([wait(1)], { instant: true });
+  await flush();
+  expect(h.meshes().drops).toHaveLength(1);
+  // Every node the drive wrote is back at the rest its build left: no head affine, no plane shift, no prop depth.
+  expectAffine(lastMatrix(h, 'face:ally'), warp.IDENTITY);
+  expectAffine(lastMatrix(h, 'motion:ally'), warp.IDENTITY);
+  expectAffine(lastMatrix(h, 'motion:stranger'), warp.IDENTITY);
+  expect([back.p.x ?? 0, back.p.y ?? 0]).toEqual([0, 0]);
+  expect([front?.p.x ?? 0, front?.p.y ?? 0]).toEqual([0, 0]);
+  expect([lamp?.p.x ?? 0, lamp?.p.y ?? 0]).toEqual([0, 0]);
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review r1 I2: a timed scene's atBlack removes the CG after the batch's own syncCg(), so the cover has to be
+// re-derived there or it holds every stage source of the new scene for one batch.
+
+test('executor: a timed scene dip takes the CG cover off with its CG', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const stepped: string[] = [];
+  const add = d.loop.addAmbient;
+  d.loop.addAmbient = (s: AmbientSource) => {
+    const step = s.step;
+    return add({ ...s, step: (t) => {
+      stepped.push(s.layer);
+      step(t);
+    } });
+  };
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  await h.ex.apply([cg('letter', 'cut')], NOW);
+  await flush();
+  d.run(200);
+  expect(stepped).not.toContain('stage');
+  expect(stepped).toContain('top');
+  // A timed scene dips through black onto a rig-carrying shot: atBlack removes the CG, after this batch's syncCg().
+  stepped.length = 0;
+  const dip = track(h.ex.apply([scene('lamp_cu', 'fade', 800)], NOW));
+  await flush();
+  advance(400);
+  await flush();
+  advance(400);
+  await flush();
+  expect(dip.done).toBe(true);
+  d.run(200);
+  // The cover mirrors cg === null: the new shot's stage sources step and the CG's own source is gone with its CG.
+  expect(stepped).toContain('stage');
+  expect(stepped).not.toContain('top');
   h.ex.destroy();
 });
