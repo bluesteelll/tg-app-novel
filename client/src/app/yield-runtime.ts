@@ -120,6 +120,8 @@ type Open = {
   shownRun: number | null;
   /** The digits the frame's spans last showed, across masks: a change of code tells the player (per-player §5.5). */
   seenDigits: readonly number[] | null;
+  /** An attempt is in flight (per-player §5.5): a store change writes nothing until that attempt's reply settles the frame. */
+  trying: boolean;
 };
 
 /** The end cue of a dropped frame (`dropPuzzle`): the session's end, `closed` for a no-outcome drop, null at `dispose`. */
@@ -893,6 +895,9 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
       return;
     }
     const v = valuesPatch(o, frame);
+    if (v.run !== null && v.run !== o.shownRun) {
+      renewLadder(o, v.run);
+    }
     setFrame(o, { ...v.patch, ...writerPatch });
     if (v.run !== null) {
       o.shownRun = v.run;
@@ -920,7 +925,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
   /** The store's change for `o`'s frame (per-player §5.5 `syncValues`): nothing while a countdown owns the frame. */
   const syncValues = (o: Open): void => {
     const f = frameOf();
-    if (open !== o || f === null || f.id !== o.id || f.retryAfter !== null) {
+    if (open !== o || f === null || f.id !== o.id || f.retryAfter !== null || o.trying) {
       return;
     }
     settle(o, {}, null);
@@ -951,6 +956,22 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         puzzleCue(o, name, index);
       }
     }
+  };
+  /**
+   * W3: a run change drops the ladder's texts of the old run - their tiers stay unlocked with no text, each dropped tier
+   * playing `hint-renewing` - and the server's next status brings the new run's texts with `hint-shown`.
+   */
+  const renewLadder = (o: Open, run: number): void => {
+    const dropped = o.session.valueChanged(run);
+    if (dropped.length === 0 || puzzle.ladder === null) {
+      return;
+    }
+    setLadder(o, { ...o.session.ladder(), busy: true, failed: false }, dropped.map((tier) => ['hint-renewing', tier] as const));
+    void o.session.hints().then((r) => {
+      if (open === o && puzzle.ladder !== null) {
+        setLadder(o, { ...(r.ok ? r.value : o.session.ladder()), busy: false, failed: !r.ok }, [r.ok ? ['hint-shown', null] : ['hint-failed', null]]);
+      }
+    });
   };
   /** The shown ladder's alert, kept by a new request until it answers (a repeat Hint, a use's start). */
   const ladderFailed = (): boolean => puzzle.ladder?.failed ?? false;
@@ -1216,6 +1237,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
       waiting: false,
       shownRun: null,
       seenDigits: null,
+      trying: false,
     };
     open = o;
     o.session.onEnd((e) => onEnd(o, e));
@@ -1296,8 +1318,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
     if (secs <= 0) {
       setFrame(o, { retryAfter: null }); // first: `post(o)` refuses while a countdown runs
       if (!ready(o)) {
-        setFrame(o, { line: 'idle' });
-        puzzleCue(o, 'ready', puzzle.frame?.attemptsLeft ?? null); // nothing posted: the frame takes input again
+        settle(o, { line: 'idle' }, 'ready'); // nothing posted: the frame takes input again, with its values patch
       }
       return;
     }
@@ -1312,6 +1333,8 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
     if (open !== o) {
       return; // the run ended with this answer (solved, failed) or was closed meanwhile
     }
+    // The attempt in flight owns the frame until its own reply settles it; a `busy` reply is another attempt's.
+    o.trying = !r.ok && r.error.kind === 'busy';
     if (r.ok) {
       // `correct` and `failed` end the session first (its listeners run inside `attempt`), so `open !== o` above: the end
       // cues are `dropPuzzle`'s, through `onEnd`.
@@ -1358,12 +1381,10 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         restartFull(o);
         return;
       case 'value-changed':
-        // Per-player §5.5: the store learned the server's value, and that change settled the frame with `renewed`.
-        // A frame it did not reach waits for the entry as an open does.
-        if (puzzle.frame?.busy === true) {
-          o.waiting = true;
-          settle(o, {}, null);
-        }
+        // Per-player §5.5: nothing was compared. The store learned the server's value, and the frame takes its values
+        // patch with the one cue (`renewed` when the run changed), or waits for the entry as an open does.
+        o.waiting = true;
+        settle(o, {}, null);
         return;
       case 'busy':
         return; // another attempt is in flight: its own reply settles the frame
@@ -1389,6 +1410,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
     if (open !== o || f === null || f.id !== o.id || f.busy || f.retryAfter !== null) {
       return false;
     }
+    o.trying = true; // E2: after the refusal guard, so a refused post never owns the frame
     setFrame(o, { busy: true, line: 'checking' });
     puzzleCue(o, 'checking');
     void o.session.attempt().then((r) => attempted(o, r)); // the session answers with a Result; the frame shows it

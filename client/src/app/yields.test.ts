@@ -2562,6 +2562,17 @@ const valuesOf = (v: Readonly<Record<string, PlayerValue>>): Result<ValuesRespon
 const restarted = (v: PlayerValue): Result<PlayerValue, ApiError> => ({ ok: true, value: v });
 /** The frame's own `puzzle:` cues from `from` on (the load hold's and the panel's `ui-state` cues aside). */
 const puzzleKeys = (r: Rig, from = 0): string[] => frameKeys(r, from).filter((k) => k.startsWith('puzzle:'));
+/** The server's status of `safe`: tier 1 unlocked with `text`, rendered for the run `run`. */
+const safeStatus = (run: number, text: string): PuzzleStatus => ({
+  puzzleId: 'ch1.safe',
+  solved: false,
+  hints: [
+    { tier: 1, unlocked: true, text },
+    { tier: 2, unlocked: false, text: null },
+    { tier: 3, unlocked: false, text: null },
+  ],
+  valueRun: run,
+});
 
 /** The host chunk, deferred until the test lands it. */
 const deferredHost = (): { loader: LazyChunks['puzzleHost']; land: () => void } => {
@@ -2951,6 +2962,24 @@ test('yields: a countdown that ends with nothing to post emits puzzle ready', as
   r.clock.advance(5000);
   expect(frameKeys(r, mark)).toHaveLength(3);
   r.yields.dispose();
+  // Per-player (C3): the zero branch takes the frame's values patch with the one cue.
+  const p = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  p.yields.chapterEntered();
+  p.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void p.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  p.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  p.yields.activated(); // a refetch while the countdown owns the frame
+  p.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  const at = p.cues.length;
+  p.clock.advance(2000);
+  await settle();
+  expect(puzzleKeys(p, at)).toEqual(['puzzle:rate-limited@1', 'puzzle:ready@2']);
+  expect([p.puzzle.frame?.line, p.puzzle.frame?.attemptsLeft, p.puzzle.frame?.retryAfter, p.calls.attempts]).toEqual(['idle', 2, null, 1]);
+  p.yields.dispose();
 });
 
 test('yields: a countdown that ends on a frame showing its attempts plays ready with them', async () => {
@@ -3002,6 +3031,31 @@ test('yields: a busy reply leaves the frame to the attempt in flight', async () 
   await settle();
   expect([r.puzzle.frame?.line, r.puzzle.frame?.busy]).toEqual(['wrong', false]);
   r.yields.dispose();
+  // Per-player (C3, M-P8f): the attempt in flight owns the frame - a store change while it runs writes nothing, and
+  // that attempt's own reply settles the frame once.
+  const held = deferred<void>();
+  const p = rig({ world: valuesWorld(), attempts: [{ ok: true, value: { correct: false, solved: false, attemptsLeft: 2, spent: false } }], attemptGate: held.promise });
+  p.yields.chapterEntered();
+  p.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void p.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  p.yields.host.ontry(); // in flight
+  await settle();
+  const pf = p.puzzle.frame;
+  p.puzzle.frame = pf === null ? null : { ...pf, busy: false, line: 'idle' };
+  p.yields.host.ontry(); // reaches the session: busy
+  await settle();
+  const at = p.cues.length;
+  p.yields.activated(); // a store change while the attempt in flight owns the frame
+  p.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(p, at)).toEqual([]);
+  held.resolve();
+  await settle();
+  expect([p.calls.attempts, p.puzzle.frame?.line, p.puzzle.frame?.attemptsLeft]).toEqual([1, 'wrong', 2]);
+  expect(puzzleKeys(p, at)).toEqual(['puzzle:wrong']);
+  p.yields.dispose();
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4033,6 +4087,31 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     r.yields.dispose();
   }
 
+  // GM6c2 C3: a per-player frame's ladder across a run change (the drop and its re-fetch), a 409 value_changed, and a
+  // countdown that ends with nothing to post.
+  {
+    const r = rig({ world: valuesWorld(), hints: heldPort(5).port });
+    const q = heldRequests(r);
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST;
+    const answer = (run: number, over: Partial<PlayerValue> = {}): void => r.values.at(-1)?.answer(valuesOf({ safe: body(run, over) }));
+    await gate(r, log, [
+      ['a per-player frame while its values load', linear(r, SAFE)],
+      ['the values', () => answer(3, { attemptsLeft: 2 })],
+      ['Hint', () => r.yields.host.onhint()],
+      ['the status of run 3', () => q.status({ ok: true, value: safeStatus(3, 'OLD') })],
+      ['a refresh', () => r.yields.activated()],
+      ['a new run drops the ladder', () => answer(4, { attemptsLeft: 2 })],
+      ['the re-fetch answers', () => q.status({ ok: true, value: safeStatus(4, 'NEW') })],
+      ['Try', () => r.yields.host.ontry()],
+      ['answered value_changed', () => q.attempt({ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(5, { attemptsLeft: 2 }) }, retryAfter: null } })],
+      ['Try', () => r.yields.host.ontry()],
+      ['answered rate-limited', () => q.attempt(httpError(429, 1))],
+      ['the countdown ends with nothing to post', () => r.clock.advance(1000)],
+    ]);
+    r.yields.dispose();
+  }
+
   expect(log.problems).toEqual([]);
   // Non-vacuous: the views the gate met hold exactly the tables' fields, and every field with covering keys moved.
   const frameFields = Object.keys(FRAME_FIELD_CUES) as (keyof PuzzleFrameView)[];
@@ -4044,7 +4123,7 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     ...ladderFields.filter((f) => 'keys' in LADDER_FIELD_CUES[f]).map((f) => `ladder.${f}`),
   ].sort();
   expect([...log.moved].sort()).toEqual(covered);
-  expect(log.steps).toBe(123);
+  expect(log.steps).toBe(135);
 });
 
 test('yields: a screens change closes a panel before it opens the next', async () => {
@@ -4319,6 +4398,81 @@ test('yields: a value_changed reply plays renewed, never offline', async () => {
   await settle();
   expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:renewed']);
   expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  r.yields.dispose();
+});
+
+test('yields: a post refused during a countdown leaves trying false', async () => {
+  // E2: `o.trying = true` sits immediately after post's refusal guard and before its frame write, so a refused post
+  // never owns the frame - and a store change after the countdown still settles it.
+  const start = runtimeSource.indexOf('  const post = ');
+  const src = runtimeSource.slice(start, runtimeSource.indexOf('\n  };\n', start));
+  expect([src.indexOf('return false;') < src.indexOf('o.trying = true;'), src.indexOf('o.trying = true;') < src.indexOf('setFrame(o, { busy: true')]).toEqual([true, true]);
+  const r = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  r.yields.host.ontry(); // refused: a countdown runs
+  await settle();
+  expect(r.calls.attempts).toBe(1);
+  r.clock.advance(2000); // it ends with nothing to post
+  await settle();
+  const mark = r.cues.length;
+  r.yields.activated(); // a refetch: the store's change still settles the frame
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:renewed']);
+  r.yields.dispose();
+});
+
+test("yields: a value change drops the other run's tier texts from the ladder", async () => {
+  const r = rig({ world: valuesWorld(), hints: ladderPort(5).port });
+  const q = heldRequests(r);
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.onhint();
+  q.status({ ok: true, value: safeStatus(3, 'OLD') });
+  await settle();
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: 'OLD', state: 'unlocked' });
+  r.yields.activated(); // a refetch: the run changed
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  // The run-3 text is gone; the tier stays unlocked with no text while the server's next status is fetched.
+  expect(r.puzzle.ladder).toMatchObject({ busy: true });
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: null, state: 'unlocked' });
+  q.status({ ok: true, value: safeStatus(4, 'NEW') });
+  await settle();
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: 'NEW', state: 'unlocked' });
+  r.yields.dispose();
+});
+
+test('yields: a drop plays hint-renewing and the re-fetch plays hint-shown', async () => {
+  const r = rig({ world: valuesWorld(), hints: ladderPort(5).port });
+  const q = heldRequests(r);
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.onhint();
+  q.status({ ok: true, value: safeStatus(3, 'OLD') });
+  await settle();
+  const mark = r.cues.length;
+  r.yields.activated();
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  // The drop: the hold and one `hint-renewing` per dropped tier, and nothing else until the status answers.
+  expect(ladderKeys(r, mark)).toEqual(['ui-state:waiting@hints', 'puzzle:hint-renewing@1']);
+  const after = r.cues.length;
+  q.status({ ok: true, value: safeStatus(4, 'NEW') });
+  await settle();
+  expect(ladderKeys(r, after)).toEqual(['ui-state:waited@hints', 'puzzle:hint-shown']);
   r.yields.dispose();
 });
 
