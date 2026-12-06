@@ -794,7 +794,10 @@ test('mechanics: a device keeps its levers across a zoom-out and a reload', asyn
   let frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
   await part(frame, 0).tap();
   await expect.poll(() => drawn(frame, 4), { timeout: CUE_MS, message: 'the first throw' }).toEqual(['2', '2', '1', '1']);
-  // Out of the view and back in: the throw is still drawn.
+  // Out of the view and back in: the throw is still drawn. The leave control is an intent like any tap, and a tap
+  // while a batch runs only completes that batch (app/game.ts D7): the throw's own state batch is still running
+  // here, so the scene rests first, as T4 does before its own leave.
+  await atRest(page);
   await leave(page).tap();
   await expect(hotspot(page, 'lamp_room', 'to_cabinet', 'ch3')).toBeVisible({ timeout: STEP_MS });
   frame = await intoDevice(page, 'lamp_room', 'to_cabinet', 'cabinet');
@@ -859,7 +862,9 @@ test('mechanics: the shrine bells post at full length, and a rate-limited sequen
   await expect.poll(() => shrinePosts.urls.length, { timeout: CUE_MS, message: 'the full list posted once' }).toBe(1);
   await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the shrine solved' }).toContain('puzzle:solved');
   await expect(shrine).toBeHidden({ timeout: CUE_MS });
-  // The fog bells with their first attempt answered 429: the countdown ends and the reached order posts again.
+  // The fog bells with their first attempt answered 429: the countdown ends and the reached order posts again. The
+  // solved shrine's own batch (its lock opening, the lit bells) may still run, so the scene rests before the leave.
+  await atRest(page);
   await leave(page).tap();
   await expect(hotspot(page, 'fog_gallery', 'to_fog', 'ch3')).toBeVisible({ timeout: STEP_MS });
   await answerOnce(page, '**/api/puzzles/ch3.fog_bells/attempts', { status: 429, headers: { 'Retry-After': '2' }, body: '{"error":"rate_limited"}' });
