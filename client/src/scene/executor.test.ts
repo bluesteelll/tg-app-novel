@@ -2,11 +2,13 @@ import { gsap } from 'gsap/gsap-core';
 import { expect, test, vi } from 'vitest';
 
 import { ROOM_SOURCE } from '../geom/cover.ts';
-import type { Size } from '../geom/cover.ts';
+import type { CueEvent } from '../cues/types.ts';
+import type { Box, Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
 import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
-import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, Rect, Slot } from '../story/staging.ts';
+import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
+import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
 import { createExecutor } from './executor.ts';
 import type { ExecutorDeps, GroupRef, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
@@ -15,6 +17,7 @@ import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
 import * as hair from './motion/hair-mesh.ts';
 import type { ShotMotionKit } from './motion/index.ts';
+import * as sceneMotions from './motion/scene-motions.ts';
 import * as warp from './motion/warp.ts';
 import type { FlatPlan, GpuLedger, GpuObject } from './flatten.ts';
 import { backdropPlacement, propPlacement } from './layout.ts';
@@ -2724,7 +2727,7 @@ test("executor: a dissolve draws the old shot's snapshot over the new shot and d
   expect(drops(h)).toEqual(['dropTarget:screen']);
   expect(h.flats()).toEqual([]);
   expect(h.registry.reserveStats()).toEqual(NO_RESERVATION);
-  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0 });
+  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [] });
   h.ex.destroy();
   expect(h.liveNodes()).toEqual([]);
 });
@@ -2830,7 +2833,7 @@ test('executor: a refused target dissolves by container alpha and counts flatRef
     expect(d.done, arm).toBe(true);
     expect(h.anchors('bg').map((x) => x.key), arm).toEqual(['bg/lamp_cu']);
     expect(h.log.filter((x) => x.startsWith('flatten:')), arm).toEqual(arm === 'a closed render gate' ? ['flatten:refused'] : []);
-    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1 });
+    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [] });
     if (band?.ok === true) {
       h.registry.unreserve(band.value);
     }
@@ -3003,7 +3006,7 @@ test('executor: a face change patches only the union of the old and new expressi
   expect(flatLog(h).slice(4)).toEqual(['destroy:bg:face/lamp/ally/smile', 'destroy:bg:sheet/lamp', 'drop:face:ally', 'dropTarget:patch:bg/lamp']);
   expect(faceAlphas(h)).toEqual(['face:stranger@1', 'face:ally@1']);
   expect(h.registry.reserveStats()).toEqual(NO_RESERVATION);
-  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0 });
+  expect(h.ex.stats()).toEqual({ activeTimelines: 0, flatRefused: 0, cueTweens: 0, cueTargets: [] });
 
   // Review O1: two faces in one batch, one back to its rest. Both renders see both faces at their after-state, so
   // neither patch keeps the other's before-state where they would overlap; a tap ends both.
@@ -3062,7 +3065,7 @@ test('executor: a refused patch falls back to the expression crossfade and count
       'drop:face:ally',
     ]);
     expect(h.log.filter((x) => x.startsWith('flatten:')), arm).toEqual(arm === 'a closed render gate' ? ['flatten:refused'] : []);
-    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1 });
+    expect(h.ex.stats(), arm).toEqual({ activeTimelines: 0, flatRefused: 1, cueTweens: 0, cueTargets: [] });
     if (band?.ok === true) {
       h.registry.unreserve(band.value);
     }
@@ -5000,5 +5003,434 @@ test('executor: a timed scene dip takes the CG cover off with its CG', async () 
   // The cover mirrors cg === null: the new shot's stage sources step and the CG's own source is gone with its CG.
   expect(stepped).toContain('stage');
   expect(stepped).not.toContain('top');
+  h.ex.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cue motions (lane SH10, D8 / D10): a cue's scene motion plays on the stage's own targets - the `motion` node of an
+// anchor, the camera term and a cast member's head term - and a cue whose target is not on stage defers to the end of
+// the next build's `syncProps`, where it is applied or dropped.
+
+/** SH10's scene-motion table beside SH8's vertex math. */
+const cueKit = (): ShotMotionKit => ({ ...warpKit(), sceneMotions });
+/** A cue whose dispatch's diff names one anchor: `scene:anchor` lifts and dips it. */
+const anchorCue = (at: string): CueEvent => ({
+  cue: { kind: 'puzzle', puzzle: 'drawer' as PuzzleLocalId, name: 'solved', index: null },
+  box: null,
+  point: null,
+  diff: [{ at: at as AnchorKey, from: null, to: null }],
+  el: null,
+});
+/**
+ * D11: a `fact:*` cue whose dispatch's diff names one anchor - the shape the seven red e2e names hit while a device
+ * view is open. It keeps the held window open, unlike the lane's own `solved` fixture, which closes it.
+ */
+const factCue = (at: string): CueEvent => ({
+  cue: { kind: 'fact', fact: { kind: 'held', id: 'fuse' }, change: 'added', cause: { verb: 'device', at: null, item: null, via: null } },
+  box: null,
+  point: null,
+  diff: [{ at: at as AnchorKey, from: null, to: null }],
+  el: null,
+});
+/** D12 (a): a frame cue of a device view with no diff of its own - `opened` opens the held window, `solved` closes it. */
+const frameCue = (name: 'opened' | 'solved'): CueEvent => ({
+  cue: { kind: 'puzzle', puzzle: 'drawer' as PuzzleLocalId, name, index: null },
+  box: null,
+  point: null,
+  diff: [],
+  el: null,
+});
+/**
+ * D12 (a) / I1: a frame's appearance - the `ui-state` `panel-open` cue of the puzzle panel, emitted at the frame
+ * write (`yields.ts`' `appear`) before the `puzzle:*` cue that waits on the host chunk.
+ */
+const frameAppearCue = (): CueEvent => ({
+  cue: { kind: 'ui-state', name: 'panel-open', panel: 'puzzle', item: null },
+  box: null,
+  point: null,
+  diff: [],
+  el: null,
+});
+/** A `move:*` cue into a room: the camera pushes toward `box`, the root dips and the first face on stage nods. */
+const moveCue = (box: Box = { x: 300, y: 600, w: 80, h: 60 }): CueEvent => ({
+  cue: { kind: 'move', from: null, to: 'room' as RoomId, via: null, how: 'walk' },
+  box,
+  point: null,
+  diff: [],
+  el: null,
+});
+/** The `motion` node of the anchor `key` - the one node a cue tween writes (SH8's parallax writes `depth`). */
+const motionNodeOf = (h: ReturnType<typeof harness>, key: string): Node => one(h.liveNodes().filter((x) => x.role === 'motion' && x.key === key));
+const depthNodeOf = (h: ReturnType<typeof harness>, key: string): Node => one(h.liveNodes().filter((x) => x.role === 'depth' && x.key === key));
+test('executor: a motion command tweens its target anchor and a tap completes it', async () => {
+  const h = harness();
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  expect(node.p.y).toBeUndefined();
+  h.ex.cue(anchorCue('room.lamp'));
+  // A started tween counts as activity (D5): the anchor's `motion` node lifts by 10 px and its alpha dips.
+  expect(h.ex.stats().activeTimelines).toBe(1);
+  expect(h.ex.stats().cueTargets).toEqual(['prop:room.lamp']);
+  advance(150);
+  expect(node.p.y).toBeCloseTo(-5, 1);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(150);
+  expect(node.p.y).toBeCloseTo(-10, 2);
+  // A tap jumps it to its end: the node is at rest and the list is empty.
+  h.ex.complete();
+  expect(h.ex.stats().activeTimelines).toBe(0);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
+});
+test('executor: a cue tween and the parallax compose on a prop anchor', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION);
+  const control = harness(S390, d.loop, MOTION);
+  for (const x of [h, control]) {
+    x.ex.setMotion(cueKit());
+    await x.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  }
+  await flush();
+  d.run(200);
+  h.ex.cue(anchorCue('room.lamp'));
+  advance(150);
+  d.run(150);
+  // The tween wrote the `motion` node and the drive the `depth` node: the drawn position is the composition, and
+  // neither writer touched the other's node (M-SH10a would tween the `depth` node instead).
+  expect(motionNodeOf(h, 'room.lamp').p.y).toBeCloseTo(-5, 1);
+  expect(depthNodeOf(h, 'room.lamp').p.y).toBeCloseTo(depthNodeOf(control, 'room.lamp').p.y ?? 0, 6);
+  expect((h.worldBox(one(h.live('props'))).y ?? 0) - (control.worldBox(one(control.live('props'))).y ?? 0)).toBeCloseTo(-5, 1);
+  // After the tween the `motion` node is at rest and the parallax still draws what the drive wrote.
+  advance(600);
+  d.run(600);
+  expect(motionNodeOf(h, 'room.lamp').p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  expect(depthNodeOf(h, 'room.lamp').p.y).toBeCloseTo(depthNodeOf(control, 'room.lamp').p.y ?? 0, 6);
+  h.ex.destroy();
+  control.ex.destroy();
+});
+
+test('executor: a world and a face cue motion survive their per-frame writers', async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const control = harness(S390, d.loop, MOTION, undefined, 'draw');
+  for (const x of [h, control]) {
+    x.ex.setMotion(cueKit());
+    await x.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  }
+  await flush();
+  // A batch in flight: the camera term is licensed (D3).
+  const batch = track(h.ex.apply([wait(1_000)], NOW));
+  const controlBatch = track(control.ex.apply([wait(1_000)], NOW));
+  await flush();
+  h.ex.cue(moveCue());
+  advance(300);
+  d.run(300);
+  // One drawn frame at the motion's peak: the composed world and the head's affine both differ from the frame the
+  // per-frame writers draw alone - a tween on a node the drive owns would have been overwritten (M-SH10b).
+  expect(lastWorld(h.worlds)).not.toEqual(lastWorld(control.worlds));
+  expect(lastWorld(h.worlds)).not.toEqual(REST);
+  expect(lastMatrix(h, 'face:ally')).not.toEqual(lastMatrix(control, 'face:ally'));
+  expect(h.ex.stats().cueTweens).toBe(3);
+  h.ex.complete();
+  control.ex.complete();
+  await flush();
+  expect([batch.done, controlBatch.done]).toEqual([true, true]);
+  h.ex.destroy();
+  control.ex.destroy();
+});
+test('executor: a cue whose target is not on stage and does not appear in the next build plays nothing, and the pending entry is gone', async () => {
+  // (a) An anchor that is never built: no tween, no write, no throw - and the entry is gone after the next build.
+  const a = harness();
+  a.ex.setMotion(cueKit());
+  await a.ex.apply([bg('room', 'cut')], NOW);
+  a.ex.cue(anchorCue('room.drawer'));
+  expect([a.ex.stats().activeTimelines, a.ex.stats().cueTweens]).toEqual([0, 0]);
+  expect(a.ex.stats().cueTargets).toEqual(['prop:room.drawer']);
+  await a.ex.apply([bg('street', 'cut')], NOW);
+  expect(a.ex.stats().activeTimelines).toBe(0);
+  // Dropped at that drain: a later build that does produce the anchor plays nothing (M-SH10n would replay it here).
+  await a.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect([a.ex.stats().activeTimelines, a.ex.stats().cueTweens]).toEqual([0, 0]);
+  expect(motionNodeOf(a, 'room.drawer').p.y).toBeUndefined();
+  a.ex.destroy();
+
+  // (b) No root, no camera term and no face on stage: nothing plays, and the entry goes at the next build's drain.
+  const b = harness();
+  b.ex.setMotion(cueKit());
+  b.ex.cue(moveCue());
+  expect([b.ex.stats().activeTimelines, b.ex.stats().cueTweens]).toEqual([0, 0]);
+  await b.ex.apply([props()], NOW);
+  await b.ex.apply([bg('room', 'cut')], NOW);
+  expect([b.ex.stats().activeTimelines, b.ex.stats().cueTweens]).toEqual([0, 0]);
+  expect(motionNodeOf(b, 'bg/room').p).toEqual({});
+  b.ex.destroy();
+
+  // (c) A tween on an anchor the next batch retires: the node sweep ends it, so no write reaches a dropped node and
+  // `activeTimelines` returns to 0 (M-SH10m leaves the tween writing to a dead node, which the stage refuses).
+  const c = harness();
+  c.ex.setMotion(cueKit());
+  await c.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  c.ex.cue(anchorCue('room.lamp'));
+  expect(c.ex.stats().activeTimelines).toBe(1);
+  await c.ex.apply([props()], NOW);
+  expect(c.liveNodes().filter((x) => x.role === 'motion' && x.key === 'room.lamp')).toEqual([]);
+  advance(400);
+  expect(c.ex.stats().activeTimelines).toBe(0);
+  c.ex.destroy();
+});
+test("executor: a cue tween ends at its target's rest", async () => {
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, MOTION, undefined, 'draw');
+  const control = harness(S390, d.loop, MOTION, undefined, 'draw');
+  for (const x of [h, control]) {
+    x.ex.setMotion(cueKit());
+    await x.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  }
+  await flush();
+  const batch = track(h.ex.apply([wait(1_000)], NOW));
+  const controlBatch = track(control.ex.apply([wait(1_000)], NOW));
+  await flush();
+  h.ex.cue(moveCue());
+  h.ex.cue(anchorCue('room.lamp'));
+  advance(300);
+  d.run(300);
+  // At the peak every term is away from rest: the root dips, the anchor lifts, the camera pushes, the head nods.
+  const root = motionNodeOf(h, 'bg/lamp');
+  const anchor = motionNodeOf(h, 'room.lamp');
+  expect(root.p.alpha).toBeCloseTo(0.55, 2);
+  expect(anchor.p.y).toBeCloseTo(-10, 2);
+  expect(lastWorld(h.worlds)).not.toEqual(lastWorld(control.worlds));
+  expect(lastMatrix(h, 'face:ally')).not.toEqual(lastMatrix(control, 'face:ally'));
+  // Every term is back at rest once the tweens end: no cue leaves a permanent offset (CH D23, M-SH10i).
+  advance(400);
+  d.run(400);
+  expect(root.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  expect(anchor.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  expect(lastWorld(h.worlds)).toEqual(lastWorld(control.worlds));
+  expect(lastMatrix(h, 'face:ally')).toEqual(lastMatrix(control, 'face:ally'));
+  h.ex.complete();
+  control.ex.complete();
+  await flush();
+  expect([batch.done, controlBatch.done]).toEqual([true, true]);
+  h.ex.destroy();
+  control.ex.destroy();
+});
+
+test('executor: a world cue motion inside a batch moves the camera', async () => {
+  const h = harness(S390, quietLoop(), MOTION, undefined, 'draw');
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  const batch = track(h.ex.apply([wait(1_000)], NOW));
+  await flush();
+  const before = h.worlds.length;
+  const rest = lastWorld(h.worlds) ?? REST;
+  h.ex.cue(moveCue());
+  advance(150);
+  // With a batch in flight the push writes the camera term: the world container moves off the rest it held.
+  const mid = h.worlds.slice(before);
+  expect(mid.length).toBeGreaterThan(0);
+  expect(mid.some((w) => w.x !== rest.x || w.y !== rest.y)).toBe(true);
+  // And it comes back: the term is zero again when the tween ends.
+  advance(600);
+  expect(lastWorld(h.worlds)).toEqual(rest);
+  expect(batch.done).toBe(false);
+  h.ex.complete();
+  await flush();
+  h.ex.destroy();
+});
+
+test('executor: a world cue motion in an idle yield does not move the camera', async () => {
+  const h = harness(S390, quietLoop(), MOTION, undefined, 'draw');
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  expect(h.ex.stats().activeTimelines).toBe(0);
+  const before = h.worlds.length;
+  h.ex.cue(moveCue());
+  // The entry-point guard (D3): with no batch in flight the camera and head terms are dropped, so the dissolve alone
+  // plays and the world container never moves.
+  expect(h.ex.stats().cueTargets).toEqual(['world', 'bg', 'face']);
+  expect(h.ex.stats().cueTweens).toBe(1);
+  advance(150);
+  expect(h.worlds.slice(before)).toEqual([]);
+  expect(motionNodeOf(h, 'bg/lamp').p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  expect(h.worlds.slice(before)).toEqual([]);
+  expect(motionNodeOf(h, 'bg/lamp').p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
+});
+test('executor: a cue whose target appears in the next build plays', async () => {
+  // (a) The dip case: the props sync runs inside the batch's own dip callback, so the anchors exist only there - the
+  // drain at the end of that `syncProps` applies the entry, and the pending list is empty after it.
+  const a = harness();
+  a.ex.setMotion(cueKit());
+  await a.ex.apply([bg('room', 'cut')], NOW);
+  a.ex.cue(anchorCue('room.drawer'));
+  expect(a.ex.stats().cueTweens).toBe(0);
+  const dip = track(a.ex.apply([scene('street', 'fade', 800), props(['drawer', DRAWER, 'room.drawer'])], NOW));
+  await flush();
+  // The batch has built and its anchors do not exist yet: the drain has not run (M-SH10o drains at build()'s end).
+  expect(a.ex.stats().cueTweens).toBe(0);
+  advance(400);
+  expect(a.ex.stats().cueTweens).toBe(1);
+  advance(150);
+  expect(motionNodeOf(a, 'room.drawer').p.y).toBeCloseTo(-5, 1);
+  advance(800);
+  await flush();
+  expect(dip.done).toBe(true);
+  // The list was emptied at that drain: a later build that re-creates the anchor replays nothing.
+  await a.ex.apply([props()], NOW);
+  await a.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect(a.ex.stats().cueTweens).toBe(1);
+  a.ex.destroy();
+
+  // (b) A pending entry survives an `apply` that builds its target: apply settles its batches without clearing it
+  // (M-SH10p clears the list through the exported `complete()`).
+  const b = harness();
+  b.ex.setMotion(cueKit());
+  await b.ex.apply([bg('room', 'cut')], NOW);
+  b.ex.cue(anchorCue('room.drawer'));
+  await b.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect(b.ex.stats().cueTweens).toBe(1);
+  b.ex.destroy();
+
+  // (c) A throw inside the deferred dip callback: that path has no in-executor drop point, so the entry is bounded by
+  // the NEXT drain - and it cannot survive two consecutive drains (M-SH10q).
+  const c = harness();
+  c.ex.setMotion(cueKit());
+  await c.ex.apply([bg('room', 'cut')], NOW);
+  c.ex.cue(anchorCue('room.drawer'));
+  let fail = true;
+  const sprite = c.adapter.sprite.bind(c.adapter);
+  c.adapter.sprite = (layer, tex, g) => {
+    if (fail && tex.id === 'prop/lamp') {
+      throw new Error('stage: a bug in the build of prop/lamp');
+    }
+    return sprite(layer, tex, g);
+  };
+  // The throwing batch builds another anchor, so the entry waiting for the drawer is not the one it was about to make.
+  const failing = track(c.ex.apply([scene('street', 'fade', 800), props(['lamp', LAMP, 'room.lamp'])], NOW));
+  await flush();
+  // The dip callback runs `syncProps` on GSAP's tick: the throw escapes build's catch and queue's failure handler.
+  expect(() => advance(400)).toThrow('stage: a bug in the build of prop/lamp');
+  await flush();
+  expect(c.ex.stats().cueTweens).toBe(0);
+  // Q9's settle-fact: the throw escapes build's catch and queue's failure handler, and what that batch skipped is its
+  // own `syncProps` - its timeline still runs out and settles it, and the ticker keeps running.
+  advance(400);
+  await flush();
+  expect(failing.done).toBe(true);
+  fail = false;
+  // The next build's drain applies the entry that was waiting (bounded by the next drain)...
+  await c.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect(c.ex.stats().cueTweens).toBe(1);
+  // ...and it cannot survive two consecutive drains: a build that removes and re-creates the anchor replays nothing.
+  await c.ex.apply([props()], NOW);
+  await c.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect(c.ex.stats().cueTweens).toBe(1);
+  c.ex.destroy();
+});
+
+test('executor: a cue lifts no prop anchor while a device view is open', async () => {
+  // (a) A device view is open - its `puzzle:opened` cue arrived before the motion kit landed (M-C4g) - and a fact cue
+  // names a built anchor: the tween starts, the target is requested, the alpha dips, and `y` never leaves rest.
+  const a = harness();
+  a.ex.cue(frameCue('opened'));
+  a.ex.setMotion(cueKit());
+  await a.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(a, 'room.lamp');
+  a.ex.cue(factCue('room.lamp'));
+  expect([a.ex.stats().cueTweens, a.ex.stats().activeTimelines]).toEqual([1, 1]);
+  expect(a.ex.stats().cueTargets).toEqual(['prop:room.lamp']);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  a.ex.destroy();
+
+  // (b) The drain path is guarded too: a cue whose target is not on stage at `cue(e)` and appears in the next build's
+  // `syncProps` plays its alpha dip there and no geometry (M-C4d filters at `cue(e)` only).
+  const b = harness();
+  b.ex.cue(frameCue('opened'));
+  b.ex.setMotion(cueKit());
+  await b.ex.apply([bg('room', 'cut')], NOW);
+  b.ex.cue(factCue('room.drawer'));
+  expect(b.ex.stats().cueTweens).toBe(0);
+  await b.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect([b.ex.stats().cueTweens, b.ex.stats().activeTimelines]).toEqual([1, 1]);
+  const drawer = motionNodeOf(b, 'room.drawer');
+  advance(150);
+  expect(drawer.p.y).toBe(0);
+  expect(drawer.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  expect(drawer.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  b.ex.destroy();
+
+  // (c) The guard is a window, not a latch: the frame's end cue closes it and the same fact cue lifts again (M-C4f).
+  const c = harness();
+  c.ex.cue(frameCue('opened'));
+  c.ex.setMotion(cueKit());
+  await c.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const lamp = motionNodeOf(c, 'room.lamp');
+  c.ex.cue(factCue('room.lamp'));
+  advance(600);
+  expect(lamp.p.y).toBe(0);
+  c.ex.cue(frameCue('solved'));
+  c.ex.cue(factCue('room.lamp'));
+  expect(c.ex.stats().cueTweens).toBe(2);
+  advance(150);
+  expect(lamp.p.y).toBeCloseTo(-5, 1);
+  advance(600);
+  expect(lamp.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  c.ex.destroy();
+});
+
+test("executor: a cue lifts no prop anchor from the frame's appearance to its puzzle cue", async () => {
+  // I1: the frame is on screen from its appearance - `openPuzzle` writes it and `appear(o)` emits the `ui-state`
+  // `panel-open` cue of the puzzle panel - while the `puzzle:opened` cue that opens the held window waits on the host
+  // chunk. A fact cue arriving in that window still starts its tween and dips the alpha, and moves no geometry.
+  const h = harness();
+  h.ex.cue(frameAppearCue());
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  h.ex.cue(factCue('room.lamp'));
+  expect([h.ex.stats().cueTweens, h.ex.stats().activeTimelines]).toEqual([1, 1]);
+  expect(h.ex.stats().cueTargets).toEqual(['prop:room.lamp']);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
+});
+
+test('executor: a cue lifts no prop anchor while a pointer is down', async () => {
+  const h = harness();
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  // A pointer is down and no device view is open, so only the pointer half holds (M-C4b ignores it): the tween starts
+  // and the alpha dips, and no geometry moves.
+  h.ex.hold(true);
+  h.ex.cue(factCue('room.lamp'));
+  expect([h.ex.stats().cueTweens, h.ex.stats().activeTimelines]).toEqual([1, 1]);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  // The pointer comes up: the same cue lifts again, and both tweens are counted.
+  h.ex.hold(false);
+  h.ex.cue(factCue('room.lamp'));
+  expect(h.ex.stats().cueTweens).toBe(2);
+  advance(150);
+  expect(node.p.y).toBeCloseTo(-5, 1);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
   h.ex.destroy();
 });

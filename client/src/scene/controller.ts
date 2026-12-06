@@ -92,6 +92,10 @@ export type SceneStats = {
   // The plate mesh (lane SH8): optional in the type only, as above; the controller always reports it.
   /** Live plate-mesh geometries, as the GPU ledger's mesh family counts them - never inside the targets family. */
   meshBuffers?: number;
+  // The cue tweens (lane SH10): optional in the type only, as above; the controller always reports them.
+  /** Cue tweens started since the executor was made (cumulative) and the distinct target keys requested since then. */
+  cueTweens?: number;
+  cueTargets?: readonly string[];
 };
 
 export interface SceneController {
@@ -732,6 +736,10 @@ export function createSceneController(): SceneController {
       core?.executor.setMotion(kit);
     },
   });
+  /** The session's cue subscription (D11): the previous session's is dropped before the next one is made. */
+  let offCues: ReturnType<CueBus['subscribe']> | null = null;
+  /** D12 (b): the page's capture listeners that tell the executor a pointer is down; removed in `destroy()`. */
+  let offPointer: (() => void) | null = null;
   const steps = sceneSteps(() => core, loader);
 
   const onResize = (): void => {
@@ -984,6 +992,18 @@ export function createSceneController(): SceneController {
       // The renderer's only sizing after init: the host's box, whatever changed it (a window resize, Telegram's height).
       const observer = new ResizeObserver(onResize);
       core = { host, resolution, app, ledger, tier, registry, scheduler, loop, executor, flow, observer };
+      // D12 (b): the same `document` the render loop reads, in the capture phase: while a pointer is down the executor
+      // drops a cue's prop-anchor geometry, so a stroke never lands on a surface that moved under it.
+      const pointerDown = (): void => core?.executor.hold(true);
+      const pointerUp = (): void => core?.executor.hold(false);
+      document.addEventListener('pointerdown', pointerDown, { capture: true });
+      document.addEventListener('pointerup', pointerUp, { capture: true });
+      document.addEventListener('pointercancel', pointerUp, { capture: true });
+      offPointer = () => {
+        document.removeEventListener('pointerdown', pointerDown, { capture: true });
+        document.removeEventListener('pointerup', pointerUp, { capture: true });
+        document.removeEventListener('pointercancel', pointerUp, { capture: true });
+      };
       observer.observe(host);
       watch(app.canvas);
       if (pendingManifest !== null) {
@@ -1060,6 +1080,14 @@ export function createSceneController(): SceneController {
         holds.setAnimation({ frozen: mode === 'frozen' });
       }
     },
+    sceneCues(subscribe) {
+      // Called once per session, before the mount: the handler plays nothing until an executor exists, and the
+      // previous session's subscription is dropped first, so no bus keeps feeding this controller.
+      offCues?.();
+      offCues = subscribe('scene', (e) => {
+        core?.executor.cue(e);
+      });
+    },
     stats() {
       const counters = { rebuilds, gen, staleFrames, visibleReviveMs };
       if (core === null) {
@@ -1067,7 +1095,9 @@ export function createSceneController(): SceneController {
         const windows = { window: { pending: 0, ids: [] }, rooms: [], warm: 0, warmBytes: 0, previews: 0 };
         const flats = { targets: 0, targetBytes: 0, targetsCreated: 0, targetsDestroyed: 0, reservations: 0, reservedBytes: 0, flatRefused: 0, meshBuffers: 0 };
         const faces = { motion: loader.state(), frames: 0, ambientFrames: 0, ambientSources: 0, blinks: 0 };
-        return { ...none, openBitmaps: 0, stale: 0, reviveFailed: 0, reviving: false, ...counters, ...windows, ...flats, ...faces };
+        // No executor before the mount, so no cue was ever requested (the handler is a no-op while `core` is null).
+        const cues = { cueTweens: 0, cueTargets: [] };
+        return { ...none, openBitmaps: 0, stale: 0, reviveFailed: 0, reviving: false, ...counters, ...windows, ...flats, ...faces, ...cues };
       }
       const r = core.registry.stats();
       const ex = core.executor.stats();
@@ -1093,6 +1123,8 @@ export function createSceneController(): SceneController {
         meshBuffers: core.ledger.meshStats().meshes,
         ...core.registry.reserveStats(),
         flatRefused: ex.flatRefused,
+        cueTweens: ex.cueTweens,
+        cueTargets: ex.cueTargets,
         motion: loader.state(),
         frames: l.frames,
         ambientFrames: l.ambientFrames,
@@ -1139,6 +1171,10 @@ export function createSceneController(): SceneController {
         return;
       }
       state = 'destroyed';
+      offCues?.();
+      offCues = null;
+      offPointer?.();
+      offPointer = null;
       pendingManifest = null;
       const c = core;
       core = null;

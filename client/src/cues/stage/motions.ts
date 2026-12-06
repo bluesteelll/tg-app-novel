@@ -29,9 +29,9 @@ export type CueTarget =
   | 'alert'
   | 'notice';
 
-type Brand<T, B extends string> = T & { readonly __brand: B };
-/** MR1's union of named scene motions (SH10 declares them and the `SceneMotion` contract). */
-export type SceneMotionId = Brand<string, 'SceneMotionId'>;
+/** The named scene motions (SH10, I3), as data so the gate can close the table against the union it defines. */
+export const SCENE_MOTION_IDS = ['scene:push', 'scene:leave', 'scene:anchor', 'scene:stage'] as const;
+export type SceneMotionId = (typeof SCENE_MOTION_IDS)[number];
 
 /** A second motion of a row, played with the first; skipped when its target does not resolve. */
 export type WithMotion = {
@@ -61,7 +61,7 @@ export type MotionSpec = {
    *  `until` runs, and cancels the loop where it stands in that run, in the step that starts the key's first motion. */
   readonly until?: readonly CueKey[];
   /** A variant per cause (`fact:held:added` with cause `carry` flies in from the stage `edge`). */
-  readonly byCause?: { readonly [V in CauseVerb]?: Omit<MotionSpec, 'byCause'> };
+  readonly byCause?: { readonly [V in CauseVerb]?: Omit<MotionSpec, 'byCause'> & { readonly scene: SceneMotionId } };
   /** The row's second motions, played with the first; each is checked by the gate as its own spec. */
   readonly with?: readonly WithMotion[];
 };
@@ -87,9 +87,9 @@ export const CUE_TARGET_ATTRS: {
   notice: 'data-cue-notice',
 };
 
-/** Every key's scene motion is owed by MR1: until MR1, every key is pending and `scene` is null. MR1 sets this to
- *  `never`; tsc then requires a non-null `scene` on every entry. No partial narrowing, no exemption list. */
-export type ScenePending = CueKey;
+/** Every key's scene motion is owed by MR1 (lane SH10): `never` makes tsc require a non-null `scene` on every entry,
+ *  every `byCause` variant and every control default. No partial narrowing, no exemption list. */
+export type ScenePending = never;
 type ControlKey = `ui:${ControlCue}`;
 type Owed<K> = K extends ScenePending ? object : { readonly scene: SceneMotionId };
 
@@ -108,130 +108,133 @@ export const CHECKING_ENDS = [
 ] as const satisfies readonly CueKey[];
 
 type Row = MotionSpec;
-/** A row's spec with the fields every row shares by default. */
-function row(preset: PresetId, ms: number, target: CueTarget, rest: Partial<Row> = {}): Row {
-  return { preset, ms, target, reduced: 'fade', haptic: null, scene: null, ...rest };
+/** A row's spec with the scene id it names: `ScenePending` is `never`, so tsc requires a non-null `scene` on every row,
+ *  every `byCause` variant and every control default. */
+type SceneRow = Omit<Row, 'scene'> & { readonly scene: SceneMotionId };
+/** A row's spec with the fields every row shares by default; the scene id is required, and `rest` cannot override it. */
+function row(preset: PresetId, ms: number, target: CueTarget, scene: SceneMotionId, rest: Omit<Partial<Row>, 'scene'> = {}): SceneRow {
+  return { preset, ms, target, reduced: 'fade', haptic: null, scene, ...rest };
 }
 
 const SLOT_PULSE: WithMotion = { preset: 'pulse', ms: 420, target: 'ribbon', reduced: 'fade' };
 
 /** Every non-control key, exhaustive (tsc). Five lanes add entries: GM3m, GM3, GM5, GM5f, GM8i. */
 export const CUE_MOTIONS: { readonly [K in Exclude<CueKey, ControlKey>]: MotionSpec & Owed<K> } = {
-  'fact:held:added': row('fly', 480, 'ribbon', {
+  'fact:held:added': row('fly', 480, 'ribbon', 'scene:anchor', {
     haptic: 'success',
     with: [SLOT_PULSE],
-    byCause: { carry: row('fly', 480, 'edge', { haptic: 'success', with: [SLOT_PULSE] }) },
+    byCause: { carry: row('fly', 480, 'edge', 'scene:anchor', { haptic: 'success', with: [SLOT_PULSE] }) },
   }),
-  'fact:held:removed': row('settle', 240, 'ribbon', {
+  'fact:held:removed': row('settle', 240, 'ribbon', 'scene:anchor', {
     resolveAt: 'emit',
     with: [{ preset: 'fly-back', ms: 480, target: 'ribbon', reduced: 'fade', resolveAt: 'emit' }],
   }),
-  'fact:used:added': row('drop', 420, 'ribbon', { resolveAt: 'emit', haptic: 'light' }),
-  'fact:used:removed': row('fly', 480, 'ribbon', { with: [SLOT_PULSE] }),
-  'fact:doc:added': row('fly', 480, 'inventory', {
+  'fact:used:added': row('drop', 420, 'ribbon', 'scene:anchor', { resolveAt: 'emit', haptic: 'light' }),
+  'fact:used:removed': row('fly', 480, 'ribbon', 'scene:anchor', { with: [SLOT_PULSE] }),
+  'fact:doc:added': row('fly', 480, 'inventory', 'scene:anchor', {
     haptic: 'success',
     with: [{ preset: 'pulse', ms: 420, target: 'inventory', reduced: 'fade' }],
   }),
-  'fact:doc:removed': row('glint', 420, 'inventory', {
+  'fact:doc:removed': row('glint', 420, 'inventory', 'scene:anchor', {
     resolveAt: 'emit',
     with: [{ preset: 'settle', ms: 240, target: 'inventory', reduced: 'fade', resolveAt: 'emit' }],
   }),
-  'fact:taken:added': row('glint', 420, 'box'),
-  'fact:taken:removed': row('glint', 420, 'box'),
-  'fact:examined:added': row('tick', 360, 'box'),
-  'fact:examined:removed': row('tick-back', 360, 'box'),
+  'fact:taken:added': row('glint', 420, 'box', 'scene:anchor'),
+  'fact:taken:removed': row('glint', 420, 'box', 'scene:anchor'),
+  'fact:examined:added': row('tick', 360, 'box', 'scene:anchor'),
+  'fact:examined:removed': row('tick-back', 360, 'box', 'scene:anchor'),
   // An `onEnter` unlock at a section entry (the `enter` cause; a walk carries the tap's cause and plays the default row)
   // opens a lock with no hotspot of its cause: it sweeps the stage, as the trigger's `fired` does, with no haptic.
-  'fact:open:added': row('burst', 480, 'box', { haptic: 'success', byCause: { enter: row('sweep', 600, 'stage') } }),
-  'fact:open:removed': row('iris-back', 360, 'box'),
-  'fact:slot:added': row('drop', 420, 'ribbon', { resolveAt: 'emit', haptic: 'light' }),
-  'fact:slot:removed': row('fly', 480, 'ribbon', { with: [SLOT_PULSE] }),
+  'fact:open:added': row('burst', 480, 'box', 'scene:anchor', { haptic: 'success', byCause: { enter: row('sweep', 600, 'stage', 'scene:anchor') } }),
+  'fact:open:removed': row('iris-back', 360, 'box', 'scene:anchor'),
+  'fact:slot:added': row('drop', 420, 'ribbon', 'scene:anchor', { resolveAt: 'emit', haptic: 'light' }),
+  'fact:slot:removed': row('fly', 480, 'ribbon', 'scene:anchor', { with: [SLOT_PULSE] }),
   // A room's `onEnter` at a section entry (the `enter` cause) fires with no hotspot: its trigger sweeps the stage (08b). A
   // walk's carries the tap's cause and plays the default row.
-  'fact:fired:added': row('pulse', 420, 'box', { byCause: { enter: row('sweep', 600, 'stage') } }),
-  'fact:fired:removed': row('pulse-back', 420, 'box'),
-  'fact:visited:added': row('vignette', 600, 'stage', {
+  'fact:fired:added': row('pulse', 420, 'box', 'scene:anchor', { byCause: { enter: row('sweep', 600, 'stage', 'scene:anchor') } }),
+  'fact:fired:removed': row('pulse-back', 420, 'box', 'scene:anchor'),
+  'fact:visited:added': row('vignette', 600, 'stage', 'scene:anchor', {
     with: [{ preset: 'caption', ms: 1200, target: 'stage', reduced: 'fade' }],
   }),
-  'fact:visited:removed': row('caption-back', 600, 'stage'),
-  'fact:solved:added': row('flourish', 480, 'box', { haptic: 'success' }),
-  'fact:solved:removed': row('sweep-back', 600, 'box'),
-  'fact:failed:added': row('jam', 480, 'box', { haptic: 'error' }),
-  'fact:failed:removed': row('sweep-back', 600, 'box'),
-  'fact:abandoned:added': row('iris-back', 360, 'box'),
-  'fact:abandoned:removed': row('sweep-back', 600, 'box'),
-  'fact:attempt:added': row('shake', 360, 'box', { haptic: 'error' }),
-  'fact:attempt:removed': row('roll-back', 300, 'box'),
-  'fact:hint:added': row('pulse', 420, 'ladder'),
-  'fact:hint:removed': row('pulse', 420, 'box'),
-  'fact:story:added': row('dim', 600, 'stage'),
-  'fact:story:removed': row('vignette', 600, 'stage'),
+  'fact:visited:removed': row('caption-back', 600, 'stage', 'scene:anchor'),
+  'fact:solved:added': row('flourish', 480, 'box', 'scene:anchor', { haptic: 'success' }),
+  'fact:solved:removed': row('sweep-back', 600, 'box', 'scene:anchor'),
+  'fact:failed:added': row('jam', 480, 'box', 'scene:anchor', { haptic: 'error' }),
+  'fact:failed:removed': row('sweep-back', 600, 'box', 'scene:anchor'),
+  'fact:abandoned:added': row('iris-back', 360, 'box', 'scene:anchor'),
+  'fact:abandoned:removed': row('sweep-back', 600, 'box', 'scene:anchor'),
+  'fact:attempt:added': row('shake', 360, 'box', 'scene:anchor', { haptic: 'error' }),
+  'fact:attempt:removed': row('roll-back', 300, 'box', 'scene:anchor'),
+  'fact:hint:added': row('pulse', 420, 'ladder', 'scene:anchor'),
+  'fact:hint:removed': row('pulse', 420, 'box', 'scene:anchor'),
+  'fact:story:added': row('dim', 600, 'stage', 'scene:anchor'),
+  'fact:story:removed': row('vignette', 600, 'stage', 'scene:anchor'),
   // Module `flags`' fact (08b): a flag names no hotspot, so its set sweeps the stage; only a section reset removes one.
-  'fact:flag:added': row('sweep', 600, 'stage'),
-  'fact:flag:removed': row('sweep-back', 600, 'stage'),
+  'fact:flag:added': row('sweep', 600, 'stage', 'scene:anchor'),
+  'fact:flag:removed': row('sweep-back', 600, 'stage', 'scene:anchor'),
   // Module `devices`' fact (08b): a part's new or old position presses the part. No haptic: the part's own press, its
   // control cue, already carries the light one (RULINGS 353 Q4).
-  'fact:work:added': row('press', 240, 'part'),
-  'fact:work:removed': row('press', 240, 'part'),
-  'move:walk': row('sweep', 600, 'stage'),
-  'move:zoom-in': row('iris', 360, 'box'),
-  'move:zoom-out': row('iris-back', 360, 'box'),
-  'move:enter': row('vignette', 600, 'stage'),
-  'move:return': row('vignette', 600, 'stage'),
-  'move:resume': row('vignette', 600, 'stage'),
-  'move:leave': row('vignette-back', 600, 'stage'),
-  'ui-state:select': row('lift', 240, 'ribbon', { haptic: 'light' }),
-  'ui-state:deselect': row('settle', 240, 'ribbon', { resolveAt: 'emit', haptic: 'light' }),
+  'fact:work:added': row('press', 240, 'part', 'scene:anchor'),
+  'fact:work:removed': row('press', 240, 'part', 'scene:anchor'),
+  'move:walk': row('sweep', 600, 'stage', 'scene:push'),
+  'move:zoom-in': row('iris', 360, 'box', 'scene:push'),
+  'move:zoom-out': row('iris-back', 360, 'box', 'scene:push'),
+  'move:enter': row('vignette', 600, 'stage', 'scene:push'),
+  'move:return': row('vignette', 600, 'stage', 'scene:push'),
+  'move:resume': row('vignette', 600, 'stage', 'scene:push'),
+  'move:leave': row('vignette-back', 600, 'stage', 'scene:leave'),
+  'ui-state:select': row('lift', 240, 'ribbon', 'scene:stage', { haptic: 'light' }),
+  'ui-state:deselect': row('settle', 240, 'ribbon', 'scene:stage', { resolveAt: 'emit', haptic: 'light' }),
   // The panel slides in; a `dim` pulse darkens the stage onto the sheet's own backdrop.
-  'ui-state:panel-open': row('lift', 300, 'panel', { with: [{ preset: 'dim', ms: 300, target: 'stage', reduced: 'fade' }] }),
-  'ui-state:panel-close': row('settle', 300, 'panel', { resolveAt: 'emit' }),
-  'ui-state:reveal': row('glint', 600, 'stage'),
-  'ui-state:tab': row('glint', 300, 'panel'),
+  'ui-state:panel-open': row('lift', 300, 'panel', 'scene:stage', { with: [{ preset: 'dim', ms: 300, target: 'stage', reduced: 'fade' }] }),
+  'ui-state:panel-close': row('settle', 300, 'panel', 'scene:stage', { resolveAt: 'emit' }),
+  'ui-state:reveal': row('glint', 600, 'stage', 'scene:stage'),
+  'ui-state:tab': row('glint', 300, 'panel', 'scene:stage'),
   // A hold: looped from `WAIT_DELAY_MS` until the `waited` of the same panel (the player's wait hold).
-  'ui-state:waiting': row('breathe', 900, 'box'),
+  'ui-state:waiting': row('breathe', 900, 'box', 'scene:stage'),
   // The hold releases on the element (or box) its own `waiting` played on, captured at the emit.
-  'ui-state:waited': row('settle', 240, 'box', { resolveAt: 'emit' }),
-  'puzzle:opened': row('iris', 360, 'frame'),
-  'puzzle:input': row('roll', 300, 'part', { haptic: 'light' }),
-  'puzzle:blocked': row('shake', 360, 'part', { haptic: 'error' }),
-  'puzzle:checking': row('breathe', 900, 'frame', { until: CHECKING_ENDS }),
-  'puzzle:wrong': row('shake', 360, 'frame', { haptic: 'error' }),
-  'puzzle:failed': row('jam', 480, 'frame', { resolveAt: 'emit', holdEnd: true, haptic: 'error' }),
-  'puzzle:solved': row('flourish', 480, 'frame', { resolveAt: 'emit', holdEnd: true, haptic: 'success' }),
-  'puzzle:reached': row('pulse', 420, 'frame'),
-  'puzzle:reset': row('jam', 480, 'frame', { haptic: 'error' }),
-  'puzzle:hint-shown': row('unfold', 300, 'tier'),
-  'puzzle:closed': row('iris-back', 360, 'frame', { resolveAt: 'emit' }),
-  'puzzle:renewed': row('breathe', 900, 'frame', {
+  'ui-state:waited': row('settle', 240, 'box', 'scene:stage', { resolveAt: 'emit' }),
+  'puzzle:opened': row('iris', 360, 'frame', 'scene:anchor'),
+  'puzzle:input': row('roll', 300, 'part', 'scene:anchor', { haptic: 'light' }),
+  'puzzle:blocked': row('shake', 360, 'part', 'scene:anchor', { haptic: 'error' }),
+  'puzzle:checking': row('breathe', 900, 'frame', 'scene:anchor', { until: CHECKING_ENDS }),
+  'puzzle:wrong': row('shake', 360, 'frame', 'scene:anchor', { haptic: 'error' }),
+  'puzzle:failed': row('jam', 480, 'frame', 'scene:anchor', { resolveAt: 'emit', holdEnd: true, haptic: 'error' }),
+  'puzzle:solved': row('flourish', 480, 'frame', 'scene:anchor', { resolveAt: 'emit', holdEnd: true, haptic: 'success' }),
+  'puzzle:reached': row('pulse', 420, 'frame', 'scene:anchor'),
+  'puzzle:reset': row('jam', 480, 'frame', 'scene:anchor', { haptic: 'error' }),
+  'puzzle:hint-shown': row('unfold', 300, 'tier', 'scene:anchor'),
+  'puzzle:closed': row('iris-back', 360, 'frame', 'scene:anchor', { resolveAt: 'emit' }),
+  'puzzle:renewed': row('breathe', 900, 'frame', 'scene:anchor', {
     with: [{ preset: 'roll', ms: 300, target: 'attempts', reduced: 'fade' }],
   }),
-  'puzzle:demo': row('pulse', 420, 'part'),
-  'puzzle:hint-renewing': row('unfold-back', 300, 'tier'),
-  'puzzle:offline': row('wobble', 360, 'status', { haptic: 'error' }),
-  'puzzle:rate-limited': row('roll', 300, 'status'),
-  'puzzle:ready': row('glint', 420, 'frame', {
+  'puzzle:demo': row('pulse', 420, 'part', 'scene:anchor'),
+  'puzzle:hint-renewing': row('unfold-back', 300, 'tier', 'scene:anchor'),
+  'puzzle:offline': row('wobble', 360, 'status', 'scene:anchor', { haptic: 'error' }),
+  'puzzle:rate-limited': row('roll', 300, 'status', 'scene:anchor'),
+  'puzzle:ready': row('glint', 420, 'frame', 'scene:anchor', {
     with: [{ preset: 'roll', ms: 300, target: 'attempts', reduced: 'fade' }],
   }),
-  'puzzle:ladder': row('glint', 420, 'ladder'),
-  'puzzle:hint-failed': row('wobble', 360, 'alert', { haptic: 'error' }),
-  'puzzle:load-failed': row('wobble', 360, 'notice', { haptic: 'error' }),
+  'puzzle:ladder': row('glint', 420, 'ladder', 'scene:anchor'),
+  'puzzle:hint-failed': row('wobble', 360, 'alert', 'scene:anchor', { haptic: 'error' }),
+  'puzzle:load-failed': row('wobble', 360, 'notice', 'scene:anchor', { haptic: 'error' }),
   // Core's module cues (RULINGS 194): a look, a lock that refuses a tap, an item that does not fit, a section reset.
-  'module:core:look': row('glint', 420, 'box'),
-  'module:core:locked': row('shake', 360, 'box', { haptic: 'error' }),
-  'module:core:refused': row('wobble', 360, 'box', { haptic: 'error' }),
-  'module:core:reset': row('sweep-back', 600, 'stage'),
+  'module:core:look': row('glint', 420, 'box', 'scene:anchor'),
+  'module:core:locked': row('shake', 360, 'box', 'scene:anchor', { haptic: 'error' }),
+  'module:core:refused': row('wobble', 360, 'box', 'scene:anchor', { haptic: 'error' }),
+  'module:core:reset': row('sweep-back', 600, 'stage', 'scene:anchor'),
   // `use`'s (08b): a refused item wobbles at its target and flies back to the ribbon; a rule's run glints (its text, if
   // any, is the `look` effect's toast).
-  'module:use:refused': row('wobble', 360, 'box', { haptic: 'error', with: [{ preset: 'fly', ms: 480, target: 'ribbon', reduced: 'fade' }] }),
-  'module:use:said': row('glint', 420, 'box'),
+  'module:use:refused': row('wobble', 360, 'box', 'scene:anchor', { haptic: 'error', with: [{ preset: 'fly', ms: 480, target: 'ribbon', reduced: 'fade' }] }),
+  'module:use:said': row('glint', 420, 'box', 'scene:anchor'),
   // `combine`'s refusal (08b): both ribbon items shake, one error haptic (RULINGS 306): the selected item's cue carries
   // it, the tapped item's companion cue none.
-  'module:combine:refused': row('shake', 360, 'ribbon', { haptic: 'error' }),
-  'module:combine:refused-with': row('shake', 360, 'ribbon'),
+  'module:combine:refused': row('shake', 360, 'ribbon', 'scene:anchor', { haptic: 'error' }),
+  'module:combine:refused-with': row('shake', 360, 'ribbon', 'scene:anchor'),
   // `devices`' arrival cues (08b): a solved device glints at its box; a failed one jams there with the error haptic, the
   // `fact:failed:added` form.
-  'module:devices:done': row('glint', 420, 'box'),
-  'module:devices:jammed': row('jam', 480, 'box', { haptic: 'error' }),
+  'module:devices:done': row('glint', 420, 'box', 'scene:anchor'),
+  'module:devices:jammed': row('jam', 480, 'box', 'scene:anchor', { haptic: 'error' }),
 };
 
 /** Control keys: a default per trigger kind and overrides for the core controls; a type or module control takes its
@@ -241,12 +244,12 @@ export const UI_MOTIONS: {
   readonly gesture: MotionSpec & Owed<ControlKey>;
   readonly overrides: { readonly [C in (typeof CORE_CONTROLS)[number]]?: MotionSpec & Owed<ControlKey> };
 } = {
-  control: row('press', 180, 'control', { resolveAt: 'emit' }),
+  control: row('press', 180, 'control', 'scene:stage', { resolveAt: 'emit' }),
   // A gesture step: a `pulse` at the step's cell (the control element the step's cue carries).
-  gesture: row('pulse', 240, 'control', { resolveAt: 'emit' }),
+  gesture: row('pulse', 240, 'control', 'scene:stage', { resolveAt: 'emit' }),
   overrides: {
-    'bare-art': row('ripple', 420, 'point'),
-    'ribbon-item': row('lift', 240, 'control', { resolveAt: 'emit', haptic: 'light' }),
+    'bare-art': row('ripple', 420, 'point', 'scene:stage'),
+    'ribbon-item': row('lift', 240, 'control', 'scene:stage', { resolveAt: 'emit', haptic: 'light' }),
   },
 };
 
