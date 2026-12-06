@@ -119,6 +119,16 @@ export function worldOf(rest: StageXform, framed: StageXform): WorldDelta {
   return { x: framed.x - scale * rest.x, y: framed.y - scale * rest.y, scale };
 }
 
+/**
+ * The drive's world part (05a §5.4): the `g0` share of c(t) in stage px, clamped inside the slack of the framing `x`
+ * the world is drawn at, so the far content never uncovers an edge.
+ */
+export function driveWorld(rig: ShotRig, stage: Size, x: StageXform, c: readonly [number, number], g0: number): { readonly x: number; readonly y: number } {
+  const { sx, sy } = slack(rig, stage, x);
+  const inside = (v: number, room: number): number => Math.min(room, Math.max(-room, v));
+  return { x: inside(g0 * c[0], sx), y: inside(g0 * c[1], sy) };
+}
+
 /** A face member's expression on `faces`: its entry when the rig has it, else its rest (drawn at rest, no slot). */
 function exprOf(face: FaceRig, x: ExprId | undefined): ExprId {
   return x !== undefined && Object.hasOwn(face.exprs, x) ? x : face.rest;
