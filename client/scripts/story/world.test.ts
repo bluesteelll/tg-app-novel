@@ -1044,6 +1044,12 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/placeholder E',
     'story/placeholder E',
     'world/clue-shows-value E',
+    'puzzle-key/chain E',
+    'puzzle-key/unrecorded E',
+    'puzzle-key/dropped E',
+    'puzzle-key/retired-reused E',
+    'puzzle-key/rename-agrees E',
+    'puzzle-key/retire-after-release E',
   ]);
   // The registry restates world.ts's VarLiteral (its types stay out of the app program): one type (tsc).
   type InputVar = WorldLintInput['declared'] extends ReadonlyMap<VarName, infer V> ? V : never;
