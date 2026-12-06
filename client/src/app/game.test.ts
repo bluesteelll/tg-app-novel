@@ -19,6 +19,7 @@ import { createExploreController } from '../explore/controller.ts';
 import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { WorldState } from '../explore/state.ts';
 import type { ManualSlot, SaveService, SaveState, SaveWrite } from '../saves/service.ts';
+import { createSceneController } from '../scene/controller.ts';
 import type { SceneController } from '../scene/controller.ts';
 import type { SceneSnapshot, VisualCommand } from '../scene/executor.ts';
 import type { StageWindow } from '../scene/preload.ts';
@@ -7107,8 +7108,11 @@ function debugHook(): { stats(): { scene: Record<string, unknown> }; labels(): u
 
 test('game: stats count labels, their bytes and their loops', () => {
   const h = harness();
-  // The scene reports the label model's three counters ...
-  expect(Object.keys(h.scene.stats())).toEqual(expect.arrayContaining(['labels', 'labelBytes', 'labelLoops']));
+  // The scene reports the label model's three counters: the controller's own null branch, which needs no WebGL (the
+  // fake this test hands to the game would prove nothing about it) ...
+  const controller = createSceneController();
+  expect(Object.keys(controller.stats())).toEqual(expect.arrayContaining(['labels', 'labelBytes', 'labelLoops']));
+  controller.destroy();
   // ... and the debug hook hands them over as the scene reported them.
   const base = h.scene.stats();
   h.scene.stats = () => ({ ...base, labels: 2, labelBytes: 8192, labelLoops: 1 });
