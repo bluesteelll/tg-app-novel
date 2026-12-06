@@ -5,6 +5,8 @@
 // at once and the stage plays its exit on the root's ghost, so the evidence is the order of the DOM records.
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
+import { DEVICE_BAND_Y } from '../scripts/story/mechanics/devices.ts';
+import { cover, ROOM_SOURCE, toStage } from '../src/geom/cover.ts';
 import { t } from '../src/i18n/index.ts';
 import { decodeSave } from '../src/story/save-codec.ts';
 import {
@@ -984,7 +986,8 @@ test("mechanics: the device bar is no taller than its lint's bound", async ({ pa
       return null;
     }
     const bar = device.querySelector('.bar');
-    if (bar === null) {
+    const root = device.querySelector('.device-parts');
+    if (bar === null || root === null) {
       return null;
     }
     const c = canvas.getBoundingClientRect();
@@ -995,10 +998,17 @@ test("mechanics: the device bar is no taller than its lint's bound", async ({ pa
       barHeight: b.height,
       barBottom: b.bottom + window.scrollY,
       parts: [...device.querySelectorAll('[data-cue-part]')].map((el) => el.getBoundingClientRect().top + window.scrollY),
+      // The parts root's own layout size, and every part's laid-out box (its inline px, the type UI's `boxOf`): the
+      // device's cover is taken at this size, so the lint's canonical y reads in the same px.
+      root: { w: root.clientWidth, h: root.clientHeight },
+      boxes: [...device.querySelectorAll('[data-cue-part]')].map((el) => ({
+        top: Number.parseFloat((el as HTMLElement).style.top),
+        height: Number.parseFloat((el as HTMLElement).style.height),
+      })),
     };
   });
   if (m === null) {
-    throw new Error('the device bar or the canvas is not on the page');
+    throw new Error('the device bar, its parts root or the canvas is not on the page');
   }
   // One unit system, page px: the lint's bound is in the column's own CSS px, so the bar's drawn height is divided by
   // `k`, the column's scale (its client width over its layout width, 0.889 at 320 px); the bar's bottom and every
@@ -1009,6 +1019,16 @@ test("mechanics: the device bar is no taller than its lint's bound", async ({ pa
   }
   for (const r of await propRects(page)) {
     expect(m.barBottom, `the drawn ${r.prop} starts below the bar`).toBeLessThanOrEqual(m.origin + (r.y - m.origin) * m.k);
+  }
+  // The lint's own frame check, on the parts as drawn: the band's canonical y (DEVICE_BAND_Y, room source px) over
+  // the parts root's cover - the same `cover` the type UI lays each part with - and every part's laid-out top at or
+  // below it. The bar's drawn bottom above is the bar at THIS viewport; the band is the lint's worst-cover bound, so
+  // a part that starts above it is refused by the story gate and has to be refused here as well. A part smaller
+  // than the tap minimum is grown around its centre, so its drawn top reads a little above its canonical one: the
+  // check is the stricter for it, never the looser.
+  const band = toStage([0, DEVICE_BAND_Y, 0, 0], cover({ w: m.root.w, h: m.root.h }, ROOM_SOURCE)).y;
+  for (const [i, box] of m.boxes.entries()) {
+    expect(box.top, `part ${i} starts at or below the device bar's band (${DEVICE_BAND_Y} source px)`).toBeGreaterThanOrEqual(band);
   }
 });
 
