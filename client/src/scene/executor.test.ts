@@ -4919,3 +4919,46 @@ test('executor: a CG on stage holds the stage sources and leaves the top one run
   expect(stepped).not.toContain('top');
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review r1 I1: the drive is the only writer of a head node's affine, a plane's shift node and a prop anchor's depth
+// node, so a drive that goes while its shot stays drawn has to put every one of them back at the rest its build left.
+
+/** The wide with a far back plane, a near front plane and a depth grid: every kind of node the drive writes. */
+const LAYERED_RIG: ShotRig = { ...PLANES_RIG, depth: HALF_DEPTH };
+const LAYERED = shotsOf(LAYERED_RIG);
+
+test('executor: a dropped drive leaves every node it wrote at rest', async () => {
+  let frozen = false;
+  const d = drivenLoop(1_000);
+  const h = harness(S390, d.loop, LAYERED, undefined, undefined, { frozen: () => frozen });
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), props(['lamp', LAMP], ['key', KEY])], NOW);
+  await flush();
+  d.run(500);
+  // Asserted first: while the drive steps, every node only it writes carries its offset.
+  const back = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'plane:0'));
+  const front = depthNode(h, 'plane:1');
+  const lamp = depthNode(h, 'lamp');
+  expect(Math.hypot(back.p.x ?? 0, back.p.y ?? 0)).toBeGreaterThan(0);
+  expect(Math.hypot(front?.p.x ?? 0, front?.p.y ?? 0)).toBeGreaterThan(0);
+  expect(Math.hypot(lamp?.p.x ?? 0, lamp?.p.y ?? 0)).toBeGreaterThan(0);
+  expect(warp.isIdentity(lastMatrix(h, 'face:ally') ?? warp.IDENTITY)).toBe(false);
+  expect(warp.isIdentity(lastMatrix(h, 'motion:ally') ?? warp.IDENTITY)).toBe(false);
+  expect(warp.isIdentity(lastMatrix(h, 'motion:stranger') ?? warp.IDENTITY)).toBe(false);
+  // The loop turns frozen: the next sync drops the drive and its plate mesh while the shot stays on stage (M-SH8p's
+  // path). The hair lock's mesh stays with its part.
+  d.loop.setAnimation({ frozen: true });
+  frozen = true;
+  await h.ex.apply([wait(1)], { instant: true });
+  await flush();
+  expect(h.meshes().drops).toHaveLength(1);
+  // Every node the drive wrote is back at the rest its build left: no head affine, no plane shift, no prop depth.
+  expectAffine(lastMatrix(h, 'face:ally'), warp.IDENTITY);
+  expectAffine(lastMatrix(h, 'motion:ally'), warp.IDENTITY);
+  expectAffine(lastMatrix(h, 'motion:stranger'), warp.IDENTITY);
+  expect([back.p.x ?? 0, back.p.y ?? 0]).toEqual([0, 0]);
+  expect([front?.p.x ?? 0, front?.p.y ?? 0]).toEqual([0, 0]);
+  expect([lamp?.p.x ?? 0, lamp?.p.y ?? 0]).toEqual([0, 0]);
+  h.ex.destroy();
+});

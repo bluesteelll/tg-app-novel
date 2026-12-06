@@ -842,7 +842,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const hasLiveGroup = (root: BackdropView<T>): boolean => [...groups.values()].some((g) => g.root === root);
   /**
    * The drive goes, and the plate mesh with it (RULING 85 b): the mesh exists exactly while the drive does. `restore`:
-   * the plate sprite draws again - not on a rebuild, whose adapter's display objects are already gone.
+   * the plate sprite draws again and every node only the drive writes goes back to rest - not on a rebuild, whose
+   * adapter's display objects are already gone.
    */
   const dropDrive = (root: BackdropView<T>, restore = true): void => {
     const have = drives.get(root);
@@ -857,6 +858,30 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.dropMesh?.(root.node.content, have.mesh);
       if (restore) {
         adapter.set(root.sprite, { alpha: 1 });
+      }
+    }
+    if (restore) {
+      // The drive is the only writer of these nodes (review r1 I1): a head node's affine, a plane's shift node and a
+      // prop anchor's depth node go back to the rest their build left, or the layers keep their last offset against
+      // an unwarped plate. A kit without the warp math wrote none of them.
+      const w = kit?.warp;
+      if (w !== undefined) {
+        for (const p of root.shot?.parts.values() ?? []) {
+          if (p.plane !== undefined) {
+            adapter.set(p.plane.shift, { x: 0, y: 0 });
+          }
+          if (p.expr !== null) {
+            adapter.matrix?.(p.group, w.IDENTITY);
+          }
+        }
+        for (const g of groups.values()) {
+          if (g.root === root) {
+            adapter.matrix?.(g.node, w.IDENTITY);
+          }
+        }
+        for (const a of anchors.values()) {
+          adapter.set(a.node.depth, { x: 0, y: 0 });
+        }
       }
     }
   };
