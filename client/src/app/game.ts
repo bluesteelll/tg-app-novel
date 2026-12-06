@@ -139,7 +139,7 @@ export type GameDeps = {
   screens: Screens;
   /** `perfClass` picks the render resolution (lever F); a facade without it renders as 'AVERAGE' (telegram/perf.ts). */
   tg: Pick<TelegramClient, 'haptic' | 'setClosingConfirmation' | 'openInvoice' | 'close'> & Partial<Pick<TelegramClient, 'perfClass'>>;
-  api: Pick<Endpoints, 'listSaves' | 'createInvoice' | 'getOrder' | 'getEntitlements' | 'getPuzzle' | 'postAttempt'>;
+  api: Pick<Endpoints, 'listSaves' | 'createInvoice' | 'getOrder' | 'getEntitlements' | 'getPuzzle' | 'postAttempt' | 'getValues' | 'restartPuzzle'>;
   catalog: ChapterCatalog;
   entitlements: Entitlements;
   /** The saves list a session starts from: boot's own list once, then a fresh `GET /api/saves`. */
@@ -1594,6 +1594,8 @@ export function createGame(deps: GameDeps): Game {
         attemptsInFlight -= 1;
       }
     },
+    getValues: (chapter, o) => deps.api.getValues(chapter, o),
+    restartPuzzle: (id, from) => deps.api.restartPuzzle(id, from),
   };
 
   /** The session's side of its yields; every method runs after the session exists. */

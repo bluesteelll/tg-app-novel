@@ -221,6 +221,21 @@ test('world: a public world refuses a per-player domain', () => {
   expect(ok.ok && Object.hasOwn(ok.value.puzzles[pid('gate')] ?? {}, 'perPlayer')).toBe(false);
 });
 
+test('decode: a per-player public puzzle carries its answer shape, a static one none, and the key is refused from the wire', () => {
+  // The shape is COMPUTED here and never read from the wire: `exactKeys` knows no `answerShape`, so a world carrying
+  // it is refused rather than trusted with the length of the rendered pending placeholder.
+  const flagged = publicRaw();
+  node(flagged, 'puzzles.drawer')['perPlayer'] = true;
+  const ok = decodeWorldPublic(flagged);
+  expect(issues(ok)).toEqual([]);
+  expect(ok.ok && ok.value.puzzles[pid('drawer')]?.answerShape).toEqual({ len: 4, max: 9 });
+  expect(ok.ok && Object.hasOwn(ok.value.puzzles[pid('gate')] ?? {}, 'answerShape')).toBe(false);
+  const onWire = publicRaw();
+  node(onWire, 'puzzles.drawer')['perPlayer'] = true;
+  node(onWire, 'puzzles.drawer')['answerShape'] = { len: 4, max: 9 };
+  expect(issues(decodeWorldPublic(onWire))).toContain('puzzles.drawer.answerShape shape');
+});
+
 test('decode: public requires version', () => {
   const raw = publicRaw();
   delete raw['version'];

@@ -809,6 +809,8 @@ function harness(o: HarnessOptions = {}): Harness {
       },
       getPuzzle: () => o.status?.() ?? Promise.resolve({ ok: false, error: fail }),
       postAttempt: () => o.attempt?.() ?? Promise.resolve({ ok: false, error: fail }),
+      getValues: () => Promise.resolve({ ok: false, error: fail }),
+      restartPuzzle: () => Promise.resolve({ ok: false, error: fail }),
     },
     catalog: catalog(),
     entitlements,

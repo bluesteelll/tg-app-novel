@@ -5,7 +5,7 @@
 import type { Component } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import type { AttemptResponse, PuzzleStatus } from '../api/generated/api.ts';
+import type { AttemptResponse, PlayerValue, PuzzleStatus, ValuesResponse } from '../api/generated/api.ts';
 import type { ApiError, Clock } from '../api/http.ts';
 import type { AudioCommand } from '../audio/manager.ts';
 import { CUE_MOTIONS, motionOf } from '../cues/stage/motions.ts';
@@ -35,12 +35,13 @@ import type { HintLadderUiView, PuzzleFrameView, PuzzleHostProps } from '../ui/p
 import { createScreens } from '../ui/screens.ts';
 import { createViewModel } from '../ui/state.svelte.ts';
 import type { CueStageProps } from '../ui/state.svelte.ts';
-import { decodeWorldSource, toPublic } from '../world/decode.ts';
+import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { DecodeOptions } from '../world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
 import type { UnheldRow, WaitRow } from '../requests.test.ts';
+import type { ValuesStore } from './values.ts';
 import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, createYields, heldBy } from './yields.ts';
-import type { ExploreChunk, LazyChunks, Yields, YieldsHost } from './yields.ts';
+import type { ExploreChunk, LazyChunks, RuntimeYields, Yields, YieldsHost } from './yields.ts';
 import { coreCue } from './yield-runtime.ts';
 import * as runtimeModule from './yield-runtime.ts';
 import runtimeSource from './yield-runtime.ts?raw';
@@ -51,7 +52,7 @@ import runtimeSource from './yield-runtime.ts?raw';
  * holds the chunk's own request pending (RULING 144's proof case) and `loads` counts the requests that reached it.
  */
 const runtimeGate = vi.hoisted(() => ({
-  create: null as null | ((h: YieldsHost, seed: WorldState) => Yields),
+  create: null as null | ((h: YieldsHost, seed: WorldState, values: ValuesStore) => RuntimeYields),
   load: null as null | Promise<void>,
   loads: 0,
 }));
@@ -66,7 +67,7 @@ async function chunkRequest(): Promise<void> {
 function gatedRuntime(real: typeof import('./yield-runtime.ts')): typeof import('./yield-runtime.ts') {
   return {
     ...real,
-    createYieldRuntime: (h: YieldsHost, seed: WorldState): Yields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed),
+    createYieldRuntime: (h: YieldsHost, seed: WorldState, values: ValuesStore): RuntimeYields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed, values),
   };
 }
 vi.mock('./yield-runtime.ts', async (importOriginal) => {
@@ -348,6 +349,10 @@ function rig(o: RigOptions = {}) {
   const calls = { explore: 0, host: 0, ui: 0, attempts: 0, stage: 0, status: 0 };
   /** Every answer an attempt posted, in order (N5). */
   const posted: number[][] = [];
+  /** Every values request the store issued, oldest first; each lands when the test answers it. */
+  const values: Array<{ readonly chapter: ChapterId; readonly answer: (r: Result<ValuesResponse, ApiError>) => void }> = [];
+  /** Every restart the store posted, oldest first; each lands when the test answers it. */
+  const restarts: Array<{ readonly id: string; readonly from: number; readonly answer: (r: Result<PlayerValue, ApiError>) => void }> = [];
   /** Every cue the session's bus carries, through the scene role's subscription. */
   const cues: CueEvent[] = [];
   /** The puzzle views at each of those cues. */
@@ -399,6 +404,8 @@ function rig(o: RigOptions = {}) {
         await o.attemptGate;
         return answers.shift() ?? { ok: true, value: { correct: false, solved: false, attemptsLeft: null, spent: false } };
       },
+      getValues: (chapter) => new Promise((resolve) => values.push({ chapter, answer: resolve })),
+      restartPuzzle: (id, from) => new Promise((resolve) => restarts.push({ id, from, answer: resolve })),
     },
     scene: {
       preload: (tag, ids) => {
@@ -491,6 +498,8 @@ function rig(o: RigOptions = {}) {
     holders,
     calls,
     posted,
+    values,
+    restarts,
     entered,
     cues,
     views,
@@ -2500,6 +2509,60 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   return { promise, resolve };
 }
 
+/** A per-player `code` puzzle: the server draws its answer, so the source carries no solution of its own. */
+const perPlayerCode = (closeup: string | null): Json => ({
+  type: 'code',
+  title: txt('code'),
+  prompt: txt('prompt'),
+  closeup,
+  params: { dials: 4 },
+  maxAttempts: null,
+  giveUp: false,
+  perPlayer: { positions: null, distinct: false, exclude: [] },
+  hints: [txt('hint')],
+});
+
+const SAFE = 'safe' as PuzzleLocalId;
+
+/** The manor with one per-player puzzle, `safe`, behind the hall's chest. */
+function valuesWorld(): WorldPublic {
+  const raw = {
+    format: 1,
+    items: { medal: { name: txt('Медаль'), desc: txt('d'), glyph: 'sun' } },
+    docs: {},
+    puzzles: { safe: perPlayerCode(null) },
+    sections: {
+      manor: {
+        start: 'hall',
+        bgm: null,
+        rooms: {
+          hall: { bg: 'hall', title: txt('Hall'), onEnter: [], hotspots: [box('chest', lockOf([], 'safe'))] },
+        },
+      },
+    },
+  };
+  const r = decodeWorldSource(raw);
+  if (!r.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes: ${JSON.stringify(r.error)}`);
+  }
+  // The runtime loads a DECODED public world (story/chapters.ts:138), which is where the decoder computes a per-player
+  // puzzle's answer shape; `toPublic`'s emitted body carries none.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '3333333333333333' });
+  if (!pub.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
+}
+
+/** The server's body of one per-player value: `1847` unless `over` says otherwise. */
+const body = (run: number, over: Partial<PlayerValue> = {}): PlayerValue => ({ value: [1, 8, 4, 7], run, attemptsLeft: null, spent: false, ...over });
+/** A `getValues` answer. */
+const valuesOf = (v: Readonly<Record<string, PlayerValue>>): Result<ValuesResponse, ApiError> => ({ ok: true, value: { values: v } });
+/** A `restartPuzzle` answer. */
+const restarted = (v: PlayerValue): Result<PlayerValue, ApiError> => ({ ok: true, value: v });
+/** The frame's own `puzzle:` cues from `from` on (the load hold's and the panel's `ui-state` cues aside). */
+const puzzleKeys = (r: Rig, from = 0): string[] => frameKeys(r, from).filter((k) => k.startsWith('puzzle:'));
+
 /** The host chunk, deferred until the test lands it. */
 const deferredHost = (): { loader: LazyChunks['puzzleHost']; land: () => void } => {
   const d = deferred<void>();
@@ -3952,6 +4015,24 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     r.yields.dispose();
   }
 
+  // GM6c2: a per-player frame: the values wait, the values that land, a run change at a refresh, another device's
+  // wrong answer seen at a refresh.
+  {
+    const r = rig({ world: valuesWorld() });
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST;
+    const answer = (run: number, over: Partial<PlayerValue> = {}): void => r.values.at(-1)?.answer(valuesOf({ safe: body(run, over) }));
+    await gate(r, log, [
+      ['a per-player frame while its values load', linear(r, SAFE)],
+      ['the values', () => answer(1, { attemptsLeft: 2 })],
+      ['a refresh', () => r.yields.activated()],
+      ['a new run', () => answer(2, { attemptsLeft: 1 })],
+      ['a refresh', () => r.yields.activated()],
+      ["another device's wrong answer", () => answer(2, { attemptsLeft: 0 })],
+    ]);
+    r.yields.dispose();
+  }
+
   expect(log.problems).toEqual([]);
   // Non-vacuous: the views the gate met hold exactly the tables' fields, and every field with covering keys moved.
   const frameFields = Object.keys(FRAME_FIELD_CUES) as (keyof PuzzleFrameView)[];
@@ -3963,7 +4044,7 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     ...ladderFields.filter((f) => 'keys' in LADDER_FIELD_CUES[f]).map((f) => `ladder.${f}`),
   ].sort();
   expect([...log.moved].sort()).toEqual(covered);
-  expect(log.steps).toBe(117);
+  expect(log.steps).toBe(123);
 });
 
 test('yields: a screens change closes a panel before it opens the next', async () => {
@@ -4058,6 +4139,166 @@ test("yields: an explore root control's point reaches the bus in stage-host px",
   expect(r.cues.slice(moved).map((e) => e.point)).toEqual([{ x: 38, y: 54 }]);
   r.yields.dispose();
   expect(r.explore.oncue).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c2: the per-player values (per-player §5.2 / §5.5): the frame's wait, its ends and the Retry prompt
+
+test('yields: a per-player puzzle whose world failed ends failed without a session', async () => {
+  const r = rig({ world: valuesWorld() });
+  const failed: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { [SAFE]: { outcome: 'failed', attempts: 0, hintsOpened: 0 } } };
+  r.yields.restore(failed, null, null);
+  await r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  // No session, no frame, no attempt: the run ends failed again and the story goes on.
+  expect([r.puzzle.frame, r.calls.host, r.calls.attempts]).toEqual([null, 0, 0]);
+  expect(r.events.map((e) => (e.kind === 'puzzle_ended' ? e.outcome : e.kind))).toEqual(['failed']);
+  expect(r.entered.map((e) => e.knot)).toEqual(['after']);
+  r.yields.dispose();
+});
+
+test('yields: a spent run in a fresh world restarts before Try opens', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await settle();
+  // The body named a spent run in a world that plays it with no outcome of its own: the restart is posted at once.
+  expect(r.restarts.map((x) => [x.id, x.from])).toEqual([['ch1.safe', 3]]);
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.restarts.length).toBe(1);
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(puzzleKeys(r)).toEqual(['puzzle:checking', 'puzzle:opened']);
+  r.restarts[0]?.answer(restarted(body(4)));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r)).toEqual(['puzzle:checking', 'puzzle:opened', 'puzzle:renewed']);
+  r.yields.dispose();
+});
+
+test('yields: a lock tap while values load opens the frame checking', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  await inHall(r);
+  const mark = r.cues.length;
+  r.yields.layer.ontap(key('hall.chest'));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:opened']);
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:opened', 'puzzle:ready']);
+  r.yields.dispose();
+});
+
+test('yields: values that land in an open frame play ready', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  const mark = r.cues.length;
+  r.values[0]?.answer(valuesOf({ safe: body(1, { attemptsLeft: 2 }) }));
+  await settle();
+  // The `ready` cue carries the attempts left the frame now shows (the base's two `ready` sites do the same).
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:ready@2']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle', attemptsLeft: 2 });
+  r.yields.dispose();
+});
+
+test('yields: a run change in an open frame plays renewed', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' }); // a ready entry opens as built
+  const mark = r.cues.length;
+  r.yields.activated();
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:renewed']);
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]); // the same digits: no code-changed note
+  r.yields.dispose();
+});
+
+test('yields: values that land before the host chunk play no frame cue', async () => {
+  const host = deferredHost();
+  const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(r.puzzle.host).toBeNull();
+  const mark = r.cues.length;
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // The patch lands on a frame that is not shown yet, so the wait's end plays nothing.
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r, mark)).toEqual([]);
+  host.land();
+  await settle();
+  expect(r.puzzle.host).toBe(HOST);
+  // The chunk write shows the frame in its settled state: no `checking`, no `ready`.
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:opened']);
+  r.yields.dispose();
+});
+
+test('yields: dispose dismisses the values prompt and a queued prompt stays down', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(NETWORK);
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]); // dismissed at the teardown
+  r.yields.dispose(); // a second call is a no-op
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  // A prompt scheduled before a teardown stays down: an unheld chapter's render queues one, and the teardown wins.
+  const q = rig({ world: valuesWorld() });
+  q.yields.render('$code(safe)', null);
+  q.yields.dispose();
+  await settle();
+  expect(q.vm.toasts.map((t) => t.key)).toEqual([]);
+});
+
+test('yields: a chapter change restarts nothing of the chapter left', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await settle();
+  expect(r.restarts.map((x) => x.from)).toEqual([3]);
+  r.restarts[0]?.answer(NETWORK); // its restart failed: the spent run stays owed
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  const posted = r.restarts.length;
+  r.yields.chapterChanged(); // nothing of the chapter left is reconciled
+  r.yields.chapterEntered(); // the new generation fetches its own values
+  await settle();
+  expect(r.restarts.length).toBe(posted);
+  expect(r.values.length).toBe(2);
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  r.yields.dispose();
+});
+
+test('yields: a render that meets a puzzle the store does not hold shows the Retry prompt', async () => {
+  const r = rig({ world: valuesWorld() });
+  // No generation: the chapter's per-player puzzle is unheld, so the render masks it and brings the Retry prompt.
+  expect(r.yields.render('$code(safe)', null).text).toBe('····');
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  const toast = r.vm.toasts[0];
+  if (toast?.kind === 'prompt') {
+    toast.actions[0].run();
+  }
+  await settle();
+  expect(r.values.length).toBe(1); // Retry loads the chapter
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.yields.render('$code(safe)', null).text).toBe('1847');
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  r.yields.dispose();
 });
 
 // The class guard of §8.1 point 11: every wait of the views has exactly one hold from the block that starts it to every
@@ -4266,6 +4507,34 @@ const WAIT_CASES: { readonly [R in WaitRow]: WaitCase } = {
       ['Back over the request', () => b.screens.back(), ['-hints']],
     ]);
     b.yields.dispose();
+  },
+  // A per-player frame's values wait (GM6c2): the frame write's `puzzle:checking` to the values' `puzzle:ready`.
+  values: async (row) => {
+    const host = chunkQueue<Result<Component<PuzzleHostProps>, ChunkError>>();
+    const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST; // shown at its write, so the wait opens there
+    await script(row, r, [
+      ['the frame write', () => void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER }), ['+answer', '+puzzle']],
+      ['the chunk write', () => host.land({ ok: true, value: HOST }), ['-puzzle']],
+      ['the values', () => r.values[0]?.answer(valuesOf({ safe: body(1) })), ['-answer']],
+    ]);
+    r.yields.dispose();
+  },
+  // A per-player frame over a restart in flight: the frame write's `puzzle:checking` to the restart's `puzzle:renewed`.
+  restart: async (row) => {
+    const host = chunkQueue<Result<Component<PuzzleHostProps>, ChunkError>>();
+    const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+    r.yields.chapterEntered();
+    r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+    await settle();
+    r.puzzle.host = HOST;
+    await script(row, r, [
+      ['the frame write over the restart in flight', () => void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER }), ['+answer', '+puzzle']],
+      ['the chunk write', () => host.land({ ok: true, value: HOST }), ['-puzzle']],
+      ['the restart', () => r.restarts[0]?.answer(restarted(body(4))), ['-answer']],
+    ]);
+    r.yields.dispose();
   },
 };
 
@@ -5792,10 +6061,10 @@ test('yields: the first input stops the demonstration and a wrong one replays it
 // settles in the caller's turn, so every assertion made right after a trigger is made before the runtime resolves.
 
 /** A recorder standing in for the runtime chunk: every call it takes, in order, and the world it was seeded with. */
-function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; create: (h: YieldsHost, seed: WorldState) => Yields } {
+function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; create: (h: YieldsHost, seed: WorldState, values: ValuesStore) => RuntimeYields } {
   const calls: string[] = [];
   let seeded: WorldState | null = null;
-  const yields: Yields = {
+  const yields: RuntimeYields = {
     ahead: (y) => calls.push(`ahead:${y.kind}`),
     onYield: async (y) => {
       calls.push(`onYield:${y.kind}`);
@@ -5811,6 +6080,7 @@ function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; crea
     disposePuzzle: () => calls.push('disposePuzzle'),
     dispose: () => calls.push('dispose'),
     presence: () => ({ explore: false, puzzle: false }),
+    playing: () => null,
     layer: {
       ontap: (k) => calls.push(`ontap:${k}`),
       oninventory: () => calls.push('oninventory'),
@@ -5847,7 +6117,7 @@ function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; crea
   return {
     calls,
     seeded: () => seeded,
-    create: (_h, seed) => {
+    create: (_h, seed, _values) => {
       seeded = seed;
       return yields;
     },
@@ -6335,12 +6605,12 @@ test('a failed yield-runtime chunk is never cached and the next trigger imports 
   // and never land a runtime; one that imports again lands it on the next trigger.
   const f = fakeRuntime();
   let loads = 0;
-  runtimeGate.create = (h, seed) => {
+  runtimeGate.create = (h, seed, values) => {
     loads += 1;
     if (loads === 1) {
       throw new Error('chunk failed');
     }
-    return f.create(h, seed);
+    return f.create(h, seed, values);
   };
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {

@@ -57,7 +57,16 @@ const BATCH_MEMBER = {
   member: { file: 'app/yields.ts', type: 'YieldsHost', name: 'apply' },
   site: { file: 'app/yields.ts', alias: 'HeldAt' },
 } as const satisfies SiteMember;
-const SITE_MEMBERS = [BATCH_MEMBER] as const satisfies readonly SiteMember[];
+/**
+ * The one values render (per-player §5.2): every value surface renders through the store's `render`, inside yields' one
+ * wrapper, whose `origin` is typed by `RenderOrigin`.
+ */
+const RENDER_MEMBER = {
+  label: 'render',
+  member: { file: 'app/values.ts', type: 'ValuesStore', name: 'render' },
+  site: { file: 'app/yields.ts', alias: 'RenderOrigin' },
+} as const satisfies SiteMember;
+const SITE_MEMBERS = [BATCH_MEMBER, RENDER_MEMBER] as const satisfies readonly SiteMember[];
 
 /** The views' host, whose promise-returning members (at any depth, by declaration in `client/src`'s `.ts` files) each
  *  need a row naming the wait that covers them. */
@@ -78,7 +87,7 @@ const HOST_WAITS = [
 const LIB_STARTS = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon'] as const;
 
 /** Point 11's rows. yields.test.ts keeps `WAIT_CASES: { readonly [R in WaitRow]: WaitCase }` (a type-only import). */
-const WAIT_ROWS = ['batch', 'explore-import', 'frame-chunks', 'answer', 'ladder'] as const;
+const WAIT_ROWS = ['batch', 'explore-import', 'frame-chunks', 'answer', 'ladder', 'values', 'restart'] as const;
 export type WaitRow = (typeof WAIT_ROWS)[number];
 /**
  * A views file's request start that no hold covers (RULING 144), by `file fn member`. yields.test.ts keeps
@@ -112,6 +121,10 @@ const REQUEST_SITES: readonly SiteRow[] = [
   { kind: 'view', file: 'meta/wallet.ts', fn: 'use', member: 'MetaEndpoints.useHint', waits: ['ladder'] },
   { kind: 'view', file: 'app/game.ts', fn: 'getPuzzle', member: 'Endpoints.getPuzzle', waits: ['ladder'] },
   { kind: 'view', file: 'app/game.ts', fn: 'postAttempt', member: 'Endpoints.postAttempt', waits: ['answer'] },
+  { kind: 'view', file: 'app/values.ts', fn: 'issueFetch', member: 'Endpoints.getValues', waits: ['values'] },
+  { kind: 'view', file: 'app/values.ts', fn: 'issueRestart', member: 'Endpoints.restartPuzzle', waits: ['restart'] },
+  { kind: 'view', file: 'app/game.ts', fn: 'getValues', member: 'Endpoints.getValues', waits: ['values'] },
+  { kind: 'view', file: 'app/game.ts', fn: 'restartPuzzle', member: 'Endpoints.restartPuzzle', waits: ['restart'] },
   // The ports' own implementations: every start inside the factory is the port's member itself.
   { kind: 'port', file: 'api/endpoints.ts', within: 'createEndpoints', reason: 'the Endpoints port: each method is its member over Http.request' },
   { kind: 'port', file: 'api/meta.ts', within: 'createMetaEndpoints', reason: 'the MetaEndpoints port: each method is its member over Http.request' },
@@ -184,7 +197,7 @@ const HELD_ROWS: readonly WaitRow[] = ['batch'];
 const SCENE_LOADERS = ['app/game.ts', 'scene/'] as const;
 const SCENE_LOADS = { file: 'scene/controller.ts', type: 'SceneController', names: ['ensure', 'apply', 'restore', 'mount'] } as const;
 /** A file under these holds view rows only. */
-const VIEW_FILES = ['app/yields.ts', 'explore/', 'mechanics/', 'puzzles/', 'ui/explore/', 'ui/puzzles/'] as const;
+const VIEW_FILES = ['app/yields.ts', 'app/values.ts', 'explore/', 'mechanics/', 'puzzles/', 'ui/explore/', 'ui/puzzles/'] as const;
 /** Names a `.svelte` script may not hold (components are presentational). */
 const COMPONENT_BANNED = ['YieldsHost', 'SceneController', 'Endpoints', 'MetaEndpoints', 'Http', 'FetchAsset', 'fetchAsset'] as const;
 
