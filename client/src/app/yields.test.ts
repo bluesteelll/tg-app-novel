@@ -504,13 +504,21 @@ function rig(o: RigOptions = {}) {
   };
 }
 
+/**
+ * How many microtask turns `settle()` lets the queued callbacks take on each side of the chunk import. A fixed count is
+ * all this helper can wait on, and 30 turns was not always enough for the chunk to land and the yield to run (a loaded
+ * machine reorders the module load against the queue): `yields: every unheld request of the views holds no motion` then
+ * saw no hold at all - 1 run in 60 here, 1 in 15 on the trunk (RULING 150 (e)).
+ */
+const SETTLE_TURNS = 300;
+
 /** Lets the promise callbacks queued so far run, the facade's chunk import (lever Y) with them. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < SETTLE_TURNS; i += 1) {
     await Promise.resolve();
   }
   await import('./yield-runtime.ts'); // a facade request in flight lands with this one; its queue drains below
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < SETTLE_TURNS; i += 1) {
     await Promise.resolve();
   }
 }
