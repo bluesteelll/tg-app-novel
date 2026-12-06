@@ -485,3 +485,21 @@ test("cues: a cue's scene motion is the one its row names", () => {
   }
   expect(problems).toEqual([]);
 });
+
+test("cues: the camera push is a bounded share of the box's offset", () => {
+  // PUSH_SHARE (`scene-motions.ts:51`) and the PUSH_MAX_PX clamp (`:52`, applied at `:85`) in one assertion: a box whose
+  // centre is (340, 630) on a world term at rest pushes x by exactly -340 * 0.06 = -20.4 and y by -630 * 0.06 = -37.8,
+  // which the clamp binds at -24. `outBack` emits out-and-back, so the second command of each pair returns to rest.
+  const event: CueEvent = {
+    cue: { kind: 'move', from: null, to: 'room' as RoomId, via: null, how: 'walk' },
+    box: { x: 300, y: 600, w: 80, h: 60 },
+    point: null,
+    diff: [],
+    el: null,
+  };
+  const world = SCENE_MOTIONS['scene:push'].build(event, fakeTargets()).filter((c) => c.target === 'world');
+  // The clamp is what produces the y term: the share alone overshoots it.
+  expect(-630 * 0.06).toBeLessThan(-24);
+  expect(world.filter((c) => c.prop === 'x').map((c) => c.to)).toEqual([-340 * 0.06, 0]);
+  expect(world.filter((c) => c.prop === 'y').map((c) => c.to)).toEqual([-24, 0]);
+});

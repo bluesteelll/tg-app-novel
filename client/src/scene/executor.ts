@@ -8,7 +8,7 @@
 import { gsap } from 'gsap/gsap-core';
 
 import type { SceneMotionId } from '../cues/stage/motions.ts';
-import type { CueEvent } from '../cues/types.ts';
+import type { CueEvent, PuzzleCue } from '../cues/types.ts';
 import { ROOM_SOURCE } from '../geom/cover.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
@@ -187,6 +187,11 @@ export interface Executor<T> {
    */
   cue(e: CueEvent): void;
   /**
+   * A pointer went down on the page (`true`) or came up (`false`) (SH10, D12 (b)): while one is down a cue's
+   * prop-anchor geometry is dropped, so a stroke the player is drawing never lands on a surface that moved under it.
+   */
+  hold(on: boolean): void;
+  /**
    * A line's talk (D5, B9): `char`'s face flaps, every other face stops and, unless the line is a thought, hears it (a
    * speaker not in the shot's cast is off-screen: nobody flaps, the faces hear). `char` null: narration, every face stops
    * and nobody is cued; with `offstage`, a named speaker with no face (`radio`, `voice`; B15), whom the faces hear. The
@@ -292,6 +297,11 @@ const REST_CAM: CamState = Object.freeze({ kind: 'rest' });
 const REST_NODE: MotionNode = Object.freeze({ x: 0, y: 0, scale: 1, alpha: 1 });
 const REST_TERM: WorldTerm = Object.freeze({ x: 0, y: 0 });
 const REST_FACE: FaceTerm = Object.freeze({ nod: 0, shake: 0 });
+/**
+ * D12 (a): the cues that end a hosted device view - exactly `yields.ts`' `DropCue`. A `puzzle:*` cue is emitted only
+ * while its frame is shown, so every other name proves a device view is on screen.
+ */
+const FRAME_END_CUES: readonly PuzzleCue[] = ['solved', 'failed', 'closed'];
 const sameWorld = (a: WorldDelta, b: WorldDelta): boolean => a.x === b.x && a.y === b.y && a.scale === b.scale;
 
 /** The smallest box holding both (plate px). */
@@ -591,6 +601,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   /** `stats()` (RULING 124 b): the tweens started and the distinct keys requested since the executor was made. */
   let cueTweensStarted = 0;
   const cueTargets: MotionTarget[] = [];
+  /** D11 / D12: the held-anchor guard's two signals - a device view is hosted, and a pointer is down on the page. */
+  let frameOpen = false;
+  let pointerHeld = false;
   let drawnCam: CamState = REST_CAM;
   /** The motion kit once it landed (D1): until then faces stay at rest and no motion slot is taken. */
   let kit: ShotMotionKit | null = null;
@@ -1348,8 +1361,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   };
   /** Starts one tween per target key; false when a target is not on stage, so nothing of the cue plays (D8). */
   const playCue = (cmds: readonly MotionCommand[]): boolean => {
+    const kept = unlocked(cmds);
     const slots = new Map<string, { readonly slot: CueSlot; readonly cmds: MotionCommand[] }>();
-    for (const c of cmds) {
+    for (const c of kept) {
       const slot = cueSlot(c.target);
       if (slot === null) {
         return false;
@@ -1390,6 +1404,15 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   /** D3: the camera term and the head term are licensed only while an executor batch is in flight. */
   const licensed = (cmds: readonly MotionCommand[]): readonly MotionCommand[] =>
     unfinished.length === 0 ? cmds.filter((c) => c.target !== 'world' && !c.target.startsWith('face')) : cmds;
+  /**
+   * D11: while a device view is open or a pointer is down, a cue's prop-anchor geometry is dropped - the alpha dip
+   * stays, so the cue still starts a tween (`cueTweens`) and still names its target (`cueTargets`). Applied inside
+   * `playCue`, so `cue(e)` and `drainCues` cannot diverge; a held command is dropped for that cue, never deferred.
+   */
+  const unlocked = (cmds: readonly MotionCommand[]): readonly MotionCommand[] =>
+    frameOpen || pointerHeld
+      ? cmds.filter((c) => !(c.target.startsWith('prop:') && (c.prop === 'x' || c.prop === 'y' || c.prop === 'scale')))
+      : cmds;
   /**
    * D10: every pending cue is re-resolved against the anchors this pass made final; one that still has no target is
    * dropped here, so the list is empty after every build that reaches `syncProps`.
@@ -2798,6 +2821,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       syncMotion();
     },
     cue(e) {
+      // D12 (a): read before the kit's early return, so a frame that opens before the motion kit lands still holds
+      // the guard when a later cue arrives.
+      if (e.cue.kind === 'puzzle') {
+        frameOpen = !FRAME_END_CUES.includes(e.cue.name);
+      }
       const table = kit?.sceneMotions;
       if (destroyed || table === undefined) {
         return;
@@ -2812,6 +2840,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (!playCue(licensed(cmds))) {
         pendingCues.push({ e, id });
       }
+    },
+    hold(on) {
+      pointerHeld = on;
     },
     talk(char, o) {
       if (destroyed) {
@@ -2841,6 +2872,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         return;
       }
       destroyed = true;
+      // D12: the stage is going, so nothing is held any more (`clearCues` keeps both, across a relayout / rebind).
+      frameOpen = false;
+      pointerHeld = false;
       // D10: the stage is going: no cue tween may write to a node that is about to be dropped.
       clearCues('drop');
       for (const b of unfinished) {

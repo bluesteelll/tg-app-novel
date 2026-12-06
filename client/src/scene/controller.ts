@@ -738,6 +738,8 @@ export function createSceneController(): SceneController {
   });
   /** The session's cue subscription (D11): the previous session's is dropped before the next one is made. */
   let offCues: ReturnType<CueBus['subscribe']> | null = null;
+  /** D12 (b): the page's capture listeners that tell the executor a pointer is down; removed in `destroy()`. */
+  let offPointer: (() => void) | null = null;
   const steps = sceneSteps(() => core, loader);
 
   const onResize = (): void => {
@@ -990,6 +992,18 @@ export function createSceneController(): SceneController {
       // The renderer's only sizing after init: the host's box, whatever changed it (a window resize, Telegram's height).
       const observer = new ResizeObserver(onResize);
       core = { host, resolution, app, ledger, tier, registry, scheduler, loop, executor, flow, observer };
+      // D12 (b): the same `document` the render loop reads, in the capture phase: while a pointer is down the executor
+      // drops a cue's prop-anchor geometry, so a stroke never lands on a surface that moved under it.
+      const pointerDown = (): void => core?.executor.hold(true);
+      const pointerUp = (): void => core?.executor.hold(false);
+      document.addEventListener('pointerdown', pointerDown, { capture: true });
+      document.addEventListener('pointerup', pointerUp, { capture: true });
+      document.addEventListener('pointercancel', pointerUp, { capture: true });
+      offPointer = () => {
+        document.removeEventListener('pointerdown', pointerDown, { capture: true });
+        document.removeEventListener('pointerup', pointerUp, { capture: true });
+        document.removeEventListener('pointercancel', pointerUp, { capture: true });
+      };
       observer.observe(host);
       watch(app.canvas);
       if (pendingManifest !== null) {
@@ -1159,6 +1173,8 @@ export function createSceneController(): SceneController {
       state = 'destroyed';
       offCues?.();
       offCues = null;
+      offPointer?.();
+      offPointer = null;
       pendingManifest = null;
       const c = core;
       core = null;

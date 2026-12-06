@@ -5021,6 +5021,25 @@ const anchorCue = (at: string): CueEvent => ({
   diff: [{ at: at as AnchorKey, from: null, to: null }],
   el: null,
 });
+/**
+ * D11: a `fact:*` cue whose dispatch's diff names one anchor - the shape the seven red e2e names hit while a device
+ * view is open. It keeps the held window open, unlike the lane's own `solved` fixture, which closes it.
+ */
+const factCue = (at: string): CueEvent => ({
+  cue: { kind: 'fact', fact: { kind: 'held', id: 'fuse' }, change: 'added', cause: { verb: 'device', at: null, item: null, via: null } },
+  box: null,
+  point: null,
+  diff: [{ at: at as AnchorKey, from: null, to: null }],
+  el: null,
+});
+/** D12 (a): a frame cue of a device view with no diff of its own - `opened` opens the held window, `solved` closes it. */
+const frameCue = (name: 'opened' | 'solved'): CueEvent => ({
+  cue: { kind: 'puzzle', puzzle: 'drawer' as PuzzleLocalId, name, index: null },
+  box: null,
+  point: null,
+  diff: [],
+  el: null,
+});
 /** A `move:*` cue into a room: the camera pushes toward `box`, the root dips and the first face on stage nods. */
 const moveCue = (box: Box = { x: 300, y: 600, w: 80, h: 60 }): CueEvent => ({
   cue: { kind: 'move', from: null, to: 'room' as RoomId, via: null, how: 'walk' },
@@ -5301,4 +5320,86 @@ test('executor: a cue whose target appears in the next build plays', async () =>
   await c.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
   expect(c.ex.stats().cueTweens).toBe(1);
   c.ex.destroy();
+});
+
+test('executor: a cue lifts no prop anchor while a device view is open', async () => {
+  // (a) A device view is open - its `puzzle:opened` cue arrived before the motion kit landed (M-C4g) - and a fact cue
+  // names a built anchor: the tween starts, the target is requested, the alpha dips, and `y` never leaves rest.
+  const a = harness();
+  a.ex.cue(frameCue('opened'));
+  a.ex.setMotion(cueKit());
+  await a.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(a, 'room.lamp');
+  a.ex.cue(factCue('room.lamp'));
+  expect([a.ex.stats().cueTweens, a.ex.stats().activeTimelines]).toEqual([1, 1]);
+  expect(a.ex.stats().cueTargets).toEqual(['prop:room.lamp']);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  a.ex.destroy();
+
+  // (b) The drain path is guarded too: a cue whose target is not on stage at `cue(e)` and appears in the next build's
+  // `syncProps` plays its alpha dip there and no geometry (M-C4d filters at `cue(e)` only).
+  const b = harness();
+  b.ex.cue(frameCue('opened'));
+  b.ex.setMotion(cueKit());
+  await b.ex.apply([bg('room', 'cut')], NOW);
+  b.ex.cue(factCue('room.drawer'));
+  expect(b.ex.stats().cueTweens).toBe(0);
+  await b.ex.apply([props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  expect([b.ex.stats().cueTweens, b.ex.stats().activeTimelines]).toEqual([1, 1]);
+  const drawer = motionNodeOf(b, 'room.drawer');
+  advance(150);
+  expect(drawer.p.y).toBe(0);
+  expect(drawer.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  expect(drawer.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  b.ex.destroy();
+
+  // (c) The guard is a window, not a latch: the frame's end cue closes it and the same fact cue lifts again (M-C4f).
+  const c = harness();
+  c.ex.cue(frameCue('opened'));
+  c.ex.setMotion(cueKit());
+  await c.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const lamp = motionNodeOf(c, 'room.lamp');
+  c.ex.cue(factCue('room.lamp'));
+  advance(600);
+  expect(lamp.p.y).toBe(0);
+  c.ex.cue(frameCue('solved'));
+  c.ex.cue(factCue('room.lamp'));
+  expect(c.ex.stats().cueTweens).toBe(2);
+  advance(150);
+  expect(lamp.p.y).toBeCloseTo(-5, 1);
+  advance(600);
+  expect(lamp.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  c.ex.destroy();
+});
+
+test('executor: a cue lifts no prop anchor while a pointer is down', async () => {
+  const h = harness();
+  h.ex.setMotion(cueKit());
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP, 'room.lamp'])], NOW);
+  const node = motionNodeOf(h, 'room.lamp');
+  // A pointer is down and no device view is open, so only the pointer half holds (M-C4b ignores it): the tween starts
+  // and the alpha dips, and no geometry moves.
+  h.ex.hold(true);
+  h.ex.cue(factCue('room.lamp'));
+  expect([h.ex.stats().cueTweens, h.ex.stats().activeTimelines]).toEqual([1, 1]);
+  advance(150);
+  expect(node.p.y).toBe(0);
+  expect(node.p.alpha).toBeCloseTo(0.775, 2);
+  advance(600);
+  // The pointer comes up: the same cue lifts again, and both tweens are counted.
+  h.ex.hold(false);
+  h.ex.cue(factCue('room.lamp'));
+  expect(h.ex.stats().cueTweens).toBe(2);
+  advance(150);
+  expect(node.p.y).toBeCloseTo(-5, 1);
+  advance(600);
+  expect(node.p).toEqual({ x: 0, y: 0, scale: 1, alpha: 1 });
+  h.ex.destroy();
 });

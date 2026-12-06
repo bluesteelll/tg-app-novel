@@ -10,7 +10,7 @@ import { expect, test, vi } from 'vitest';
 
 import type { HalfFile, ImageEntry, Result } from '../story/catalog.ts';
 import type { AssetId, BgId, CgId, ChapterId, CharId, ExprId, PropId } from '../story/staging.ts';
-import { applyStep, chapterStep, createLayers, createMotionLoader, createSceneHolds, pixiAdapter, restoreStep, sceneSteps, swapCanvas, targetKit } from './controller.ts';
+import { applyStep, chapterStep, createLayers, createMotionLoader, createSceneController, createSceneHolds, pixiAdapter, restoreStep, sceneSteps, swapCanvas, targetKit } from './controller.ts';
 import { createExecutor } from './executor.ts';
 import type { Executor, GroupRef, SceneSnapshot, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, snapshotPlan } from './flatten.ts';
@@ -789,4 +789,66 @@ test('controller: a target render that throws destroys its target', () => {
   expect(made.map((t) => t.destroyed)).toEqual([true]);
   expect(ledger.stats()).toEqual({ targets: 0, targetBytes: 0, targetsCreated: 1, targetsDestroyed: 1 });
   expect(layers.flat.children).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The cue seam of an unmounted controller (lane SH10, D11 / D12; RULING 135 (d)): `mount` needs a WebGL Application, so
+// these pins run before it - the session's subscription, its teardown, the handler's `core?.` guard and the
+// `core === null` branch of `stats()`.
+
+test("controller: destroy unsubscribes the scene's cue subscription", () => {
+  const c = createSceneController();
+  const roles: string[] = [];
+  let offs = 0;
+  c.sceneCues?.((role) => {
+    roles.push(role);
+    return () => {
+      offs += 1;
+    };
+  });
+  expect(roles).toEqual(['scene']);
+  expect(offs).toBe(0);
+  c.destroy();
+  // Dropped exactly once by `destroy()` (M-A no longer calls it), and the controller still answers. The cue fields
+  // are test 15's, so this pin reads a field M-B does not touch.
+  expect(offs).toBe(1);
+  expect(c.stats().activeTimelines).toBe(0);
+});
+
+test('controller: stats reports the cue fields before the mount', () => {
+  const c = createSceneController();
+  const s = c.stats();
+  // No executor before the mount, so both cue fields are reported as empty (M-B drops the literal).
+  expect(s.cueTweens).toBe(0);
+  expect(s.cueTargets).toEqual([]);
+  c.destroy();
+});
+
+test('controller: a cue that arrives before the mount plays nothing', () => {
+  const c = createSceneController();
+  const plays: Array<() => void> = [];
+  c.sceneCues?.((_role, handler) => {
+    plays.push(() => handler({ cue: { kind: 'ui-state', name: 'panel-open', panel: null, item: null }, box: null, point: null, diff: [], el: null }));
+    return () => {};
+  });
+  expect(plays.length).toBe(1);
+  // No executor exists yet, so the handler is a no-op (M-C: dropping the `core?.` guard throws here).
+  expect(() => plays[0]?.()).not.toThrow();
+  c.destroy();
+});
+
+test('controller: a second session drops the previous cue subscription', () => {
+  const c = createSceneController();
+  const order: string[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    c.sceneCues?.((role) => {
+      order.push(`subscribe:${role}`);
+      return () => {
+        order.push('off');
+      };
+    });
+  }
+  // The previous session's subscription is dropped before the next one is made (M-D).
+  expect(order).toEqual(['subscribe:scene', 'off', 'subscribe:scene']);
+  c.destroy();
 });
