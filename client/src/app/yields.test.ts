@@ -4380,6 +4380,41 @@ test('yields: a render that meets a puzzle the store does not hold shows the Ret
   r.yields.dispose();
 });
 
+test('yields: chapterLeft installs the empty stage and drops the chapter left', async () => {
+  // GM6c2 C5 (RULING 159 (b)): the paywall's `restore(EMPTY_WORLD_STATE, null, null)` is the facade's own. `left` is
+  // set before any host write, so the store's generation of the chapter left is dropped and no reconcile restarts its
+  // spent run against the empty world; the rooms and their holders, the panel and the overlays go with the stage. Both
+  // branches: the runtime's once its chunk has landed, the facade's before it.
+  const spent: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { [SAFE]: { outcome: 'failed', attempts: 3, hintsOpened: 0 } } };
+  const rooms = (r: Rig): string[] => [...r.holders.keys()].filter((k) => k.startsWith('room:'));
+  // 1. The runtime's branch, over a chapter whose rooms are on stage.
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.yields.restore(spent, null, null); // `safe` ended failed: its spent run owes no restart in this world
+  expect(r.yields.world()).toBe(spent);
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await inHall(r);
+  expect([r.explore.layer !== null, rooms(r).length > 0, r.restarts.length]).toEqual([true, true, 0]);
+  r.yields.chapterLeft();
+  await settle();
+  expect([r.yields.world(), r.explore.layer, r.explore.panel, r.explore.selected, rooms(r), r.vm.screens.overlays.map((o) => o.kind)]).toEqual([EMPTY_WORLD_STATE, null, null, null, [], []]);
+  // No restart of the chapter left and no fetch under the paywall: its generation is gone.
+  expect([r.restarts.length, r.values.length]).toEqual([0, 1]);
+  r.yields.dispose();
+  // 2. The facade's branch: the paywall as the session's first screen, no chunk landed.
+  const x = rig({ world: valuesWorld() });
+  x.yields.chapterEntered();
+  x.yields.restore(spent, null, null);
+  x.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  x.screens.push({ kind: 'inventory' });
+  x.screens.push({ kind: 'lock' });
+  x.screens.setRootBack(() => undefined);
+  expect([x.yields.world(), x.vm.screens.overlays.map((o) => o.kind), x.vm.screens.backVisible]).toEqual([spent, ['inventory', 'lock'], true]);
+  x.yields.chapterLeft();
+  expect([x.yields.world(), x.vm.screens.overlays.map((o) => o.kind), x.vm.screens.backVisible, x.restarts.length, x.values.length]).toEqual([EMPTY_WORLD_STATE, [], false, 0, 1]);
+  x.yields.dispose();
+});
+
 test('yields: a value_changed reply plays renewed, never offline', async () => {
   // Per-player §5.5: a 409 `value_changed` compared nothing. The store learns the server's value, and its change
   // settles the frame with `renewed` - never the offline branch, and never a second cue from the reply itself.

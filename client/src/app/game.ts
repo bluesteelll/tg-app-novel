@@ -1108,7 +1108,7 @@ export function createGame(deps: GameDeps): Game {
           vm.choices = null;
           s.step = null;
           s.shown = null;
-          s.yields.restore(EMPTY_WORLD_STATE, null, null); // no rooms under the paywall; a body's world returns with its resume
+          s.yields.chapterLeft(); // the store holds no chapter and restarts nothing of it; a body's world returns with its resume
           pendingPaid(s, body, false);
           // LFL T1 (fix_r1 I1): this paywall is the session's first screen and no step follows it, so the controller's
           // chunk is asked for here as at a step; its Terms -> policy link and the Menu's meta taps run on the first tap.

@@ -6800,3 +6800,79 @@ test('game: entering a chapter requests no yield-runtime chunk', async () => {
   expect(h.scene.cueSubs).toHaveLength(1);
   h.game.dispose();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c2 C5: the paywall's `chapterLeft()` (per-player §5.2)
+
+/** ch1's world with `safe` ended `failed`: a spent run that owes the world no restart. */
+const failedSafe: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { ['safe' as PuzzleLocalId]: { outcome: 'failed', attempts: 2, hintsOpened: 0 } } };
+
+/** `full` under another slot key, its summary naming that slot. */
+const underSlot = (full: SaveFull, slot: SaveSlot): SaveFull => ({ ...full, summary: { ...full.summary, slot } });
+
+/**
+ * `getValues` answering only after `release()`: a real fetch lands after the world it belongs to is installed, and the
+ * store reconciles a body against the world yields holds when the body arrives.
+ */
+function lateValues(answer: (chapter: ChapterId) => Result<ValuesResponse, ApiError>): {
+  values: (chapter: ChapterId) => Promise<Result<ValuesResponse, ApiError>>;
+  release: () => void;
+} {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  return {
+    values: async (chapter) => {
+      await gate;
+      return answer(chapter);
+    },
+    release,
+  };
+}
+
+test('game: a paywall resume of another chapter restarts nothing of the chapter left', async () => {
+  // Round 8 (r7 m3): a paywall took the chapter off screen, so the store holds no chapter and reconciles nothing;
+  // the empty world under the paywall must not restart the spent run the chapter left behind.
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(3, { attemptsLeft: 0, spent: true }) }));
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    slots: new Map([['auto', await ch1Slot(failedSafe)]]),
+    values: server.values,
+  });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  server.release(); // the resumed world is installed; the body reconciles against it
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  expect(h.restarts).toEqual([]); // the resumed world holds `failed`: the spent run owes nothing
+  h.save().slots.set('s1', underSlot(pendingCh2(), 's1')); // ch2's saved start, unowned: the paywall
+  await h.game.load('s1');
+  await settle();
+  expect(overlayKinds(h)).toEqual(['paywall']);
+  expect(h.restarts).toEqual([]);
+  h.game.dispose();
+});
+
+test('game: a resume of the chapter left at a paywall loads its values again', async () => {
+  // Round 9 (r8 W1): the paywall dropped the store's generation, so resuming the chapter left loads its values
+  // again; `resumeBody` reuses `s.ch` and never calls `enterChapter`.
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    slots: new Map([['s2', underSlot(await ch1Slot(), 's2')]]),
+    values: async () => valuesAnswer({ safe: valueBody(1) }),
+  });
+  await startManor(h);
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1']);
+  h.save().slots.set('s1', underSlot(pendingCh2(), 's1')); // ch2's saved start, unowned: the paywall
+  await h.game.load('s1');
+  await settle();
+  expect(overlayKinds(h)).toEqual(['paywall']);
+  await h.game.load('s2'); // the chapter left, resumed from its own slot
+  await settle();
+  expect(h.valuesAsked).toEqual(['ch1', 'ch1']);
+  const shown = sessionYields().render('$code(safe)', CH1);
+  expect([shown.text, (shown.runs ?? []).map((r) => (r.kind === 'value' ? r.state : 'text'))]).toEqual(['1847', ['shown']]);
+  expect(h.restarts).toEqual([]);
+  h.game.dispose();
+});

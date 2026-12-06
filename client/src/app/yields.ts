@@ -175,7 +175,11 @@ export interface Yields {
   restore(world: WorldState, reset: SectionId | null, at: YieldCommand | null): void;
   /** The chapter's per-player values: a new generation of the store, fetched (per-player §5.2). */
   chapterEntered(): void;
-  /** A paywall took the chapter off screen: the store holds no chapter and restarts nothing of it. */
+  /**
+   * A paywall took the chapter off screen: it installs the empty world the paywall's `restore(EMPTY_WORLD_STATE, null,
+   * null)` used to install - no rooms, no panel, no inventory or lock overlay, no root-back - and the store holds no
+   * chapter, so nothing of the chapter left is restarted against that empty world.
+   */
   chapterLeft(): void;
   /** `activated`: a background refetch that keeps every shown code. */
   activated(): void;
@@ -483,7 +487,22 @@ export function createYields(h: YieldsHost): Yields {
       syncPrompt();
     },
     chapterLeft() {
+      // `left` first: the runtime's restore syncs the store, and only a null `chapter()` keeps it from reconciling
+      // the chapter left against the empty world.
       left = true;
+      if (runtime !== null) {
+        runtime.restore(EMPTY_WORLD_STATE, null, null);
+      } else {
+        dropRooms();
+        explore.panel = null;
+        screens.close('inventory');
+        screens.close('lock');
+        explore.layer = null;
+        explore.selected = null;
+        screens.setRootBack(null);
+        mirror = EMPTY_WORLD_STATE;
+        call((r) => r.restore(EMPTY_WORLD_STATE, null, null));
+      }
       values.sync();
       syncPrompt();
     },
