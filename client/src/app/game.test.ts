@@ -6881,9 +6881,6 @@ test('game: a resume of the chapter left at a paywall loads its values again', a
 // ---------------------------------------------------------------------------------------------------------------
 // GM6c3 C4: the views render through the values store, and a store change re-renders only the views that hold a value
 
-/** A backlog entry's runs: the type member lands with C5's `Backlog.svelte` hunk, so a test reads it through this. */
-type BacklogWithRuns = ViewModel['backlog'][number] & { readonly runs?: readonly TextRun[] };
-
 /** ch1 over the per-player world: a line naming `$code(safe)`, then a choice set whose first option names it too. */
 function valuesChoicesCh1(): LoadedChapter {
   return chapter(
@@ -7084,7 +7081,8 @@ test('game: a value change re-renders the backlog line that holds the value', as
   await settle();
   const after = h.vm.backlog;
   expect(after[0]?.text).toBe('The safe shows 1847.');
-  expect(runStates((after[0] as BacklogWithRuns).runs)).toEqual(['text', 'shown', 'text']);
+  // `runs` is read off the declared `BacklogLine` (C5), so dropping it from the overlay's type is a compile error here.
+  expect(runStates(after[0]?.runs)).toEqual(['text', 'shown', 'text']);
   // An entry naming no changed puzzle keeps its previous object.
   expect(after[1]).toBe(before[1]);
   h.game.dispose();
