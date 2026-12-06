@@ -372,13 +372,35 @@ The docs lane D2 ran this procedure twice on a socket-only PostgreSQL 18.6 clust
 `story/puzzle-keys.json` is the append-only log of which storage key serves which puzzle, and the server keeps every
 puzzle's rows (progress, hint unlocks, the ledger's hint keys) under that key. A release that renames a puzzle or moves
 one to another chapter records the change and marks the release. Run the steps below from `client/`, after the gates
-are green and before the release is deployed: the tool resolves the repo root from its own path, and `<SCRATCH_FILE>`
-is resolved against that root (an absolute path is used as it is).
+are green and before the release is deployed: the tool resolves the repo root from its own path. `<SCRATCH_FILE>`
+must be an **absolute** path, and outside the repository is the place for it, because the two steps resolve the
+placeholder differently: step 1's redirect writes relative to the current directory (`client/`), while
+`--check-extends` resolves the same placeholder against the repository root (`client/scripts/story.ts:734`,
+`path.resolve(root, extendsFile)`) and answers a relative path with `does not exist`, exit 2. A relative
+`<SCRATCH_FILE>` therefore names two different files, and the check fails on a record that is in fact a perfect
+prefix.
 
 1. Write the last release's record to a scratch file. This is the runbook's own git step, never the gate's:
 
    ```powershell
-   git show <LAST_RELEASE>:story/puzzle-keys.json > <SCRATCH_FILE>
+   cmd /c "git cat-file blob <LAST_RELEASE>:story/puzzle-keys.json > ""<SCRATCH_FILE>"""
+   ```
+
+   The redirect must not pass through PowerShell: on this project's shell (Windows PowerShell 5.1) `>` is `Out-File`,
+   whose default encoding is UTF-16LE, so a plain `git … > <SCRATCH_FILE>` writes bytes that are not the record's;
+   `--check-extends` reads the scratch file as UTF-8 (`client/scripts/story.ts:738`), `JSON.parse` refuses it and the
+   run exits 2 on a record that is in fact a perfect prefix. `-Encoding utf8` is no fix: it writes a BOM and
+   `JSON.parse` rejects U+FEFF ([privacy-ops.md:51](privacy-ops.md)). `cmd /c` hands the redirect to `cmd.exe`, which
+   writes the bytes it receives, so the scratch file is the released record byte for byte - first byte `{`, no BOM -
+   whatever the record's character set. The target is quoted twice because PowerShell turns `""` into the one `"` that
+   `cmd.exe` needs to keep a path with a space in one piece: unquoted, `cmd.exe` ends the redirect target at the first
+   space, writes a file named after the part before it and hands the rest to git as arguments. `git cat-file blob` is
+   plumbing, so it prints the object exactly as stored with no working-tree conversion in the way (`git show` prints
+   the same bytes here because `.gitattributes` pins `* text=auto eol=lf`), and `<LAST_RELEASE>:story/puzzle-keys.json`
+   is root-relative, so it resolves the same from `client/`. On bash the redirect is already byte-exact:
+
+   ```bash
+   git cat-file blob <LAST_RELEASE>:story/puzzle-keys.json > <SCRATCH_FILE>
    ```
 
 2. Check that the current record extends it:
@@ -398,7 +420,8 @@ is resolved against that root (an absolute path is used as it is).
    ```
 
    The `release <LABEL>` line is appended only on a run that ends with 0 errors, a `paid/leak` finding included, so a
-   red gate records nothing.
+   red gate records nothing. The first release has no record file at all, and `--mark-release` refuses that: it exits
+   2 before any stage and writes nothing, so the first release skips this step as well as step 2.
 
 4. Commit `story/puzzle-keys.json` with the release.
 
