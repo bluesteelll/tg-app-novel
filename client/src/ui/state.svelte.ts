@@ -13,6 +13,7 @@ import { DEFAULT_SETTINGS } from '../settings/store.ts';
 import type { Settings } from '../settings/store.ts';
 import type { LineId } from '../story/staging.ts';
 import type { TelegramClient } from '../telegram/index.ts';
+import type { TextRun } from '../world/values.ts';
 import type { BacklogLine } from './overlays/Backlog.svelte';
 import type { ChapterRow } from './ChapterSelect.svelte';
 import type { NoticeView } from './Notice.svelte';
@@ -24,10 +25,19 @@ import type { TextSpeed } from './typewriter.ts';
 /** The in-play overlays' chunk (lever O5): imported only by app/game.ts, and only dynamically. */
 export type OverlayUi = typeof import('./overlays/index.ts');
 
-/** The current line: the speaker's name and the text, both already in the UI language. */
-export type LineView = { lineId: LineId; speaker: string | null; text: string };
-/** One option; `index` is the runner's choice index. */
-export type ChoiceView = { index: number; lineId: LineId; text: string };
+/**
+ * The current line: the speaker's name and the text, both already in the UI language. `runs` is the text's value
+ * runs (GM6c3) and `reveal` the token that tells a re-rendered line from a new one.
+ */
+export type LineView = {
+  lineId: LineId;
+  speaker: string | null;
+  text: string;
+  readonly runs?: readonly TextRun[];
+  readonly reveal: number;
+};
+/** One option; `index` is the runner's choice index, `runs` its text's value runs (GM6c3). */
+export type ChoiceView = { index: number; lineId: LineId; text: string; readonly runs?: readonly TextRun[] };
 /** One presentation of choices; `id` is new each time, so a pick counts once per presentation. */
 export type ChoiceSet = { id: number; options: readonly ChoiceView[] };
 /** How the story advances (F2 modes). */

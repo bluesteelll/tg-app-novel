@@ -36,6 +36,7 @@ import type { Screens, ScreensView } from '../ui/screens.ts';
 import type { CueStageProps, ViewModel } from '../ui/state.svelte.ts';
 import type { WorldText } from '../world/types.ts';
 import type { ShownText } from '../world/values.ts';
+import type { ValuesChange } from './values.ts';
 import { createHeldOf, createValues } from './values.ts';
 
 /** X12: the door fade of a room batch. */
@@ -185,6 +186,8 @@ export interface Yields {
   activated(): void;
   /** The one wrapper every value surface renders through (per-player §5.2). */
   render(text: string, origin: ChapterId | null): ShownText;
+  /** The store's own change signal (per-player §5.2): the puzzles whose rendered value changed, for the views holding one. */
+  onValuesChange(cb: (c: ValuesChange) => void): () => void;
   /** The puzzle yields' open session runs, or null: the store's `playing` dep, answered before the chunk lands too. */
   playing(): PuzzleLocalId | null;
   /** PZ F10: the puzzle session, then the controller; the world starts empty. */
@@ -206,10 +209,10 @@ export interface Yields {
 
 /**
  * What the runtime chunk answers: every `Yields` member the facade delegates to it. The per-player values store lives in
- * the facade (decision A), so the three members that only drive it and `render` - which must answer before the chunk
+ * the facade (decision A), so the four members that only drive it and `render` - which must answer before the chunk
  * lands - are not the runtime's.
  */
-export type RuntimeYields = Omit<Yields, 'chapterEntered' | 'chapterLeft' | 'activated' | 'render'>;
+export type RuntimeYields = Omit<Yields, 'chapterEntered' | 'chapterLeft' | 'activated' | 'render' | 'onValuesChange'>;
 
 /** The chapter a rendered text belongs to (per-player §5.2): null for the current chapter's own text. */
 export type RenderOrigin = ChapterId | null;
@@ -510,6 +513,7 @@ export function createYields(h: YieldsHost): Yields {
       values.refresh();
     },
     render,
+    onValuesChange: (cb) => values.onChange(cb),
     playing: () => runtime?.playing() ?? null,
     rootShown() {
       if (runtime !== null) {

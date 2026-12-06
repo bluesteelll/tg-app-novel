@@ -44,6 +44,7 @@ import { createScreens } from '../ui/screens.ts';
 import type { Screens, ScreensView } from '../ui/screens.ts';
 import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { HotspotKey, ItemId, WorldPublic } from '../world/types.ts';
+import type { TextRun } from '../world/values.ts';
 import { createViewModel } from '../ui/state.svelte.ts';
 import type { OverlayUi, ViewModel } from '../ui/state.svelte.ts';
 import { createBackgroundBit, createMetaGate, createPageRecovery, HOME_IDLE_MS, newestAuto } from './boot.ts';
@@ -6874,5 +6875,217 @@ test('game: a resume of the chapter left at a paywall loads its values again', a
   const shown = sessionYields().render('$code(safe)', CH1);
   expect([shown.text, (shown.runs ?? []).map((r) => (r.kind === 'value' ? r.state : 'text'))]).toEqual(['1847', ['shown']]);
   expect(h.restarts).toEqual([]);
+  h.game.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c3 C4: the views render through the values store, and a store change re-renders only the views that hold a value
+
+/** A backlog entry's runs: the type member lands with C5's `Backlog.svelte` hunk, so a test reads it through this. */
+type BacklogWithRuns = ViewModel['backlog'][number] & { readonly runs?: readonly TextRun[] };
+
+/** ch1 over the per-player world: a line naming `$code(safe)`, then a choice set whose first option names it too. */
+function valuesChoicesCh1(): LoadedChapter {
+  return chapter(
+    'ch1',
+    [
+      '-> start',
+      '=== start ===',
+      '# scene: hall',
+      'The safe shows $code(safe). #id:ch1.start.l001',
+      '* [Open $code(safe). #id:ch1.start.c001]',
+      '    It opens. #id:ch1.start.l002',
+      '    -> end',
+      '* [Leave it. #id:ch1.start.c002]',
+      '    You leave. #id:ch1.start.l003',
+      '    -> end',
+      '=== end ===',
+      'The hall is quiet. #id:ch1.end.l004',
+      '-> END',
+    ],
+    { start: { assets: ['bg/hall'], next: ['end'] }, end: { ending: true } },
+    { assets: ['bg/hall'], world: valuesWorld() },
+  );
+}
+
+/** A view's runs as `text` for a plain run and the value's state for a value run. */
+const runStates = (runs: readonly TextRun[] | undefined): string[] =>
+  (runs ?? []).map((r) => (r.kind === 'value' ? r.state : 'text'));
+
+test('game: a store change reaches the session\'s revalue', async () => {
+  // The seam (Q1): the facade forwards the store's own change signal, and the session re-renders the view on it.
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesCh1()], values: server.values });
+  await startManor(h);
+  await settle();
+  expect(h.vm.line?.text).toBe('The safe shows ····.');
+  const y = sessionYields();
+  expect(typeof y.onValuesChange).toBe('function');
+  let forwarded = 0;
+  const off = y.onValuesChange(() => {
+    forwarded += 1;
+  });
+  server.release();
+  await settle();
+  expect(forwarded).toBe(1);
+  expect(h.vm.line?.text).toBe('The safe shows 1847.');
+  off();
+  h.game.dispose();
+});
+
+test('game: a value change does not restart the reveal of the line on screen', async () => {
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesCh1()], values: server.values });
+  await startManor(h);
+  await settle();
+  const before = h.vm.line;
+  expect(before?.text).toBe('The safe shows ····.');
+  server.release();
+  await settle();
+  const after = h.vm.line;
+  // A new view object of the SAME reveal generation: the box retexts it instead of restarting the reveal.
+  expect(after).not.toBe(before);
+  expect(after?.reveal).toBe(before?.reveal);
+  expect(after?.lineId).toBe('ch1.start.l001');
+  expect(after?.text).toBe('The safe shows 1847.');
+  expect(runStates(after?.runs)).toEqual(['text', 'shown', 'text']);
+  h.game.dispose();
+});
+
+test('game: a value change leaves a line without its placeholder untouched', async () => {
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesCh1()], values: server.values });
+  await startManor(h);
+  await settle();
+  await h.game.advance(); // l002: the ending knot's line, which names no placeholder
+  await settle();
+  const before = h.vm.line;
+  expect(before?.lineId).toBe('ch1.end.l002');
+  server.release();
+  await settle();
+  expect(h.vm.line).toBe(before);
+  expect(h.vm.line?.text).toBe('The hall is quiet.');
+  h.game.dispose();
+});
+
+test('game: a value change keeps the choice set id', async () => {
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesChoicesCh1()], values: server.values });
+  await startManor(h);
+  await settle();
+  await h.game.advance(); // the choice set
+  await settle();
+  const before = h.vm.choices;
+  expect(before?.options.map((o) => o.text)).toEqual(['Open ····.', 'Leave it.']);
+  server.release();
+  await settle();
+  const after = h.vm.choices;
+  expect(after?.id).toBe(before?.id);
+  expect(after?.options.map((o) => o.text)).toEqual(['Open 1847.', 'Leave it.']);
+  expect(runStates(after?.options[0]?.runs)).toEqual(['text', 'shown', 'text']);
+  h.game.dispose();
+});
+
+test('game: an ink line renders the player\'s code', async () => {
+  const h = harness({ chapters: [valuesCh1()], values: async () => valuesAnswer({ safe: valueBody(1) }) });
+  await startManor(h);
+  await settle();
+  expect(h.vm.line?.text).toBe('The safe shows 1847.');
+  expect(runStates(h.vm.line?.runs)).toEqual(['text', 'shown', 'text']);
+  expect(typeof h.vm.line?.reveal).toBe('number');
+  h.game.dispose();
+});
+
+test('game: a language switch still restarts the reveal', async () => {
+  const h = harness({ chapters: [valuesCh1()], values: async () => valuesAnswer({ safe: valueBody(1) }) });
+  await startManor(h);
+  await settle();
+  const before = h.vm.line;
+  expect(before?.text).toBe('The safe shows 1847.');
+  const asked = [...h.valuesAsked];
+  h.game.setSettings({ ...h.settings.current(), lang: 'en' });
+  await settle();
+  const after = h.vm.line;
+  // K49: a language switch mints a NEW reveal, and the value stays shown with no second fetch.
+  expect(after).not.toBe(before);
+  expect(after?.reveal).not.toBe(before?.reveal);
+  expect(runStates(after?.runs)).toEqual(['text', 'shown', 'text']);
+  expect(h.valuesAsked).toEqual(asked);
+  h.game.dispose();
+});
+
+test('game: a ch1 backlog line in ch2 never renders ch2\'s value', async () => {
+  const h = harness({
+    chapters: [valuesCh1(), valuesCh2()],
+    owned: ['ch2'],
+    values: async (ch) => valuesAnswer({ safe: valueBody(1, ch === 'ch2' ? { value: [2, 5, 0, 9] } : {}) }),
+  });
+  await startManor(h);
+  await settle();
+  expect(h.vm.line?.text).toBe('The safe shows 1847.');
+  await h.game.advance(); // l002, the ending knot
+  await h.game.advance(); // END: the change, then ch2's first line
+  await settle();
+  expect(lineOf(h.vm)).toBe('ch2.study.l001');
+  expect(sessionYields().render('$code(safe)', null).text).toBe('2509');
+  await h.game.openBacklog();
+  await settle();
+  const entry = h.vm.backlog.find((e) => e.lineId === 'ch1.start.l001');
+  // The ch1 line is rendered with ch1's origin: never ch2's digits, and never a value the store does not hold.
+  expect(entry?.text).toBe('The safe shows ···.');
+  expect(entry?.text).not.toContain('2509');
+  h.game.dispose();
+});
+
+test('game: a value change neither talks nor reports the line again', async () => {
+  // A verification pin (green on arrival): a revalue re-renders a view in place; it presents nothing.
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesCh1()], values: server.values });
+  const metaCalls: string[] = [];
+  h.game.attachMeta({
+    onEnding: async () => {},
+    hintPort: () => null,
+    stepShown: () => metaCalls.push('stepShown'),
+    lineShown: () => metaCalls.push('lineShown'),
+    closeOverlays: () => {},
+  });
+  await startManor(h);
+  await settle();
+  const y = sessionYields();
+  let lineShownCalls = 0;
+  const lineShown = y.lineShown;
+  y.lineShown = () => {
+    lineShownCalls += 1;
+    lineShown.call(y);
+  };
+  const applies = (): number => h.scene.calls.filter((c) => c.startsWith('apply:')).length;
+  const steps = (): number => metaCalls.filter((c) => c === 'stepShown').length;
+  const before = [applies(), h.scene.talks.length, lineShownCalls, steps()];
+  server.release();
+  await settle();
+  // The re-render itself is the other tests' subject; this one pins that a store change presents nothing.
+  expect([applies(), h.scene.talks.length, lineShownCalls, steps()]).toEqual(before);
+  h.game.dispose();
+});
+
+test('game: a value change re-renders the backlog line that holds the value', async () => {
+  const server = lateValues(() => valuesAnswer({ safe: valueBody(1) }));
+  const h = harness({ chapters: [valuesCh1()], values: server.values });
+  await startManor(h);
+  await settle();
+  await h.game.advance(); // l002: the ending knot's line, which names no placeholder
+  await settle();
+  await h.game.openBacklog();
+  await settle();
+  const before = h.vm.backlog;
+  expect(before.map((e) => e.lineId)).toEqual(['ch1.start.l001', 'ch1.end.l002']);
+  expect(before[0]?.text).toBe('The safe shows ····.');
+  server.release();
+  await settle();
+  const after = h.vm.backlog;
+  expect(after[0]?.text).toBe('The safe shows 1847.');
+  expect(runStates((after[0] as BacklogWithRuns).runs)).toEqual(['text', 'shown', 'text']);
+  // An entry naming no changed puzzle keeps its previous object.
+  expect(after[1]).toBe(before[1]);
   h.game.dispose();
 });
