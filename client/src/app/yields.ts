@@ -18,6 +18,7 @@ import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { WorldState } from '../explore/state.ts';
 import type { Box } from '../geom/cover.ts';
 import { t } from '../i18n/index.ts';
+import { vt } from '../i18n/values.ts';
 import { loadPuzzleUi } from '../puzzles/registry.ts';
 import type { ChunkError } from '../puzzles/registry.ts';
 import type { PuzzleTypes } from '../puzzles/rules/index.ts';
@@ -27,13 +28,15 @@ import type { VisualCommand } from '../scene/executor.ts';
 import type { StatsReporter } from '../stats/reporter.ts';
 import type { LoadedChapter, Result } from '../story/catalog.ts';
 import type { RunnerError, StoryRunner } from '../story/runner.ts';
-import type { BgId, SectionId, StagingSnapshot, YieldCommand } from '../story/staging.ts';
+import type { BgId, ChapterId, PuzzleLocalId, SectionId, StagingSnapshot, YieldCommand } from '../story/staging.ts';
 import type { TelegramClient } from '../telegram/index.ts';
 import type { ExploreLayerActions, ExploreLayerProps, ExploreViewStore } from '../ui/explore-view.svelte.ts';
 import type { PuzzleHostCallbacks, PuzzleHostProps, PuzzleView } from '../ui/puzzle-view.svelte.ts';
 import type { Screens, ScreensView } from '../ui/screens.ts';
 import type { CueStageProps, ViewModel } from '../ui/state.svelte.ts';
 import type { WorldText } from '../world/types.ts';
+import type { ShownText } from '../world/values.ts';
+import { createHeldOf, createValues } from './values.ts';
 
 /** X12: the door fade of a room batch. */
 export const ROOM_FADE_MS = 400;
@@ -102,7 +105,7 @@ export type YieldsHost = {
   vm: ViewModel;
   screens: Screens;
   tg: Pick<TelegramClient, 'haptic'>;
-  api: Pick<Endpoints, 'getPuzzle' | 'postAttempt'>;
+  api: Pick<Endpoints, 'getPuzzle' | 'postAttempt' | 'getValues' | 'restartPuzzle'>;
   scene: Pick<SceneController, 'preload' | 'releasePreload' | 'snapshot' | 'stats'>;
   explore: ExploreViewStore;
   puzzle: PuzzleView;
@@ -170,6 +173,20 @@ export interface Yields {
    * controller with its `room:*` holders, and a later explore yield makes a new one.
    */
   restore(world: WorldState, reset: SectionId | null, at: YieldCommand | null): void;
+  /** The chapter's per-player values: a new generation of the store, fetched (per-player §5.2). */
+  chapterEntered(): void;
+  /**
+   * A paywall took the chapter off screen: it installs the empty world the paywall's `restore(EMPTY_WORLD_STATE, null,
+   * null)` used to install - no rooms, no panel, no inventory or lock overlay, no root-back - and the store holds no
+   * chapter, so nothing of the chapter left is restarted against that empty world.
+   */
+  chapterLeft(): void;
+  /** `activated`: a background refetch that keeps every shown code. */
+  activated(): void;
+  /** The one wrapper every value surface renders through (per-player §5.2). */
+  render(text: string, origin: ChapterId | null): ShownText;
+  /** The puzzle yields' open session runs, or null: the store's `playing` dep, answered before the chunk lands too. */
+  playing(): PuzzleLocalId | null;
   /** PZ F10: the puzzle session, then the controller; the world starts empty. */
   chapterChanged(): void;
   /** D4: the game root is set again (`setRoot` cleared the root-back): it returns from the cached path state. */
@@ -186,6 +203,16 @@ export interface Yields {
   readonly layer: ExploreLayerActions;
   readonly host: PuzzleHostCallbacks;
 }
+
+/**
+ * What the runtime chunk answers: every `Yields` member the facade delegates to it. The per-player values store lives in
+ * the facade (decision A), so the three members that only drive it and `render` - which must answer before the chunk
+ * lands - are not the runtime's.
+ */
+export type RuntimeYields = Omit<Yields, 'chapterEntered' | 'chapterLeft' | 'activated' | 'render'>;
+
+/** The chapter a rendered text belongs to (per-player §5.2): null for the current chapter's own text. */
+export type RenderOrigin = ChapterId | null;
 
 /** A cue as the yields emit it: no pointer, no visual diff, no element (no control cue is theirs). */
 export const cueEvent = (cue: Cue, box: Box | null): CueEvent => ({ cue, box, point: null, diff: [], el: null });
@@ -227,16 +254,83 @@ export function createYields(h: YieldsHost): Yields {
   /** The world `world()` answers with until the runtime owns it, and the seed the runtime is made with. */
   let mirror: WorldState = EMPTY_WORLD_STATE;
   /** The runtime, once its chunk has landed and the queue has drained. */
-  let runtime: Yields | null = null;
+  let runtime: RuntimeYields | null = null;
   /** The chunk request in flight; a rejection is never cached, so the next trigger imports again. */
   let loading: Promise<void> | null = null;
   /** What was called before the runtime existed, replayed in order when it lands. */
-  let queue: Array<(r: Yields) => void> = [];
+  let queue: Array<(r: RuntimeYields) => void> = [];
   let dead = false;
+
+  // The per-player values store (per-player §5.2): one per session, owned here; `left` is a paywall's chapter off screen.
+  let left = false;
+  const heldOf = createHeldOf();
+  const values = createValues({
+    api: h.api,
+    world: () => runtime?.world() ?? mirror,
+    playing: () => runtime?.playing() ?? null,
+    chapter: () => {
+      const ch = h.chapter();
+      return left || ch === null ? null : heldOf(ch);
+    },
+    clock: h.clock,
+  });
+  /** The `values_failed` prompt is up (level-triggered); `disposed` makes every later `syncPrompt` a no-op. */
+  let promptUp = false;
+  let disposed = false;
+  const syncPrompt = (): void => {
+    if (disposed) {
+      return;
+    }
+    const failing = values.failing();
+    if (failing === promptUp) {
+      return;
+    }
+    promptUp = failing;
+    if (!failing) {
+      vm.dismissToast('values_failed');
+      return;
+    }
+    vm.showToast({
+      kind: 'prompt',
+      key: 'values_failed',
+      message: vt(vm.lang, 'values.failed'),
+      actions: [
+        {
+          label: vt(vm.lang, 'values.retry'),
+          run: () => {
+            vm.dismissToast('values_failed');
+            values.retry();
+          },
+        },
+      ],
+    });
+  };
+  // The frame half of a store change is the runtime's: it registers its own listener when its chunk lands.
+  values.onChange(() => {
+    syncPrompt();
+  });
+  /**
+   * The one wrapper every value surface renders through (per-player §5.2): the store's render, and the Retry prompt's
+   * scheduling when a text of the current chapter names a placeholder over a failing state. A microtask, never a call:
+   * a view may render while Svelte evaluates a `$derived`, where a state write is refused.
+   */
+  let promptScheduled = false;
+  const render = (text: string, origin: RenderOrigin): ShownText => {
+    const out = values.render(text, origin);
+    const now = left ? null : (h.chapter()?.id ?? null);
+    if ((origin === null || origin === now) && out.puzzles.length > 0 && values.failing() !== promptUp && !promptScheduled) {
+      promptScheduled = true;
+      queueMicrotask(() => {
+        promptScheduled = false;
+        syncPrompt();
+      });
+    }
+    return out;
+  };
 
   const loadRuntime = (): Promise<void> =>
     import('./yield-runtime.ts').then((m) => {
-      const r = m.createYieldRuntime(h, mirror);
+      const r = m.createYieldRuntime(h, mirror, values);
       if (dead) {
         r.dispose(); // the session ended while the chunk was in flight: nothing of it survives
         return;
@@ -262,7 +356,7 @@ export function createYields(h: YieldsHost): Yields {
   };
 
   /** Runs `run` on the runtime, or queues it until the chunk has landed; a dead session drops it. */
-  const call = (run: (r: Yields) => void): void => {
+  const call = (run: (r: RuntimeYields) => void): void => {
     if (runtime !== null) {
       run(runtime);
     } else if (!dead) {
@@ -352,6 +446,9 @@ export function createYields(h: YieldsHost): Yields {
     restore(next, reset, at) {
       if (runtime !== null) {
         runtime.restore(next, reset, at);
+        left = false;
+        values.sync();
+        syncPrompt();
         return;
       }
       if (at?.kind !== 'explore') {
@@ -371,6 +468,9 @@ export function createYields(h: YieldsHost): Yields {
         request(); // no line shows before the resumed yield
       }
       call((r) => r.restore(next, null, at)); // the host writes are done; `reset` replays as null, so no second toast
+      left = false;
+      values.sync();
+      syncPrompt();
     },
     chapterChanged() {
       if (runtime !== null) {
@@ -381,6 +481,36 @@ export function createYields(h: YieldsHost): Yields {
       mirror = EMPTY_WORLD_STATE;
       call((r) => r.chapterChanged());
     },
+    chapterEntered() {
+      left = false;
+      values.load();
+      syncPrompt();
+    },
+    chapterLeft() {
+      // `left` first: the runtime's restore syncs the store, and only a null `chapter()` keeps it from reconciling
+      // the chapter left against the empty world.
+      left = true;
+      if (runtime !== null) {
+        runtime.restore(EMPTY_WORLD_STATE, null, null);
+      } else {
+        dropRooms();
+        explore.panel = null;
+        screens.close('inventory');
+        screens.close('lock');
+        explore.layer = null;
+        explore.selected = null;
+        screens.setRootBack(null);
+        mirror = EMPTY_WORLD_STATE;
+        call((r) => r.restore(EMPTY_WORLD_STATE, null, null));
+      }
+      values.sync();
+      syncPrompt();
+    },
+    activated() {
+      values.refresh();
+    },
+    render,
+    playing: () => runtime?.playing() ?? null,
     rootShown() {
       if (runtime !== null) {
         runtime.rootShown();
@@ -403,6 +533,12 @@ export function createYields(h: YieldsHost): Yields {
       }
       dead = true;
       queue = [];
+      if (promptUp) {
+        vm.dismissToast('values_failed');
+        promptUp = false;
+      }
+      disposed = true; // a prompt scheduled before the teardown never shows over the story list
+      values.dispose();
       if (runtime !== null) {
         runtime.dispose();
         return;

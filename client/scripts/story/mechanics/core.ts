@@ -13,7 +13,6 @@ export const RENAME_CODES = {
   'world/renamed-target': 'E',
   'world/renamed-source': 'E',
   'world/renamed-cycle': 'E',
-  'world/renamed-puzzles': 'E',
 } as const satisfies Readonly<Record<string, Severity>>;
 type RenameCode = keyof typeof RENAME_CODES;
 type Kind = (typeof RENAME_KINDS)[number];
@@ -45,8 +44,7 @@ function liveIds(w: WorldSource): Readonly<Record<Kind, ReadonlySet<string>>> {
 /**
  * The `renamed` findings of one world, each at its entry: `world/renamed-source` for a source the world still has,
  * `world/renamed-cycle` for an entry whose chain returns to itself, else `world/renamed-target` for a chain that ends
- * at an id the world lacks, and `world/renamed-puzzles` for every puzzle entry (R-E4: refused until per-player GM6c1b
- * re-keys the stored puzzles). A hotspot entry is `<room>.<hotspot>` both sides; a room's rename moves none.
+ * at an id the world lacks. A hotspot entry is `<room>.<hotspot>` both sides; a room's rename moves none.
  */
 export function renameFindings(input: WorldLintInput): Finding[] {
   const out: Finding[] = [];
@@ -62,9 +60,6 @@ export function renameFindings(input: WorldLintInput): Finding[] {
     const map: Readonly<Record<string, string>> = r[kind] ?? {};
     for (const from of Object.keys(map)) {
       const path = `renamed.${kind}.${from}`;
-      if (kind === 'puzzles') {
-        report('world/renamed-puzzles', path, `renamed.puzzles: '${from}' is refused until stored puzzles are re-keyed (R-E4, per-player GM6c1b)`);
-      }
       if (live[kind].has(from)) {
         report('world/renamed-source', path, `renamed.${kind}: '${from}' is still in this world: a rename's source is an id it no longer has (§5.3)`);
       }

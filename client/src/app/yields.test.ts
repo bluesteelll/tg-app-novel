@@ -5,7 +5,7 @@
 import type { Component } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import type { AttemptResponse, PuzzleStatus } from '../api/generated/api.ts';
+import type { AttemptResponse, PlayerValue, PuzzleStatus, ValuesResponse } from '../api/generated/api.ts';
 import type { ApiError, Clock } from '../api/http.ts';
 import type { AudioCommand } from '../audio/manager.ts';
 import { CUE_MOTIONS, motionOf } from '../cues/stage/motions.ts';
@@ -35,12 +35,13 @@ import type { HintLadderUiView, PuzzleFrameView, PuzzleHostProps } from '../ui/p
 import { createScreens } from '../ui/screens.ts';
 import { createViewModel } from '../ui/state.svelte.ts';
 import type { CueStageProps } from '../ui/state.svelte.ts';
-import { decodeWorldSource, toPublic } from '../world/decode.ts';
+import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { DecodeOptions } from '../world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
 import type { UnheldRow, WaitRow } from '../requests.test.ts';
+import type { ValuesStore } from './values.ts';
 import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, createYields, heldBy } from './yields.ts';
-import type { ExploreChunk, LazyChunks, Yields, YieldsHost } from './yields.ts';
+import type { ExploreChunk, LazyChunks, RuntimeYields, Yields, YieldsHost } from './yields.ts';
 import { coreCue } from './yield-runtime.ts';
 import * as runtimeModule from './yield-runtime.ts';
 import runtimeSource from './yield-runtime.ts?raw';
@@ -51,7 +52,7 @@ import runtimeSource from './yield-runtime.ts?raw';
  * holds the chunk's own request pending (RULING 144's proof case) and `loads` counts the requests that reached it.
  */
 const runtimeGate = vi.hoisted(() => ({
-  create: null as null | ((h: YieldsHost, seed: WorldState) => Yields),
+  create: null as null | ((h: YieldsHost, seed: WorldState, values: ValuesStore) => RuntimeYields),
   load: null as null | Promise<void>,
   loads: 0,
 }));
@@ -66,7 +67,7 @@ async function chunkRequest(): Promise<void> {
 function gatedRuntime(real: typeof import('./yield-runtime.ts')): typeof import('./yield-runtime.ts') {
   return {
     ...real,
-    createYieldRuntime: (h: YieldsHost, seed: WorldState): Yields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed),
+    createYieldRuntime: (h: YieldsHost, seed: WorldState, values: ValuesStore): RuntimeYields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed, values),
   };
 }
 vi.mock('./yield-runtime.ts', async (importOriginal) => {
@@ -348,6 +349,10 @@ function rig(o: RigOptions = {}) {
   const calls = { explore: 0, host: 0, ui: 0, attempts: 0, stage: 0, status: 0 };
   /** Every answer an attempt posted, in order (N5). */
   const posted: number[][] = [];
+  /** Every values request the store issued, oldest first; each lands when the test answers it. */
+  const values: Array<{ readonly chapter: ChapterId; readonly answer: (r: Result<ValuesResponse, ApiError>) => void }> = [];
+  /** Every restart the store posted, oldest first; each lands when the test answers it. */
+  const restarts: Array<{ readonly id: string; readonly from: number; readonly answer: (r: Result<PlayerValue, ApiError>) => void }> = [];
   /** Every cue the session's bus carries, through the scene role's subscription. */
   const cues: CueEvent[] = [];
   /** The puzzle views at each of those cues. */
@@ -399,6 +404,8 @@ function rig(o: RigOptions = {}) {
         await o.attemptGate;
         return answers.shift() ?? { ok: true, value: { correct: false, solved: false, attemptsLeft: null, spent: false } };
       },
+      getValues: (chapter) => new Promise((resolve) => values.push({ chapter, answer: resolve })),
+      restartPuzzle: (id, from) => new Promise((resolve) => restarts.push({ id, from, answer: resolve })),
     },
     scene: {
       preload: (tag, ids) => {
@@ -491,6 +498,8 @@ function rig(o: RigOptions = {}) {
     holders,
     calls,
     posted,
+    values,
+    restarts,
     entered,
     cues,
     views,
@@ -504,13 +513,21 @@ function rig(o: RigOptions = {}) {
   };
 }
 
+/**
+ * How many microtask turns `settle()` lets the queued callbacks take on each side of the chunk import. A fixed count is
+ * all this helper can wait on, and 30 turns was not always enough for the chunk to land and the yield to run (a loaded
+ * machine reorders the module load against the queue): `yields: every unheld request of the views holds no motion` then
+ * saw no hold at all - 1 run in 60 here, 1 in 15 on the trunk (RULING 150 (e)).
+ */
+const SETTLE_TURNS = 300;
+
 /** Lets the promise callbacks queued so far run, the facade's chunk import (lever Y) with them. */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < SETTLE_TURNS; i += 1) {
     await Promise.resolve();
   }
   await import('./yield-runtime.ts'); // a facade request in flight lands with this one; its queue drains below
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < SETTLE_TURNS; i += 1) {
     await Promise.resolve();
   }
 }
@@ -2492,6 +2509,71 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   return { promise, resolve };
 }
 
+/** A per-player `code` puzzle: the server draws its answer, so the source carries no solution of its own. */
+const perPlayerCode = (closeup: string | null): Json => ({
+  type: 'code',
+  title: txt('code'),
+  prompt: txt('prompt'),
+  closeup,
+  params: { dials: 4 },
+  maxAttempts: null,
+  giveUp: false,
+  perPlayer: { positions: null, distinct: false, exclude: [] },
+  hints: [txt('hint')],
+});
+
+const SAFE = 'safe' as PuzzleLocalId;
+
+/** The manor with one per-player puzzle, `safe`, behind the hall's chest. */
+function valuesWorld(): WorldPublic {
+  const raw = {
+    format: 1,
+    items: { medal: { name: txt('Медаль'), desc: txt('d'), glyph: 'sun' } },
+    docs: {},
+    puzzles: { safe: perPlayerCode(null) },
+    sections: {
+      manor: {
+        start: 'hall',
+        bgm: null,
+        rooms: {
+          hall: { bg: 'hall', title: txt('Hall'), onEnter: [], hotspots: [box('chest', lockOf([], 'safe'))] },
+        },
+      },
+    },
+  };
+  const r = decodeWorldSource(raw);
+  if (!r.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes: ${JSON.stringify(r.error)}`);
+  }
+  // The runtime loads a DECODED public world (story/chapters.ts:138), which is where the decoder computes a per-player
+  // puzzle's answer shape; `toPublic`'s emitted body carries none.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '3333333333333333' });
+  if (!pub.ok) {
+    throw new Error(`invariant: the per-player fixture world decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
+}
+
+/** The server's body of one per-player value: `1847` unless `over` says otherwise. */
+const body = (run: number, over: Partial<PlayerValue> = {}): PlayerValue => ({ value: [1, 8, 4, 7], run, attemptsLeft: null, spent: false, ...over });
+/** A `getValues` answer. */
+const valuesOf = (v: Readonly<Record<string, PlayerValue>>): Result<ValuesResponse, ApiError> => ({ ok: true, value: { values: v } });
+/** A `restartPuzzle` answer. */
+const restarted = (v: PlayerValue): Result<PlayerValue, ApiError> => ({ ok: true, value: v });
+/** The frame's own `puzzle:` cues from `from` on (the load hold's and the panel's `ui-state` cues aside). */
+const puzzleKeys = (r: Rig, from = 0): string[] => frameKeys(r, from).filter((k) => k.startsWith('puzzle:'));
+/** The server's status of `safe`: tier 1 unlocked with `text`, rendered for the run `run`. */
+const safeStatus = (run: number, text: string): PuzzleStatus => ({
+  puzzleId: 'ch1.safe',
+  solved: false,
+  hints: [
+    { tier: 1, unlocked: true, text },
+    { tier: 2, unlocked: false, text: null },
+    { tier: 3, unlocked: false, text: null },
+  ],
+  valueRun: run,
+});
+
 /** The host chunk, deferred until the test lands it. */
 const deferredHost = (): { loader: LazyChunks['puzzleHost']; land: () => void } => {
   const d = deferred<void>();
@@ -2880,6 +2962,24 @@ test('yields: a countdown that ends with nothing to post emits puzzle ready', as
   r.clock.advance(5000);
   expect(frameKeys(r, mark)).toHaveLength(3);
   r.yields.dispose();
+  // Per-player (C3): the zero branch takes the frame's values patch with the one cue.
+  const p = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  p.yields.chapterEntered();
+  p.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void p.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  p.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  p.yields.activated(); // a refetch while the countdown owns the frame
+  p.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  const at = p.cues.length;
+  p.clock.advance(2000);
+  await settle();
+  expect(puzzleKeys(p, at)).toEqual(['puzzle:rate-limited@1', 'puzzle:ready@2']);
+  expect([p.puzzle.frame?.line, p.puzzle.frame?.attemptsLeft, p.puzzle.frame?.retryAfter, p.calls.attempts]).toEqual(['idle', 2, null, 1]);
+  p.yields.dispose();
 });
 
 test('yields: a countdown that ends on a frame showing its attempts plays ready with them', async () => {
@@ -2931,6 +3031,31 @@ test('yields: a busy reply leaves the frame to the attempt in flight', async () 
   await settle();
   expect([r.puzzle.frame?.line, r.puzzle.frame?.busy]).toEqual(['wrong', false]);
   r.yields.dispose();
+  // Per-player (C3, M-P8f): the attempt in flight owns the frame - a store change while it runs writes nothing, and
+  // that attempt's own reply settles the frame once.
+  const held = deferred<void>();
+  const p = rig({ world: valuesWorld(), attempts: [{ ok: true, value: { correct: false, solved: false, attemptsLeft: 2, spent: false } }], attemptGate: held.promise });
+  p.yields.chapterEntered();
+  p.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void p.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  p.yields.host.ontry(); // in flight
+  await settle();
+  const pf = p.puzzle.frame;
+  p.puzzle.frame = pf === null ? null : { ...pf, busy: false, line: 'idle' };
+  p.yields.host.ontry(); // reaches the session: busy
+  await settle();
+  const at = p.cues.length;
+  p.yields.activated(); // a store change while the attempt in flight owns the frame
+  p.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(p, at)).toEqual([]);
+  held.resolve();
+  await settle();
+  expect([p.calls.attempts, p.puzzle.frame?.line, p.puzzle.frame?.attemptsLeft]).toEqual([1, 'wrong', 2]);
+  expect(puzzleKeys(p, at)).toEqual(['puzzle:wrong']);
+  p.yields.dispose();
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3944,6 +4069,49 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     r.yields.dispose();
   }
 
+  // GM6c2: a per-player frame: the values wait, the values that land, a run change at a refresh, another device's
+  // wrong answer seen at a refresh.
+  {
+    const r = rig({ world: valuesWorld() });
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST;
+    const answer = (run: number, over: Partial<PlayerValue> = {}): void => r.values.at(-1)?.answer(valuesOf({ safe: body(run, over) }));
+    await gate(r, log, [
+      ['a per-player frame while its values load', linear(r, SAFE)],
+      ['the values', () => answer(1, { attemptsLeft: 2 })],
+      ['a refresh', () => r.yields.activated()],
+      ['a new run', () => answer(2, { attemptsLeft: 1 })],
+      ['a refresh', () => r.yields.activated()],
+      ["another device's wrong answer", () => answer(2, { attemptsLeft: 0 })],
+    ]);
+    r.yields.dispose();
+  }
+
+  // GM6c2 C3: a per-player frame's ladder across a run change (the drop and its re-fetch), a 409 value_changed, and a
+  // countdown that ends with nothing to post.
+  {
+    const r = rig({ world: valuesWorld(), hints: heldPort(5).port });
+    const q = heldRequests(r);
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST;
+    const answer = (run: number, over: Partial<PlayerValue> = {}): void => r.values.at(-1)?.answer(valuesOf({ safe: body(run, over) }));
+    await gate(r, log, [
+      ['a per-player frame while its values load', linear(r, SAFE)],
+      ['the values', () => answer(3, { attemptsLeft: 2 })],
+      ['Hint', () => r.yields.host.onhint()],
+      ['the status of run 3', () => q.status({ ok: true, value: safeStatus(3, 'OLD') })],
+      ['a refresh', () => r.yields.activated()],
+      ['a new run drops the ladder', () => answer(4, { attemptsLeft: 2 })],
+      ['the re-fetch answers', () => q.status({ ok: true, value: safeStatus(4, 'NEW') })],
+      ['Try', () => r.yields.host.ontry()],
+      ['answered value_changed', () => q.attempt({ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(5, { attemptsLeft: 2 }) }, retryAfter: null } })],
+      ['Try', () => r.yields.host.ontry()],
+      ['answered rate-limited', () => q.attempt(httpError(429, 1))],
+      ['the countdown ends with nothing to post', () => r.clock.advance(1000)],
+    ]);
+    r.yields.dispose();
+  }
+
   expect(log.problems).toEqual([]);
   // Non-vacuous: the views the gate met hold exactly the tables' fields, and every field with covering keys moved.
   const frameFields = Object.keys(FRAME_FIELD_CUES) as (keyof PuzzleFrameView)[];
@@ -3955,7 +4123,7 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     ...ladderFields.filter((f) => 'keys' in LADDER_FIELD_CUES[f]).map((f) => `ladder.${f}`),
   ].sort();
   expect([...log.moved].sort()).toEqual(covered);
-  expect(log.steps).toBe(117);
+  expect(log.steps).toBe(135);
 });
 
 test('yields: a screens change closes a panel before it opens the next', async () => {
@@ -4050,6 +4218,369 @@ test("yields: an explore root control's point reaches the bus in stage-host px",
   expect(r.cues.slice(moved).map((e) => e.point)).toEqual([{ x: 38, y: 54 }]);
   r.yields.dispose();
   expect(r.explore.oncue).toBeUndefined();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM6c2: the per-player values (per-player §5.2 / §5.5): the frame's wait, its ends and the Retry prompt
+
+test('yields: a per-player puzzle whose world failed ends failed without a session', async () => {
+  const r = rig({ world: valuesWorld() });
+  const failed: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { [SAFE]: { outcome: 'failed', attempts: 0, hintsOpened: 0 } } };
+  r.yields.restore(failed, null, null);
+  await r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  // No session, no frame, no attempt: the run ends failed again and the story goes on.
+  expect([r.puzzle.frame, r.calls.host, r.calls.attempts]).toEqual([null, 0, 0]);
+  expect(r.events.map((e) => (e.kind === 'puzzle_ended' ? e.outcome : e.kind))).toEqual(['failed']);
+  expect(r.entered.map((e) => e.knot)).toEqual(['after']);
+  r.yields.dispose();
+});
+
+test('yields: a spent run in a fresh world restarts before Try opens', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await settle();
+  // The body named a spent run in a world that plays it with no outcome of its own: the restart is posted at once.
+  expect(r.restarts.map((x) => [x.id, x.from])).toEqual([['ch1.safe', 3]]);
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.restarts.length).toBe(1);
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(puzzleKeys(r)).toEqual(['puzzle:checking', 'puzzle:opened']);
+  r.restarts[0]?.answer(restarted(body(4)));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r)).toEqual(['puzzle:checking', 'puzzle:opened', 'puzzle:renewed']);
+  r.yields.dispose();
+});
+
+test('yields: a lock tap while values load opens the frame checking', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  await inHall(r);
+  const mark = r.cues.length;
+  r.yields.layer.ontap(key('hall.chest'));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:opened']);
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:opened', 'puzzle:ready']);
+  r.yields.dispose();
+});
+
+test('yields: values that land in an open frame play ready', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  const mark = r.cues.length;
+  r.values[0]?.answer(valuesOf({ safe: body(1, { attemptsLeft: 2 }) }));
+  await settle();
+  // The `ready` cue carries the attempts left the frame now shows (the base's two `ready` sites do the same).
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:ready@2']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle', attemptsLeft: 2 });
+  r.yields.dispose();
+});
+
+test("yields: a values failure ends the frame's wait with ready", async () => {
+  // M-P7c: a waiting frame ends its wait the same way whether the values land or the load rejects - `idle` with
+  // `puzzle:ready`, never the attempt's own `offline` row (nothing was posted yet, so nothing is offline). The
+  // failure's own surface is the Retry prompt.
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  const mark = r.cues.length;
+  r.values[0]?.answer(NETWORK); // the chapter's values load rejects under the waiting frame
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:ready']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+});
+
+test('yields: a refresh during a try plays only the outcome', async () => {
+  // M-P8c: the attempt in flight owns the frame - a same-run count change the store learns during the try writes
+  // nothing, and that attempt's own reply settles the frame with its outcome alone (no values cue after it).
+  const held = deferred<void>();
+  const r = rig({
+    world: valuesWorld(),
+    attempts: [{ ok: true, value: { correct: false, solved: false, attemptsLeft: 2, spent: false } }],
+    attemptGate: held.promise,
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame?.attemptsLeft).toBe(3);
+  const mark = r.cues.length;
+  r.yields.host.ontry(); // the attempt is in flight
+  await settle();
+  r.yields.activated(); // another device's wrong answer reaches the store during the try
+  r.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking']);
+  held.resolve();
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:wrong']);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.attemptsLeft]).toEqual(['wrong', 2]);
+  r.yields.dispose();
+});
+
+test('yields: a store change during a countdown waits for its zero', async () => {
+  // M-P7e: a 429's countdown owns the frame - a store change mid-countdown patches nothing and cues nothing, and the
+  // zero's one pass takes the store's patch with the one cue.
+  const r = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.retryAfter, r.puzzle.frame?.attemptsLeft]).toEqual(['rate-limited', 2, 3]);
+  const at = r.cues.length;
+  r.yields.activated(); // another device's answer reaches the store while the countdown runs
+  r.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(r, at)).toEqual([]);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.retryAfter, r.puzzle.frame?.attemptsLeft]).toEqual(['rate-limited', 2, 3]);
+  r.clock.advance(2000);
+  await settle();
+  expect(puzzleKeys(r, at)).toEqual(['puzzle:rate-limited@1', 'puzzle:ready@2']);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.attemptsLeft, r.puzzle.frame?.retryAfter]).toEqual(['idle', 2, null]);
+  r.yields.dispose();
+});
+
+test('yields: a run change in an open frame plays renewed', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' }); // a ready entry opens as built
+  const mark = r.cues.length;
+  r.yields.activated();
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:renewed']);
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]); // the same digits: no code-changed note
+  r.yields.dispose();
+});
+
+test('yields: values that land before the host chunk play no frame cue', async () => {
+  const host = deferredHost();
+  const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  expect(r.puzzle.host).toBeNull();
+  const mark = r.cues.length;
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // The patch lands on a frame that is not shown yet, so the wait's end plays nothing.
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(puzzleKeys(r, mark)).toEqual([]);
+  host.land();
+  await settle();
+  expect(r.puzzle.host).toBe(HOST);
+  // The chunk write shows the frame in its settled state: no `checking`, no `ready`.
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:opened']);
+  r.yields.dispose();
+});
+
+test('yields: dispose dismisses the values prompt and a queued prompt stays down', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(NETWORK);
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]); // dismissed at the teardown
+  r.yields.dispose(); // a second call is a no-op
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  // A prompt scheduled before a teardown stays down: an unheld chapter's render queues one, and the teardown wins.
+  const q = rig({ world: valuesWorld() });
+  q.yields.render('$code(safe)', null);
+  q.yields.dispose();
+  await settle();
+  expect(q.vm.toasts.map((t) => t.key)).toEqual([]);
+});
+
+test('yields: a chapter change restarts nothing of the chapter left', async () => {
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await settle();
+  expect(r.restarts.map((x) => x.from)).toEqual([3]);
+  r.restarts[0]?.answer(NETWORK); // its restart failed: the spent run stays owed
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  const posted = r.restarts.length;
+  r.yields.chapterChanged(); // nothing of the chapter left is reconciled
+  r.yields.chapterEntered(); // the new generation fetches its own values
+  await settle();
+  expect(r.restarts.length).toBe(posted);
+  expect(r.values.length).toBe(2);
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  r.yields.dispose();
+});
+
+test('yields: a render that meets a puzzle the store does not hold shows the Retry prompt', async () => {
+  const r = rig({ world: valuesWorld() });
+  // No generation: the chapter's per-player puzzle is unheld, so the render masks it and brings the Retry prompt.
+  expect(r.yields.render('$code(safe)', null).text).toBe('····');
+  await settle();
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  const toast = r.vm.toasts[0];
+  if (toast?.kind === 'prompt') {
+    toast.actions[0].run();
+  }
+  await settle();
+  expect(r.values.length).toBe(1); // Retry loads the chapter
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.yields.render('$code(safe)', null).text).toBe('1847');
+  expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  r.yields.dispose();
+});
+
+test('yields: chapterLeft installs the empty stage and drops the chapter left', async () => {
+  // GM6c2 C5 (RULING 159 (b)): the paywall's `restore(EMPTY_WORLD_STATE, null, null)` is the facade's own. `left` is
+  // set before any host write, so the store's generation of the chapter left is dropped and no reconcile restarts its
+  // spent run against the empty world; the rooms and their holders, the panel and the overlays go with the stage. Both
+  // branches: the runtime's once its chunk has landed, the facade's before it.
+  const spent: WorldState = { ...EMPTY_WORLD_STATE, puzzles: { [SAFE]: { outcome: 'failed', attempts: 3, hintsOpened: 0 } } };
+  const rooms = (r: Rig): string[] => [...r.holders.keys()].filter((k) => k.startsWith('room:'));
+  // 1. The runtime's branch, over a chapter whose rooms are on stage.
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  r.yields.restore(spent, null, null); // `safe` ended failed: its spent run owes no restart in this world
+  expect(r.yields.world()).toBe(spent);
+  r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  await inHall(r);
+  expect([r.explore.layer !== null, rooms(r).length > 0, r.restarts.length]).toEqual([true, true, 0]);
+  r.yields.chapterLeft();
+  await settle();
+  expect([r.yields.world(), r.explore.layer, r.explore.panel, r.explore.selected, rooms(r), r.vm.screens.overlays.map((o) => o.kind)]).toEqual([EMPTY_WORLD_STATE, null, null, null, [], []]);
+  // No restart of the chapter left and no fetch under the paywall: its generation is gone.
+  expect([r.restarts.length, r.values.length]).toEqual([0, 1]);
+  r.yields.dispose();
+  // 2. The facade's branch: the paywall as the session's first screen, no chunk landed.
+  const x = rig({ world: valuesWorld() });
+  x.yields.chapterEntered();
+  x.yields.restore(spent, null, null);
+  x.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+  x.screens.push({ kind: 'inventory' });
+  x.screens.push({ kind: 'lock' });
+  x.screens.setRootBack(() => undefined);
+  expect([x.yields.world(), x.vm.screens.overlays.map((o) => o.kind), x.vm.screens.backVisible]).toEqual([spent, ['inventory', 'lock'], true]);
+  x.yields.chapterLeft();
+  expect([x.yields.world(), x.vm.screens.overlays.map((o) => o.kind), x.vm.screens.backVisible, x.restarts.length, x.values.length]).toEqual([EMPTY_WORLD_STATE, [], false, 0, 1]);
+  x.yields.dispose();
+});
+
+test('yields: a value_changed reply plays renewed, never offline', async () => {
+  // Per-player §5.5: a 409 `value_changed` compared nothing. The store learns the server's value, and its change
+  // settles the frame with `renewed` - never the offline branch, and never a second cue from the reply itself.
+  const r = rig({
+    world: valuesWorld(),
+    attempts: [{ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(4) }, retryAfter: null } }],
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  const mark = r.cues.length;
+  r.yields.host.ontry();
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:renewed']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  r.yields.dispose();
+});
+
+test('yields: a post refused during a countdown leaves trying false', async () => {
+  // E2: `o.trying = true` sits immediately after post's refusal guard and before its frame write, so a refused post
+  // never owns the frame - and a store change after the countdown still settles it.
+  const start = runtimeSource.indexOf('  const post = ');
+  const src = runtimeSource.slice(start, runtimeSource.indexOf('\n  };\n', start));
+  expect([src.indexOf('return false;') < src.indexOf('o.trying = true;'), src.indexOf('o.trying = true;') < src.indexOf('setFrame(o, { busy: true')]).toEqual([true, true]);
+  const r = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  r.yields.host.ontry(); // refused: a countdown runs
+  await settle();
+  expect(r.calls.attempts).toBe(1);
+  r.clock.advance(2000); // it ends with nothing to post
+  await settle();
+  const mark = r.cues.length;
+  r.yields.activated(); // a refetch: the store's change still settles the frame
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:renewed']);
+  r.yields.dispose();
+});
+
+test("yields: a value change drops the other run's tier texts from the ladder", async () => {
+  const r = rig({ world: valuesWorld(), hints: ladderPort(5).port });
+  const q = heldRequests(r);
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.onhint();
+  q.status({ ok: true, value: safeStatus(3, 'OLD') });
+  await settle();
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: 'OLD', state: 'unlocked' });
+  r.yields.activated(); // a refetch: the run changed
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  // The run-3 text is gone; the tier stays unlocked with no text while the server's next status is fetched.
+  expect(r.puzzle.ladder).toMatchObject({ busy: true });
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: null, state: 'unlocked' });
+  q.status({ ok: true, value: safeStatus(4, 'NEW') });
+  await settle();
+  expect(r.puzzle.ladder?.tiers[0]).toMatchObject({ tier: 1, text: 'NEW', state: 'unlocked' });
+  r.yields.dispose();
+});
+
+test('yields: a drop plays hint-renewing and the re-fetch plays hint-shown', async () => {
+  const r = rig({ world: valuesWorld(), hints: ladderPort(5).port });
+  const q = heldRequests(r);
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.onhint();
+  q.status({ ok: true, value: safeStatus(3, 'OLD') });
+  await settle();
+  const mark = r.cues.length;
+  r.yields.activated();
+  r.values[1]?.answer(valuesOf({ safe: body(4) }));
+  await settle();
+  // The drop: the hold and one `hint-renewing` per dropped tier, and nothing else until the status answers.
+  expect(ladderKeys(r, mark)).toEqual(['ui-state:waiting@hints', 'puzzle:hint-renewing@1']);
+  const after = r.cues.length;
+  q.status({ ok: true, value: safeStatus(4, 'NEW') });
+  await settle();
+  expect(ladderKeys(r, after)).toEqual(['ui-state:waited@hints', 'puzzle:hint-shown']);
+  r.yields.dispose();
 });
 
 // The class guard of §8.1 point 11: every wait of the views has exactly one hold from the block that starts it to every
@@ -4259,6 +4790,34 @@ const WAIT_CASES: { readonly [R in WaitRow]: WaitCase } = {
     ]);
     b.yields.dispose();
   },
+  // A per-player frame's values wait (GM6c2): the frame write's `puzzle:checking` to the values' `puzzle:ready`.
+  values: async (row) => {
+    const host = chunkQueue<Result<Component<PuzzleHostProps>, ChunkError>>();
+    const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+    r.yields.chapterEntered();
+    r.puzzle.host = HOST; // shown at its write, so the wait opens there
+    await script(row, r, [
+      ['the frame write', () => void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER }), ['+answer', '+puzzle']],
+      ['the chunk write', () => host.land({ ok: true, value: HOST }), ['-puzzle']],
+      ['the values', () => r.values[0]?.answer(valuesOf({ safe: body(1) })), ['-answer']],
+    ]);
+    r.yields.dispose();
+  },
+  // A per-player frame over a restart in flight: the frame write's `puzzle:checking` to the restart's `puzzle:renewed`.
+  restart: async (row) => {
+    const host = chunkQueue<Result<Component<PuzzleHostProps>, ChunkError>>();
+    const r = rig({ world: valuesWorld(), loaders: { puzzleHost: host.loader } });
+    r.yields.chapterEntered();
+    r.values[0]?.answer(valuesOf({ safe: body(3, { spent: true }) }));
+    await settle();
+    r.puzzle.host = HOST;
+    await script(row, r, [
+      ['the frame write over the restart in flight', () => void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER }), ['+answer', '+puzzle']],
+      ['the chunk write', () => host.land({ ok: true, value: HOST }), ['-puzzle']],
+      ['the restart', () => r.restarts[0]?.answer(restarted(body(4))), ['-answer']],
+    ]);
+    r.yields.dispose();
+  },
 };
 
 test('yields: every wait of the views holds a motion', async () => {
@@ -4383,8 +4942,8 @@ const CHANT = viewType('chant', {
   workFits: (p, w) => w.length <= p.parts && w.every((v) => Number.isInteger(v) && v >= 0 && v < p.parts),
 });
 const CHANT_TYPES: PuzzleTypes = [...DEVICE_TYPES, CHANT];
-/** The device world's knobs: its device's parts, attempt limit and hint tiers, the type registry, its part decor. */
-type DeviceWorldOptions = { parts?: number; maxAttempts?: number | null; hintTiers?: number; types?: PuzzleTypes; decor?: boolean };
+/** The device world's knobs: its device's parts, attempt limit and hint tiers, the type registry, its part decor, and whether the server draws its answer. */
+type DeviceWorldOptions = { parts?: number; maxAttempts?: number | null; hintTiers?: number; types?: PuzzleTypes; decor?: boolean; perPlayer?: boolean };
 const DEV = 'dev' as PuzzleLocalId;
 /** The device hotspot's own rect (GM8h2 D5): apart from every other hotspot's `RECT`, so a box read off the exit taken or
  *  any other button can never pass for the device's. */
@@ -4410,7 +4969,8 @@ function deviceWorld(type: string, o: DeviceWorldOptions = {}): WorldPublic {
     params: { parts },
     maxAttempts,
     giveUp: false,
-    solution: new Array<number>(parts).fill(1),
+    // Exactly one of `solution` / `perPlayer` (the decoder's own rule): the server draws a per-player device's answer.
+    ...(o.perPlayer === true && t === type ? { perPlayer: { positions: null, distinct: false, exclude: [] } } : { solution: new Array<number>(parts).fill(1) }),
     hints: Array.from({ length: o.hintTiers ?? 1 }, (_, i) => txt(`hint ${i + 1}`)),
   });
   const toKnot = (id: string): Json => ({ id, kind: 'exit', rect: RECT, label: txt(id), to: { story: 'after' }, lock: null, sfx: null });
@@ -4450,7 +5010,15 @@ function deviceWorld(type: string, o: DeviceWorldOptions = {}): WorldPublic {
   if (!r.ok) {
     throw new Error(`invariant: the device fixture world decodes: ${JSON.stringify(r.error)}`);
   }
-  return { ...toPublic(r.value), mods: r.value.mods, version: '8888888888888888' };
+  if (o.perPlayer !== true) {
+    return { ...toPublic(r.value), mods: r.value.mods, version: '8888888888888888' };
+  }
+  // A per-player puzzle's answer shape is the DECODER's (world/decode.ts `publicPuzzle`), never the emitted body's.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '8888888888888888' }, { types: o.types ?? DEVICE_TYPES });
+  if (!pub.ok) {
+    throw new Error(`invariant: the per-player device fixture world decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
 }
 
 /** A rig over the device world of `type`, its sessions given `types` (default `DEVICE_TYPES`). */
@@ -5664,6 +6232,29 @@ test('yields: a wrong or offline full sequence restarts from initial', async () 
   r.yields.dispose();
 });
 
+test('yields: a re-drawn value restarts a full sequence', async () => {
+  // E-P12 (per-player §5.5; engine plan §7.5 "Full commit"): a 409 `value_changed` compared nothing and the server
+  // drew a new value. A full-commit device's whole press sequence is no answer to the new value, so it starts over
+  // through the one write path - each part that went dark presses once - instead of staying on the device with
+  // nothing to post it.
+  const r = deviceRig('rite', {
+    parts: 2,
+    perPlayer: true,
+    attempts: [{ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(4, { value: [0, 1] }) }, retryAfter: null } }],
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ dev: body(3, { value: [1, 0] }) }));
+  await settle();
+  await atDevice(r);
+  expect([r.puzzle.frame?.presentation, r.puzzle.frame?.answer]).toEqual(['view', []]);
+  r.yields.host.onwork?.([1], false);
+  r.yields.host.onwork?.([1, 0], false); // the press that completes the sequence posts it
+  const mark = r.cues.length;
+  await settle();
+  expect([r.posted, r.puzzle.frame?.answer, r.yields.world().puzzles[DEV]?.work, partCuesOf(r, mark)]).toEqual([[[1, 0]], [], [], ['puzzle:input@1', 'puzzle:input@0']]);
+  r.yields.dispose();
+});
+
 test('yields: a full-length work seeded at open restarts without a post', async () => {
   // A full sequence saved whole (its reply never came) is no answer: the open starts it over before any frame shows
   // it, so with no POST and no part cue, and the saved work follows.
@@ -5784,10 +6375,10 @@ test('yields: the first input stops the demonstration and a wrong one replays it
 // settles in the caller's turn, so every assertion made right after a trigger is made before the runtime resolves.
 
 /** A recorder standing in for the runtime chunk: every call it takes, in order, and the world it was seeded with. */
-function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; create: (h: YieldsHost, seed: WorldState) => Yields } {
+function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; create: (h: YieldsHost, seed: WorldState, values: ValuesStore) => RuntimeYields } {
   const calls: string[] = [];
   let seeded: WorldState | null = null;
-  const yields: Yields = {
+  const yields: RuntimeYields = {
     ahead: (y) => calls.push(`ahead:${y.kind}`),
     onYield: async (y) => {
       calls.push(`onYield:${y.kind}`);
@@ -5803,6 +6394,7 @@ function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; crea
     disposePuzzle: () => calls.push('disposePuzzle'),
     dispose: () => calls.push('dispose'),
     presence: () => ({ explore: false, puzzle: false }),
+    playing: () => null,
     layer: {
       ontap: (k) => calls.push(`ontap:${k}`),
       oninventory: () => calls.push('oninventory'),
@@ -5839,7 +6431,7 @@ function fakeRuntime(): { calls: string[]; seeded: () => WorldState | null; crea
   return {
     calls,
     seeded: () => seeded,
-    create: (_h, seed) => {
+    create: (_h, seed, _values) => {
       seeded = seed;
       return yields;
     },
@@ -6327,12 +6919,12 @@ test('a failed yield-runtime chunk is never cached and the next trigger imports 
   // and never land a runtime; one that imports again lands it on the next trigger.
   const f = fakeRuntime();
   let loads = 0;
-  runtimeGate.create = (h, seed) => {
+  runtimeGate.create = (h, seed, values) => {
     loads += 1;
     if (loads === 1) {
       throw new Error('chunk failed');
     }
-    return f.create(h, seed);
+    return f.create(h, seed, values);
   };
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {

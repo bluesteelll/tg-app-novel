@@ -2,6 +2,7 @@
 // and the per-section soft-lock check of world.ts, and the yield edges of graph.ts. Fixture worlds are inline JSON
 // in the source format; the clean base is the demo manor of PUZZLES-PLAN "World data", which each red fixture
 // mutates in one place. The catalog is the committed one.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -47,6 +48,7 @@ import { PUZZLE_LINTS } from './puzzles/index.ts';
 import type { PuzzleLintCode, PuzzleTypeLint } from './puzzles/index.ts';
 import { MAX_ANSWER_LEN, answerLenFindings, answerLenIssues } from './puzzles/shape.ts';
 import { fixWorldIds } from './fix.ts';
+import { appendLines, parseRecord } from './keys.ts';
 import { buildFlow, crossCheck } from './shots/flow.ts';
 import { decodeWorldFile, lintWorld, worldLines } from './world.ts';
 import type { SectionReport, VarLiteral } from './world.ts';
@@ -992,7 +994,6 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/renamed-target E',
     'world/renamed-source E',
     'world/renamed-cycle E',
-    'world/renamed-puzzles E',
     'world/clue-declared E',
     'world/reach-has-clue E',
     'world/clue-reachable E',
@@ -1044,6 +1045,12 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/placeholder E',
     'story/placeholder E',
     'world/clue-shows-value E',
+    'puzzle-key/chain E',
+    'puzzle-key/unrecorded E',
+    'puzzle-key/dropped E',
+    'puzzle-key/retired-reused E',
+    'puzzle-key/rename-agrees E',
+    'puzzle-key/retire-after-release E',
   ]);
   // The registry restates world.ts's VarLiteral (its types stay out of the app program): one type (tsc).
   type InputVar = WorldLintInput['declared'] extends ReadonlyMap<VarName, infer V> ? V : never;
@@ -1095,19 +1102,33 @@ test('story: a rename to a missing target / of a live source / in a cycle is ref
   expect(run(clean, { declared: MANOR_VARS }).findings).toEqual([]);
 });
 
-test('story: renamed.puzzles is refused', () => {
-  // R-E4: the server keys stored puzzles by their id until per-player GM6c1b; `old_drawer` is gone and `drawer` is
-  // live, so the refusal is the only finding.
+test('story: renamed.puzzles is accepted', () => {
+  // E-P5 (per-player GM6c1b) lifts R-E4: `old_drawer` is gone and `drawer` is live, so the entry is a rename like
+  // every other kind's. The three rules that judge every kind still judge it.
   const w = renamedBase({ puzzles: { old_drawer: 'drawer' } });
-  expect(renamedOf(lint(w))).toEqual([
+  expect(renamedOf(lint(w))).toEqual([]);
+  const source = renamedBase({ puzzles: { drawer: 'gate' } });
+  expect(renamedOf(lint(source))).toEqual([
     {
-      code: 'world/renamed-puzzles',
+      code: 'world/renamed-source',
       severity: 'E',
       file: FILE,
-      line: jsonLine(w, '"old_drawer"'),
-      message: "renamed.puzzles: 'old_drawer' is refused until stored puzzles are re-keyed (R-E4, per-player GM6c1b)",
+      line: jsonLine(source, '"drawer": "gate"'),
+      message: "renamed.puzzles: 'drawer' is still in this world: a rename's source is an id it no longer has (§5.3)",
     },
   ]);
+  const target = renamedBase({ puzzles: { old_drawer: 'gone_drawer' } });
+  expect(renamedOf(lint(target))).toEqual([
+    {
+      code: 'world/renamed-target',
+      severity: 'E',
+      file: FILE,
+      line: jsonLine(target, '"old_drawer": "gone_drawer"'),
+      message: "renamed.puzzles: 'old_drawer' ends at 'gone_drawer', which is not in this world (§5.3)",
+    },
+  ]);
+  const cycle = renamedBase({ puzzles: { old_a: 'old_b', old_b: 'old_a' } });
+  expect(renamedOf(lint(cycle)).map((f) => f.code)).toEqual(['world/renamed-cycle', 'world/renamed-cycle']);
 });
 
 /** The 1-based line of the first line of a fixture's two-space JSON text that starts with `start` (trimmed). */
@@ -2968,6 +2989,21 @@ function inkLines(id: string, ink: string): Array<{ id: string; ru: string }> {
   return buildGraph({ chapter, files: r.compiled.files, sources: files, assets: ASSETS }).graph.lines.map((l) => ({ id: l.id, ru: l.text }));
 }
 
+/** The chain's hash, bound the way story.ts binds it (the key record's build half, per-player §3.8). */
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/**
+ * The key record a repo with live puzzles needs: one `add` line per live puzzle id, written by keys.ts's own extend
+ * primitive over the empty log, so it can never drift from the fixture and no chain is ever hand-written.
+ */
+function keyRecord(ids: readonly string[]): string {
+  const empty = parseRecord(null, sha256);
+  if (!empty.ok) {
+    throw new Error('invariant: an absent record is the empty log');
+  }
+  return appendLines(empty.record, ids.map((id) => `add ${id}`), sha256).text;
+}
+
 /**
  * A fixture repo (path -> text) in graph-shot.test.ts's `faceRepo` shape: the committed catalog, an inline cast, the
  * chapter list (a paid chapter's product is `chapter:<id>`), the stories (default: one per chain, endings none), the
@@ -2996,6 +3032,12 @@ function carryRepo(spec: { chapters: readonly RepoChapter[]; stories?: unknown; 
       files[`story/${c.id}/world.json`] = table(c.world);
     }
     files[`story/locales/en/${c.id}.json`] = table(Object.fromEntries([...inkLines(c.id, ink), ...textsIn(c.world ?? {})].map((x) => [x.id, { ru: x.ru, en: `en ${x.id}` }])));
+  }
+  // The key record the worlds' own puzzles need (per-player §3.8): a chapter without a world contributes no line, and
+  // a repo with no live puzzle stays record-less, which is a valid empty log.
+  const liveIds = spec.chapters.flatMap((c) => (c.world === undefined ? [] : Object.keys(obj(obj(c.world)['puzzles'] ?? {})).map((local) => `${c.id}.${local}`)));
+  if (liveIds.length > 0) {
+    files['story/puzzle-keys.json'] = keyRecord(liveIds);
   }
   const names = (ru: boolean): unknown => ({
     names: ru ? { ally: 'Подруга', stranger: 'Незнакомец', voice: 'Голос' } : { ally: 'Ally', stranger: 'Stranger', voice: 'Voice' },

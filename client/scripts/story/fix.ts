@@ -4,9 +4,13 @@
 // changed. Every ID patch is checked by the one line classifier; a line it cannot place is skipped, never guessed.
 import type { ChapterId, LineId } from '../../src/story/staging.ts';
 import { LINE_ID_RE } from '../../src/story/tags.ts';
+import { finalTarget } from '../../src/world/decode.ts';
+import type { WorldSource } from '../../src/world/types.ts';
 import { classify, findUnescaped } from './classify.ts';
 import type { LineClass, SourceLine } from './classify.ts';
 import type { StoryLine } from './graph.ts';
+import { RECORD_FILE, appendLines, parseRecord, replay } from './keys.ts';
+import type { KeyMap, KeyRecord } from './keys.ts';
 import { tagsOf } from './lint.ts';
 
 /** An `id/missing` finding of `lintSources`: a story-relative file and its 1-based line. */
@@ -299,4 +303,177 @@ export function syncLocales(table: { text: string | null }, lines: readonly Stor
   // Nothing to add: the table's bytes stay as they are, so the CLI writes nothing.
   const text = added.length === 0 && table.text !== null ? table.text : `${JSON.stringify(entries, null, 2)}\n`;
   return { text, added };
+}
+
+/** One chapter as the key writers read it: its id and its decoded world. */
+export type KeyChapter = { readonly id: ChapterId; readonly world: WorldSource };
+
+/** What every key writer reads: the record as stored (null when the file is absent) and the chain's hash. */
+type KeyInput = { readonly record: string | null; readonly sha256: (text: string) => string };
+
+/** A writer that appended at least one line: the record's new text and the lines it appended, in order. */
+export type KeyWrite = { readonly ok: true; readonly text: string; readonly appended: readonly string[] } | { readonly ok: false; readonly error: string };
+
+/**
+ * `--fix-ids`'s key step: the new text, or null when it appended nothing - so an absent record stays absent and a second
+ * run writes no byte.
+ */
+export type KeyFix = { readonly ok: true; readonly text: string | null; readonly appended: readonly string[] } | { readonly ok: false; readonly error: string };
+
+/** A release label is one word, so its line stays one line of the log. */
+const RELEASE_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The record parsed and replayed, or why the writer refuses it: every writer verifies the chain before it extends it. */
+function opened(record: string | null, sha256: (text: string) => string): { ok: true; record: KeyRecord; map: KeyMap } | { ok: false; error: string } {
+  const parsed = parseRecord(record, sha256);
+  if (!parsed.ok) {
+    return { ok: false, error: parsed.error };
+  }
+  const replayed = replay(parsed.record);
+  if (!replayed.ok) {
+    return { ok: false, error: replayed.error };
+  }
+  return { ok: true, record: parsed.record, map: replayed.map };
+}
+
+/** The keys serving `id` now, in log order. */
+function serving(current: ReadonlyMap<string, string | null>, id: string): string[] {
+  return [...current].filter(([, served]) => served === id).map(([key]) => key);
+}
+
+/**
+ * `--fix-ids`'s key step (per-player §3.8:432-435): a `serve` line for every resolved `renamed.puzzles` entry whose
+ * source a key serves, then an `add` line for every live puzzle no key serves. It never writes `retire` or `release`,
+ * and a second run appends nothing. An absent record is the empty log, so this is also the only tool that can create
+ * the file; a rename whose source no key serves is skipped (§3.8:433's "if any") and step (2) keys its target.
+ */
+export function fixKeyIds(input: KeyInput & { readonly chapters: readonly KeyChapter[] }): KeyFix {
+  const open = opened(input.record, input.sha256);
+  if (!open.ok) {
+    return open;
+  }
+  const current = new Map(open.map.current);
+  const lines: string[] = [];
+  for (const { id: chapter, world } of input.chapters) {
+    const renamed: Readonly<Record<string, string>> = world.renamed?.puzzles ?? {};
+    for (const src of Object.keys(renamed)) {
+      const target = finalTarget(renamed, src);
+      if (target === null) {
+        continue; // a cycle: `world/renamed-cycle` refuses the world itself
+      }
+      const from = `${chapter}.${src}`;
+      const to = `${chapter}.${target}`;
+      const [key, ...extra] = serving(current, from);
+      if (key === undefined) {
+        continue;
+      }
+      if (extra.length > 0) {
+        return { ok: false, error: `${from} is served by ${extra.length + 1} keys (${[key, ...extra].join(', ')}); restore the record from git` };
+      }
+      const now = serving(current, to);
+      if (now.length > 0) {
+        if (now.length === 1 && now[0] === key) {
+          continue; // this key already serves the target: a second run appends nothing
+        }
+        return { ok: false, error: `${to} is already served by ${now.join(', ')}: a rename cannot merge two keys' rows` };
+      }
+      lines.push(`serve ${key} ${to}`);
+      current.set(key, to);
+    }
+  }
+  for (const { id: chapter, world } of input.chapters) {
+    for (const local of Object.keys(world.puzzles)) {
+      const id = `${chapter}.${local}`;
+      if (serving(current, id).length > 0) {
+        continue;
+      }
+      if (current.has(id)) {
+        return { ok: false, error: `${id} is a live puzzle and already a key in the log: no writer can serve it; restore the record from git` };
+      }
+      lines.push(`add ${id}`);
+      current.set(id, id);
+    }
+  }
+  if (lines.length === 0) {
+    return { ok: true, text: null, appended: [] };
+  }
+  return { ok: true, text: appendLines(open.record, lines, input.sha256).text, appended: lines };
+}
+
+/**
+ * `--retire-puzzle <id>` (per-player §3.8:436-439): the key serving `id` gets a `retire` line. The writer never reads the
+ * release lines - a retire after a release is the lint's refusal (`puzzle-key/retire-after-release`), so the writer
+ * stays the tool that only extends the log and the same run reports the error.
+ */
+export function retireKey(input: KeyInput & { readonly id: string }): KeyWrite {
+  if (input.record === null) {
+    return { ok: false, error: `${RECORD_FILE} does not exist, so no key serves ${input.id}: nothing to retire` };
+  }
+  const open = opened(input.record, input.sha256);
+  if (!open.ok) {
+    return open;
+  }
+  const [key, ...extra] = serving(open.map.current, input.id);
+  if (key === undefined) {
+    return { ok: false, error: `no key serves ${input.id}: nothing to retire` };
+  }
+  if (extra.length > 0) {
+    return { ok: false, error: `${input.id} is served by ${extra.length + 1} keys (${[key, ...extra].join(', ')}); restore the record from git` };
+  }
+  const line = `retire ${key}`;
+  return { ok: true, text: appendLines(open.record, [line], input.sha256).text, appended: [line] };
+}
+
+/**
+ * `--move-puzzle <from> <to>` (per-player §3.8:400): a cross-chapter move `renamed` cannot express, written as
+ * `serve <key> <to>`. Every refusal writes nothing: a keyless or doubly-served source, a target a key already serves, a
+ * target that is a key in the log, and a move onto itself. The worlds are not read: a source still live in its old
+ * chapter is the next `npm run story`'s `puzzle-key/unrecorded`, the designed feedback.
+ */
+export function moveKey(input: KeyInput & { readonly from: string; readonly to: string }): KeyWrite {
+  if (input.from === input.to) {
+    return { ok: false, error: `${input.from} is its own target: nothing to move` };
+  }
+  if (input.record === null) {
+    return { ok: false, error: `${RECORD_FILE} does not exist, so no key serves ${input.from}: nothing to move` };
+  }
+  const open = opened(input.record, input.sha256);
+  if (!open.ok) {
+    return open;
+  }
+  const [key, ...extra] = serving(open.map.current, input.from);
+  if (key === undefined) {
+    return { ok: false, error: `no key serves ${input.from}: nothing to move` };
+  }
+  if (extra.length > 0) {
+    return { ok: false, error: `${input.from} is served by ${extra.length + 1} keys (${[key, ...extra].join(', ')}); restore the record from git` };
+  }
+  const taken = serving(open.map.current, input.to);
+  if (taken.length > 0) {
+    return { ok: false, error: `${input.to} is already served by ${taken.join(', ')}: a move cannot merge two keys' rows` };
+  }
+  if (open.map.current.has(input.to)) {
+    return { ok: false, error: `${input.to} is already a key in the log (retired or serving another id); restore the record from git` };
+  }
+  const line = `serve ${key} ${input.to}`;
+  return { ok: true, text: appendLines(open.record, [line], input.sha256).text, appended: [line] };
+}
+
+/**
+ * `--mark-release <label>` (per-player §3.8:402): one `release <label>` line, "a production release shipped with the log
+ * as it stands". An absent record is refused: a release over an empty log would record a release whose log serves nothing.
+ */
+export function releaseKey(input: KeyInput & { readonly label: string }): KeyWrite {
+  if (input.record === null) {
+    return { ok: false, error: `${RECORD_FILE} does not exist: a release line over an empty log would serve nothing` };
+  }
+  if (!RELEASE_LABEL_RE.test(input.label)) {
+    return { ok: false, error: `the release label must be one word, got ${JSON.stringify(input.label)}` };
+  }
+  const open = opened(input.record, input.sha256);
+  if (!open.ok) {
+    return open;
+  }
+  const line = `release ${input.label}`;
+  return { ok: true, text: appendLines(open.record, [line], input.sha256).text, appended: [line] };
 }

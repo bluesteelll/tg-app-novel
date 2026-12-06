@@ -130,8 +130,19 @@ export type HintTiers = 0 | 1 | 2 | 3;
 /**
  * The public puzzle: the hint count only, and `perPlayer` only when the puzzle is one. The key is optional so a
  * static puzzle's emitted body and its `worldVersion` stay byte-identical; the decoder never defaults it.
+ * `answerShape` is computed by the decoder for a per-player puzzle and never emitted.
  */
-export type PublicPuzzle = PuzzleBody & { readonly hintTiers: HintTiers; readonly perPlayer?: boolean };
+export type PublicPuzzle = PuzzleBody & {
+  readonly hintTiers: HintTiers;
+  readonly perPlayer?: boolean;
+  /**
+   * The answer shape the type's data half declares for `params` (`PuzzleInstance.shape`, puzzles/rules/index.ts:78).
+   * Computed by `publicPuzzle` for a per-player puzzle only and NEVER read from the wire: `toPublic` does not write
+   * it, so the emitted body and its `worldVersion` stay byte-identical, and a public world carrying the key is
+   * refused as an unknown key. A static puzzle's decoded object keeps today's key set.
+   */
+  readonly answerShape?: { readonly len: number; readonly max: number };
+};
 
 /**
  * `renamed` (engine plan §5.3): per kind, an id the world no longer has -> the id that replaced it. In a source world

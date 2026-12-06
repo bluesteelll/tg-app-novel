@@ -1263,6 +1263,24 @@ test('reconcile: a saved work goes only with a puzzle the world lost', () => {
   expect(r.dropped).toEqual(['puzzles:safe']);
   expect(r.state.flags).toEqual(['fl_a']);
 });
+test('reconcile: step 0 maps renamed puzzle runs', () => {
+  // E-P5 (per-player GM6c1b): a puzzle key is an id like any other, so step 0 maps it. v2 renamed the drawer's puzzle
+  // to `desk_drawer`; the save's run was written under `drawer`, an id v2 no longer has. Of two saved keys that land
+  // on one target the first in save order stays and the other goes to `dropped`, as every other record of the file.
+  const kept: PuzzleRun = { outcome: null, attempts: 2, hintsOpened: 1, work: [2, 0] };
+  const merged: PuzzleRun = { outcome: 'solved', attempts: 0, hintsOpened: 0 };
+  const v2World = (): KernelWorld =>
+    world({ puzzles: { desk_drawer: code(4) }, sections: { manor: { start: 'hall', rooms: { hall: room([object('box', lock([], 'desk_drawer'))]) } } } });
+  const v2 = stamped({ ...v2World(), renamed: { puzzles: { [pz('drawer')]: pz('desk_drawer'), [pz('old_drawer')]: pz('desk_drawer') } } }, V2);
+  const s = at('hall', { puzzles: { [pz('drawer')]: kept, [pz('old_drawer')]: merged } });
+  const r = reconcile(v2, s, MANOR_KNOTS, V1);
+  expect(r.state.puzzles).toEqual({ desk_drawer: kept });
+  expect(r.dropped).toEqual(['puzzles:old_drawer']);
+  // The control: the same v2 without `renamed` drops both runs, as normalize always has.
+  const control = reconcile(stamped(v2World(), V2), s, MANOR_KNOTS, V1);
+  expect(control.state.puzzles).toEqual({});
+  expect(control.dropped).toEqual(['puzzles:drawer', 'puzzles:old_drawer']);
+});
 
 test('search: work and flags stay outside the section key', () => {
   // Engine plan §5.2: a device's working configuration is no part of the proof key, nor is a flag no gating rule reads
