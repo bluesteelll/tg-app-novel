@@ -77,7 +77,7 @@ const HOST_WAITS = [
 const LIB_STARTS = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon'] as const;
 
 /** Point 11's rows. yields.test.ts keeps `WAIT_CASES: { readonly [R in WaitRow]: WaitCase }` (a type-only import). */
-const WAIT_ROWS = ['batch', 'explore-import', 'frame-chunks', 'answer', 'ladder'] as const;
+const WAIT_ROWS = ['batch', 'explore-import', 'frame-chunks', 'answer', 'ladder', 'runtime-import'] as const;
 export type WaitRow = (typeof WAIT_ROWS)[number];
 /** A view row never names `batch`, whose completeness is the batch member's alone. */
 type ViewWait = Exclude<WaitRow, 'batch'>;
@@ -92,6 +92,8 @@ const REQUEST_SITES: readonly SiteRow[] = [
   { kind: 'view', file: 'app/yields.ts', fn: 'explore', member: 'import()', waits: ['explore-import'] },
   { kind: 'view', file: 'app/yields.ts', fn: 'puzzleHost', member: 'import()', waits: ['frame-chunks'] },
   { kind: 'view', file: 'app/yields.ts', fn: 'cueStage', member: 'import()', waits: ['explore-import', 'frame-chunks'] },
+  // The facade's own chunk (lever Y): the yield's first request, covered by the yield's hold once the runtime lands.
+  { kind: 'view', file: 'app/yields.ts', fn: 'loadRuntime', member: 'import()', waits: ['runtime-import'] },
   { kind: 'view', file: 'puzzles/registry.ts', fn: '<module>', member: 'import()', waits: ['frame-chunks'] },
   { kind: 'view', file: 'puzzles/session.ts', fn: 'attempt', member: 'Endpoints.postAttempt', waits: ['answer'] },
   { kind: 'view', file: 'puzzles/session.ts', fn: '#fetchStatus', member: 'Endpoints.getPuzzle', waits: ['ladder'] },

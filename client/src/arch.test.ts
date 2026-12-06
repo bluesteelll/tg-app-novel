@@ -186,8 +186,10 @@ function isPureWorld(file: string): boolean {
 // controller hold their `import()` calls. So is the purchase flow (`purchase/flow.ts`, lever P): by `import()` only
 // (app/game.ts at the paywall and at Buy, app/meta.ts at a pack Buy), its types anywhere. So are the in-play overlays
 // (`ui/overlays/`, lever O5): app/game.ts import()s their barrel after the first line and at a Menu or Backlog tap.
+/** The yields' runtime chunk (lever Y): `app/yields.ts` holds the facade and requests this file by `import()`. */
+const YIELD_RUNTIME_FILE = 'app/yield-runtime.ts';
 const LAZY_DIRS = ['puzzles/ui/', 'ui/puzzles/', 'ui/explore/', 'ui/meta/', 'cues/stage/', 'ui/overlays/'] as const;
-const LAZY_ROOT_FILES = ['app/meta.ts', 'purchase/flow.ts'] as const;
+const LAZY_ROOT_FILES = ['app/meta.ts', 'purchase/flow.ts', YIELD_RUNTIME_FILE] as const;
 
 /** The lazy scope a file is in: its lazy directory, or the lazy root file itself. */
 function lazyDirOf(file: string): string | undefined {
@@ -229,8 +231,8 @@ function isRulesImporter(file: string, importers: readonly string[]): boolean {
   return importers.some((i) => (i.endsWith('/') ? file.startsWith(i) : file === i));
 }
 
-/** The only caller of `runner.enter` (PZ "Modules": `yields.ts` routes every yield and calls `project` first). */
-const RUNNER_ENTRY_FILE = 'app/yields.ts';
+/** The only caller of `runner.enter` (PZ "Modules": the yields' runtime routes every yield and calls `project` first). */
+const RUNNER_ENTRY_FILE = YIELD_RUNTIME_FILE;
 
 /** The owners of DOM motion (engine plan §3.5 rule `waapi`; per-player R-E11, R-E18): the cue player and per-player's
  *  value and toast motions, so every `.animate(` has one owner. Svelte's `animate:` / `in:` / `out:` are directives. */
@@ -1934,8 +1936,9 @@ test('arch: the paywall and its terms stay in the engine closure', () => {
   }
 }, TREE_TIMEOUT_MS);
 
-// GM3u (engine plan 12c GM3u Lock): the mechanics' string table ships with the engine (yields' default text of a
-// refused use) and the explore UI (the ribbon's label), never with the entry.
+// GM3u (engine plan 12c GM3u Lock): the mechanics' string table ships with the yields' runtime (its default text of
+// a refused use; lever Y moved the body out of the engine) and the explore UI (the ribbon's label), never with the
+// entry.
 
 /** The mechanics' string table. */
 const MECHANICS_TABLE = 'i18n/mechanics.ts';
@@ -1945,11 +1948,12 @@ function tableChains(reached: ReadonlyMap<string, string | null>): string[] {
   return reached.has(MECHANICS_TABLE) ? [pathTo(reached, MECHANICS_TABLE)] : [];
 }
 
-test('arch: the mechanics string table loads with the engine, never with the entry', () => {
-  // Non-vacuous: the table is a scanned source, the engine's walk reaches it through yields, and every module edge of
-  // the entry's walk resolves.
+test('arch: the mechanics string table loads with the yield runtime, never with the entry', () => {
+  // Non-vacuous: the table is a scanned source, the engine's walk no longer reaches it (the facade holds only the
+  // delegate), the runtime's own walk does, and every module edge of the entry's walk resolves.
   expect(Object.keys(SOURCES)).toContain(MECHANICS_TABLE);
-  expect(entryClosure(SOURCES, ENGINE_ROOT).reached.get(MECHANICS_TABLE)).toBe('app/yields.ts');
+  expect(entryClosure(SOURCES, ENGINE_ROOT).reached.has(MECHANICS_TABLE)).toBe(false);
+  expect(entryClosure(SOURCES, YIELD_RUNTIME_FILE).reached.get(MECHANICS_TABLE)).toBe(YIELD_RUNTIME_FILE);
   const entry = entryClosure(SOURCES);
   expect(entry.unresolved.filter((target) => /\.(?:ts|svelte)$/.test(target))).toEqual([]);
   expect(tableChains(entry.reached)).toEqual([]);
@@ -2234,16 +2238,18 @@ test('arch: no scene code needs a Pixi extension the app skips', () => {
   expect(treeViolations().filter((v) => v.rule === 'pixi-env')).toEqual([]);
 }, TREE_TIMEOUT_MS);
 
-test('arch: only yields.ts enters the runner', () => {
-  // Non-vacuous: yields.ts is scanned, and its own runner call is found once the file is judged under a name the rule
-  // does not exempt. The `runner.enter(` prefix tells that call from the section controller's `c.enter(` in the same
-  // file, which would satisfy the probe alone; a rename of that receiver in yields.ts must update this filter.
+test('arch: only the yield runtime enters the runner', () => {
+  // The tree first, so the red is the rule's own report (the facade still holds `runner.enter(` before the move) and
+  // not the missing file. Non-vacuous then: the runtime is scanned, and its own runner call is found once the file is
+  // judged under a name the rule does not exempt. The `runner.enter(` prefix tells that call from the section
+  // controller's `c.enter(` in the same file, which would satisfy the probe alone; a rename of that receiver in the
+  // runtime must update this filter.
+  expect(treeViolations().filter((v) => GROUP[v.rule] === 'runner')).toEqual([]);
   expect(Object.keys(SOURCES)).toContain(RUNNER_ENTRY_FILE);
-  const probe = violations({ 'app/yields.as-judged.ts': SOURCES[RUNNER_ENTRY_FILE] ?? '' }).filter(
+  const probe = violations({ 'app/yield-runtime.as-judged.ts': SOURCES[RUNNER_ENTRY_FILE] ?? '' }).filter(
     (v) => v.rule === 'runner-enter' && v.excerpt.startsWith('runner.enter('),
   );
   expect(probe).not.toEqual([]);
-  expect(treeViolations().filter((v) => GROUP[v.rule] === 'runner')).toEqual([]);
 }, TREE_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2757,9 +2763,9 @@ const ALLOW: ReadonlyArray<readonly [RuleId, readonly Fixture[]]> = [
   [
     'runner-enter',
     [
-      ['app/yields.ts', 'const r = runner.enter(then, projection);'],
+      [YIELD_RUNTIME_FILE, 'const r = runner.enter(then, projection);'],
       ['story/runner.ts', 'class R { enter(k: string): void {} }'],
-      ['app/game.ts', '// GameSession never calls runner.enter( itself: yields.ts does.\nexport const x = 1;'],
+      ['app/game.ts', '// GameSession never calls runner.enter( itself: the yields runtime does.\nexport const x = 1;'],
     ],
   ],
   [
