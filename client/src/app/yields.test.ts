@@ -4301,6 +4301,27 @@ test('yields: a render that meets a puzzle the store does not hold shows the Ret
   r.yields.dispose();
 });
 
+test('yields: a value_changed reply plays renewed, never offline', async () => {
+  // Per-player §5.5: a 409 `value_changed` compared nothing. The store learns the server's value, and its change
+  // settles the frame with `renewed` - never the offline branch, and never a second cue from the reply itself.
+  const r = rig({
+    world: valuesWorld(),
+    attempts: [{ ok: false, error: { kind: 'http', status: 409, code: 'value_changed', body: { error: 'value_changed', value: body(4) }, retryAfter: null } }],
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  const mark = r.cues.length;
+  r.yields.host.ontry();
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:renewed']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  r.yields.dispose();
+});
+
 // The class guard of §8.1 point 11: every wait of the views has exactly one hold from the block that starts it to every
 // block that ends it. A hold's edges as the stage keys them: `ui-state:waiting` / `waited` per panel (`room` for a
 // box-less or `via` hold), and the answer in flight, opened by `puzzle:checking` and ended by the same puzzle's next

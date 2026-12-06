@@ -20,7 +20,7 @@ import { vt } from '../i18n/values.ts';
 import type { AnchorKey, Cause, CauseVerb, MechanicId, PropView, SectionAction, StateName } from '../mechanics/contract.ts';
 import type { MECHANIC_RULES } from '../mechanics/rules/index.ts';
 import { createPuzzleSession } from '../puzzles/session.ts';
-import type { AttemptResult, HintPort, PuzzleEnd, PuzzleError, PuzzleMode, PuzzleSession } from '../puzzles/session.ts';
+import type { AttemptResult, HintPort, PuzzleEnd, PuzzleError, PuzzleMode, PuzzleSession, ValuePort } from '../puzzles/session.ts';
 import type { VisualCommand } from '../scene/executor.ts';
 import type { Result } from '../story/catalog.ts';
 import type { KnotName, PropPlacement, PuzzleLocalId, SectionId, VarName } from '../story/staging.ts';
@@ -1181,7 +1181,17 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
     }
     dropPuzzle('closed'); // at most one session
     const port = h.hints?.() ?? null;
-    const made = createPuzzleSession({ api: h.api, hints: port, world: w, chapter: ch.id, puzzle: local, mode, run, lang: () => vm.lang, dispatch: act, types: h.puzzleTypes });
+    // The store as this session sees it (per-player §5.5): the five members below and nothing else - no `render`.
+    const value: ValuePort | null = perPlayer
+      ? {
+          run: () => values.run(local),
+          answered: (sent, r) => values.answered(local, sent, r),
+          learn: (v) => values.learn(local, v),
+          stale: (valueRun) => values.stale(local, valueRun),
+          ready: () => values.ready(local),
+        }
+      : null;
+    const made = createPuzzleSession({ api: h.api, hints: port, world: w, chapter: ch.id, puzzle: local, mode, run, lang: () => vm.lang, dispatch: act, value, types: h.puzzleTypes });
     if (!made.ok) {
       h.storyError({ kind: 'load', message: `puzzle ${made.error.puzzle} has no session` });
       return;
@@ -1346,6 +1356,14 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         setFrame(o, { busy: false, line: 'offline' });
         puzzleCue(o, 'offline');
         restartFull(o);
+        return;
+      case 'value-changed':
+        // Per-player §5.5: the store learned the server's value, and that change settled the frame with `renewed`.
+        // A frame it did not reach waits for the entry as an open does.
+        if (puzzle.frame?.busy === true) {
+          o.waiting = true;
+          settle(o, {}, null);
+        }
         return;
       case 'busy':
         return; // another attempt is in flight: its own reply settles the frame
