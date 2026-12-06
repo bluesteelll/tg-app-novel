@@ -164,6 +164,11 @@ export interface StageAdapter<T> {
    * plate under it. Absent: a stage that places nodes by x / y / scale only.
    */
   matrix?(target: SpriteRef | GroupRef, m: Affine): void;
+  /**
+   * A node's drawn bounds in stage px and its world alpha, read back from the stage (a debug read: `labelRects`).
+   * Absent: a stage that reports none - the executor then reports no label rect.
+   */
+  bounds?(g: GroupRef): { x: number; y: number; w: number; h: number; alpha: number } | null;
 }
 
 export interface Executor<T> {
@@ -202,6 +207,12 @@ export interface Executor<T> {
    * (debugPropRects adds the page offset).
    */
   propRects(): ReadonlyArray<{ prop: PropId } & Box>;
+  /**
+   * Stage px boxes of the attached label views, in the model's order (debugLabels adds the page offset): the label's
+   * drawn box, the drawn box of its anchor's `content`, and the label node's world alpha. A label whose anchor is not
+   * on stage is not in it, and neither is a view on a stage that reports no bounds.
+   */
+  labelRects(): ReadonlyArray<{ id: string; text: string } & Box & { alpha: number; anchor: Box }>;
   /** `flatRefused` (cumulative): dissolves and patches that fell back to the container-alpha crossfade (CH D15). */
   /**
    * `labels`: the label model's entries (a label whose anchor is not on stage waits in it); `labelLoops`: the attached
@@ -3423,6 +3434,20 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     },
     propRects() {
       return [...anchors.values()].flatMap((a) => a.views.map((v) => ({ prop: v.prop, ...v.box })));
+    },
+    labelRects() {
+      return [...labels.values()].flatMap((e) => {
+        const v = e.view;
+        if (v === null) {
+          return [];
+        }
+        const box = adapter.bounds?.(v.node) ?? null;
+        const anchor = box === null ? null : (adapter.bounds?.(v.content) ?? null);
+        if (box === null || anchor === null) {
+          return [];
+        }
+        return [{ id: e.id, text: e.text, ...box, anchor }];
+      });
     },
     stats() {
       return {

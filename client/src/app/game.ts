@@ -411,6 +411,7 @@ type DebugHook = {
   /** No argument: `'restorable'` (perf e2e); `'hard'`: the loss nothing restores (memory e2e). */
   forceContextLoss(mode?: 'restorable' | 'hard'): void;
   propRects(): ReturnType<SceneController['debugPropRects']>;
+  labels(): ReturnType<SceneController['debugLabels']>;
   /** SH7 (D8, A16): `'live'` runs the faces and ambient sources in a build whose default is `'frozen'` (e2e). */
   setAnimation(mode: 'live' | 'frozen'): void;
 };
@@ -2135,6 +2136,7 @@ export function createGame(deps: GameDeps): Game {
       lineId: () => vm.line?.lineId ?? null,
       forceContextLoss: (mode) => scene.debugForceContextLoss(mode ?? 'restorable'),
       propRects: () => scene.debugPropRects(),
+      labels: () => scene.debugLabels(),
       setAnimation: (mode) => {
         animation = mode;
         scene.setAnimation(mode);

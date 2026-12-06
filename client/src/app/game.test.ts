@@ -445,9 +445,13 @@ function fakeScene(): FakeScene {
       reviveFailed: 0,
       reviving: false,
       visibleReviveMs: null,
+      labels: 0,
+      labelBytes: 0,
+      labelLoops: 0,
     }),
     debugForceContextLoss() {},
     debugPropRects: () => [],
+    debugLabels: () => [],
     destroy() {
       calls.push('destroy');
     },
@@ -7085,5 +7089,66 @@ test('game: a value change re-renders the backlog line that holds the value', as
   expect(runStates(after[0]?.runs)).toEqual(['text', 'shown', 'text']);
   // An entry naming no changed puzzle keeps its previous object.
   expect(after[1]).toBe(before[1]);
+  h.game.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The labels on the art (per-player §6.3, lane GM6d1): the scene's label counters and label rects through the debug
+// hook, and the tap premise the labels job relies on.
+
+/** The engine's debug hook, installed by `createGame` in a `__TG_MOCK__` build (vitest builds it in). */
+function debugHook(): { stats(): { scene: Record<string, unknown> }; labels(): unknown } {
+  const hook = (globalThis as typeof globalThis & { __novelDebug?: { stats(): { scene: Record<string, unknown> }; labels(): unknown } }).__novelDebug;
+  if (hook === undefined) {
+    throw new Error('invariant: a __TG_MOCK__ build installs __novelDebug');
+  }
+  return hook;
+}
+
+test('game: stats count labels, their bytes and their loops', () => {
+  const h = harness();
+  // The scene reports the label model's three counters ...
+  expect(Object.keys(h.scene.stats())).toEqual(expect.arrayContaining(['labels', 'labelBytes', 'labelLoops']));
+  // ... and the debug hook hands them over as the scene reported them.
+  const base = h.scene.stats();
+  h.scene.stats = () => ({ ...base, labels: 2, labelBytes: 8192, labelLoops: 1 });
+  expect(debugHook().stats().scene).toMatchObject({ labels: 2, labelBytes: 8192, labelLoops: 1 });
+  h.game.dispose();
+});
+
+test('game: the debug hook reports label rects', () => {
+  const h = harness();
+  const rect = { id: 'l1', text: 'CODE', x: 10, y: 20, w: 120, h: 48, alpha: 1, anchor: { x: 0, y: 0, w: 390, h: 844 } };
+  h.scene.debugLabels = () => [rect];
+  expect(debugHook().labels()).toEqual([rect]);
+  h.game.dispose();
+});
+
+/**
+ * A PREMISE PIN (per-player §6.3, F2), green on arrival: a tap while a step's batch loads coalesces into
+ * `scene.complete()` and starts no second step. Its red is the tester's mutation M-PR3c (`present()` lets its intent
+ * end before `stage()` resolves): no `complete`, a second step taken while the first loads.
+ */
+test("game: a tap while a step's batch loads completes it and starts no step", async () => {
+  const h = harness();
+  await startManor(h);
+  await h.game.advance(); // l002
+  await h.game.advance(); // the choice set
+  await h.game.choose(0); // l003
+  const release = holdEnsure(h.scene);
+  const step = h.game.advance(); // l005, garden's entry: its batch is still loading
+  await settle();
+  const applies = h.scene.calls.filter((c) => c.startsWith('apply:')).length;
+  const completes = h.scene.calls.filter((c) => c === 'complete').length;
+  const line = lineOf(h.vm);
+  const tap = h.game.advance(); // the tap: F2 coalesces it into the intent in flight
+  await settle();
+  expect(h.scene.calls.filter((c) => c === 'complete').length).toBe(completes + 1);
+  expect(h.scene.calls.filter((c) => c.startsWith('apply:')).length).toBe(applies);
+  expect(lineOf(h.vm)).toBe(line);
+  release();
+  await step;
+  await tap;
+  await settle();
   h.game.dispose();
 });
