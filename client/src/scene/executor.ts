@@ -1220,30 +1220,32 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   };
   /**
    * The CG on stage (05a §5.3-5.4, RULING 66): the `'cg'` cover mirrors `cg !== null` - it holds every `'stage'` source
-   * and keeps the CG's own drift, a `'top'` source, running. Re-derived wherever the CG changes, because `covers` is
-   * cleared only by an explicit `setCovered(reason, false)`.
+   * and keeps the CG's own drift, a `'top'` source, running. The CG's drift is its own (g0 = 1): the `cg` layer is a
+   * sibling of `world` (controller.ts createLayers), so the CG's anchor takes it and the shot under the cover keeps the
+   * world it was held at. Re-derived wherever the CG changes, because `covers` is cleared only by an explicit
+   * `setCovered(reason, false)`.
    */
   let cgDrift: { readonly v: BackdropView<T>; readonly off: () => void } | null = null;
   const syncCg = (): void => {
     if (cgDrift !== null && cgDrift.v !== cg) {
       cgDrift.off();
       cgDrift = null;
-      drift = { x: 0, y: 0 };
-      pushWorld();
     }
     if (cgDrift === null && cg !== null) {
+      const v = cg;
       cgDrift = {
-        v: cg,
+        v,
         off: loop.addAmbient(
           continuousSource('top', (tc) => {
             const w = kit?.warp;
-            if (w === undefined) {
+            // A view that left the stage before this source did (a scene's dip destroys it inside the build) is not written.
+            if (w === undefined || cg !== v) {
               return;
             }
             const size = adapter.size();
             const p = backdropPlacement(size);
-            drift = driveWorld(CG_RIG, size, { x: p.offsetX, y: p.offsetY, k: p.scale }, w.driveCenter(w.DRIVE_CG, tc), 1);
-            pushWorld();
+            const d = driveWorld(CG_RIG, size, { x: p.offsetX, y: p.offsetY, k: p.scale }, w.driveCenter(w.DRIVE_CG, tc), 1);
+            adapter.set(v.node.anchor, { x: p.offsetX + d.x, y: p.offsetY + d.y });
           }),
         ),
       };

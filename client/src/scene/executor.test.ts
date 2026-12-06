@@ -4898,13 +4898,18 @@ test('executor: a CG on stage holds the stage sources and leaves the top one run
   expect(stepped).toContain('stage');
   // The CG comes up: the cover holds every stage source and the CG's own drift keeps running (M-SH8h).
   stepped.length = 0;
-  const worlds = h.worlds.length;
   await h.ex.apply([cg('letter', 'cut')], NOW);
   await flush();
+  const anchor = one(h.anchors('cg'));
+  const placed = h.worldBox(anchor).x;
+  const held = h.worlds.length;
   d.run(200);
   expect(stepped).not.toContain('stage');
   expect(stepped).toContain('top');
-  expect(h.worlds.slice(worlds).some((w) => w.x !== 0)).toBe(true);
+  // The CG's own drift (05a 5.4: g0 = 1 on a 'top' source) moves the CG: the cg layer is a sibling of world, so the
+  // anchor takes it and the shot under the cover writes no world delta at all.
+  expect(h.worlds.length, 'the shot under the CG writes no world delta').toBe(held);
+  expect(h.worldBox(anchor).x, "the CG's own drift moves the CG").not.toBe(placed);
   // It leaves: the stage sources step again and the CG's own does not.
   stepped.length = 0;
   await h.ex.apply([cg(null, 'cut')], NOW);
