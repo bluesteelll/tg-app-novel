@@ -6260,3 +6260,36 @@ test('yields: a mismatch on a device restarts its work', async () => {
     errors.mockRestore();
   }
 });
+
+test('a failed yield-runtime chunk is never cached and the next trigger imports again', async () => {
+  // RULING 134 (c): the sticky e2e cannot see a second request, so the property is pinned here. The chunk's factory
+  // throws on the first load and stands in on the second: a rejection of `loadRuntime()` either way, which is all the
+  // facade's `request()` and `onYield` see. A facade that cached the failed promise would surface the failure twice
+  // and never land a runtime; one that imports again lands it on the next trigger.
+  const f = fakeRuntime();
+  let loads = 0;
+  runtimeGate.create = (h, seed) => {
+    loads += 1;
+    if (loads === 1) {
+      throw new Error('chunk failed');
+    }
+    return f.create(h, seed);
+  };
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const r = rig();
+    await r.yields.onYield({ kind: 'explore', section: MANOR }); // trigger 1: the chunk fails
+    expect([loads, f.calls, r.log.filter((l) => l === 'notice'), errors.mock.calls.map((c) => c[0])]).toEqual([
+      1,
+      [],
+      ['notice'],
+      ['yields: the yield-runtime chunk did not load'],
+    ]);
+    await r.yields.onYield({ kind: 'explore', section: MANOR }); // trigger 2: it imports again and lands
+    expect([loads, f.calls, r.log.filter((l) => l === 'notice'), errors.mock.calls.length]).toEqual([2, ['onYield:explore'], ['notice'], 1]);
+    r.yields.dispose();
+  } finally {
+    errors.mockRestore();
+    runtimeGate.create = null;
+  }
+});
