@@ -30,8 +30,18 @@
   const uid = $props.id();
   let panel: HTMLElement | undefined = $state();
 
+  /**
+   * How many lines the panel has already followed. It opens at the newest line and follows a line the story adds; a
+   * `lines` array that only changes identity (GM6c3 M-1: a values change rebuilds one entry and reassigns the whole
+   * array) must leave a reader who scrolled up where they are.
+   */
+  let followed = 0;
+
   $effect(() => {
-    if (panel !== undefined && lines.length > 0) {
+    const count = lines.length;
+    const grew = count > followed;
+    followed = count;
+    if (panel !== undefined && grew) {
       panel.scrollTop = panel.scrollHeight;
     }
   });
