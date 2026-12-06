@@ -57,13 +57,16 @@ import type { SlotView } from '../ui/overlays/SaveLoad.svelte';
 import { forwardHost } from '../ui/puzzle-view.svelte.ts';
 import type { PuzzleHostCallbacks, PuzzleView } from '../ui/puzzle-view.svelte.ts';
 import type { Screens, ScreensView } from '../ui/screens.ts';
-import type { ChoiceSet, LineView, OverlayUi, PlayMode, ViewModel } from '../ui/state.svelte.ts';
+import type { ChoiceSet, ChoiceView, LineView, OverlayUi, PlayMode, ViewModel } from '../ui/state.svelte.ts';
 import { graphemes, GRAPHEMES_PER_SECOND } from '../ui/typewriter.ts';
+import { lineChapter } from '../world/values.ts';
+import type { TextRun } from '../world/values.ts';
 import { latched, metaHold, PURCHASE_OPEN, RELOAD_POLL_MS, RELOADED_FOR, withLatch } from './reload.ts';
 import { imageIds, knotAssets, lookOf, manifestIndex, roomWindowKey, splitBatch, windowFor, withRoomProps } from './stage-route.ts';
 import type { WorldAt } from './stage-route.ts';
 import { createYields, LAZY_CHUNKS } from './yields.ts';
 import type { LazyChunks, ShownFrame, Yields, YieldsHost } from './yields.ts';
+import type { ValuesChange } from './values.ts';
 
 /** What a session starts from: a chapter of the story from its start, or a save slot of the story. */
 export type StartFrom = { kind: 'new'; story: StoryId; chapter: ChapterId } | { kind: 'slot'; story: StoryId; slot: SaveSlot };
@@ -325,6 +328,8 @@ type Session = {
   readonly saves: SaveService;
   /** The autosave lane's state subscription (W1). */
   offSaves: () => void;
+  /** The values store's change subscription (GM6c3): a change re-renders the views that hold a value. */
+  offValues: () => void;
   /** Aborts the session's blocking loads when it ends. */
   readonly abort: AbortController;
   ch: LoadedChapter | null;
@@ -447,6 +452,8 @@ export function createGame(deps: GameDeps): Game {
   let disposed = false;
   let exiting = false;
   let choiceSetId = 0;
+  /** GM6c3: one token per reveal generation; a value change keeps it, a new line and `relabel` mint a new one. */
+  let revealId = 0;
   let offer: Offer | null = null;
   /**
    * Lever P: the purchase module once it loaded, and its one load, in flight or done, for the page's life (the module
@@ -513,25 +520,64 @@ export function createGame(deps: GameDeps): Game {
     }
     return catalog.cast[id]?.name[vm.lang] ?? null;
   };
-  const lineView = (s: Session, step: Extract<RunnerStep, { kind: 'line' }>): LineView => ({
-    lineId: step.lineId,
-    speaker: speakerName(step.speaker),
-    text: s.lines.text(step.lineId, step.ru, vm.lang),
-  });
+  const lineView = (s: Session, step: Extract<RunnerStep, { kind: 'line' }>): LineView => {
+    const shown = s.yields.render(s.lines.text(step.lineId, step.ru, vm.lang), null);
+    return { lineId: step.lineId, speaker: speakerName(step.speaker), text: shown.text, runs: shown.runs, reveal: ++revealId };
+  };
+  const choiceOptions = (s: Session, step: Extract<RunnerStep, { kind: 'choices' }>): ChoiceView[] =>
+    step.choices.map((c) => {
+      const shown = s.yields.render(s.lines.text(c.lineId, c.ru, vm.lang), null);
+      return { index: c.index, lineId: c.lineId, text: shown.text, runs: shown.runs };
+    });
   const choiceSet = (s: Session, step: Extract<RunnerStep, { kind: 'choices' }>): ChoiceSet => ({
     id: ++choiceSetId,
-    options: step.choices.map((c) => ({ index: c.index, lineId: c.lineId, text: s.lines.text(c.lineId, c.ru, vm.lang) })),
+    options: choiceOptions(s, step),
   });
-  const backlogLines = (s: Session): BacklogLine[] =>
+  /**
+   * A backlog entry as `backlogLines` builds it: the line's runs, and the chosen option's, which the revalue filter
+   * reads (`BacklogLine` itself declares `runs` from C5).
+   */
+  type BacklogEntryView = BacklogLine & { readonly runs?: readonly TextRun[]; readonly chosenRuns?: readonly TextRun[] };
+  const backlogLines = (s: Session): BacklogEntryView[] =>
     s.backlog.map((e) => {
       const chosenRu = e.chosen === undefined ? undefined : s.choiceText.get(e.chosen);
+      const line = s.yields.render(s.lines.text(e.lineId, e.ru, vm.lang), lineChapter(e.lineId));
+      // The option's own id is its origin: a ch1 choice shown while ch2 is loaded renders with ch1's values.
+      const chosen = e.chosen === undefined || chosenRu === undefined ? undefined : s.yields.render(chosenRu, lineChapter(e.chosen));
       return {
         lineId: e.lineId,
         speaker: speakerName(e.speaker),
-        text: s.lines.text(e.lineId, e.ru, vm.lang),
-        chosen: e.chosen === undefined || chosenRu === undefined ? null : s.lines.text(e.chosen, chosenRu, vm.lang),
+        text: line.text,
+        runs: line.runs,
+        chosen: chosen === undefined ? null : chosen.text,
+        chosenRuns: chosen?.runs,
       };
     });
+  /**
+   * A store change (per-player §5.2): the views whose runs name a puzzle whose rendered value changed are rendered
+   * again, in place. The line keeps its reveal token (the box retexts it), the choice set its id, and a backlog entry
+   * that names no changed puzzle its previous object. Nothing is presented: no `scene` call, no `lineShown`.
+   */
+  const revalue = (s: Session, c: ValuesChange): void => {
+    const changed = (runs: readonly TextRun[] | undefined): boolean =>
+      runs !== undefined && runs.some((r) => r.kind === 'value' && c.shown.includes(r.puzzle));
+    if (s.shown !== null && vm.line !== null && changed(vm.line.runs)) {
+      vm.line = { ...lineView(s, s.shown), reveal: vm.line.reveal };
+    }
+    if (s.step?.kind === 'choices' && vm.choices !== null) {
+      const options = choiceOptions(s, s.step);
+      if (options.some((o) => changed(o.runs))) {
+        vm.choices = { id: vm.choices.id, options };
+      }
+    }
+    const previous = vm.backlog;
+    vm.backlog = backlogLines(s).map((entry, i) => {
+      const kept = previous[i];
+      return kept !== undefined && kept.lineId === entry.lineId && !changed(entry.runs) && !changed(entry.chosenRuns)
+        ? kept
+        : entry;
+    });
+  };
   /** The views on screen again, in the current language. */
   const relabel = (s: Session): void => {
     if (s.shown !== null && vm.line !== null) {
@@ -1683,6 +1729,7 @@ export function createGame(deps: GameDeps): Game {
       saves,
       yields,
       offSaves: () => {},
+      offValues: () => {},
       abort: new AbortController(),
       ch: null,
       assets: EMPTY_INDEX,
@@ -1709,6 +1756,7 @@ export function createGame(deps: GameDeps): Game {
     };
     self = s;
     s.offSaves = saves.onState((st) => onSaveState(s, st));
+    s.offValues = s.yields.onValuesChange((c) => revalue(s, c));
     return s;
   };
 
@@ -1723,6 +1771,7 @@ export function createGame(deps: GameDeps): Game {
     // SH7 (D11, M-SH7g): a frame reported to the host and never cleared leaves no cover timer behind the session.
     clearCover();
     s.abort.abort();
+    s.offValues();
     s.yields.dispose();
     s.runner?.dispose();
     s.runner = null;

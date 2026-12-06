@@ -15,7 +15,8 @@ import type { PurchaseState } from '../purchase/flow.ts';
 import type { ManualSlot } from '../saves/service.ts';
 import type { Settings } from '../settings/store.ts';
 import type { StoryId } from '../story/catalog.ts';
-import type { ChapterId, LineId, OrderId, ProductId } from '../story/staging.ts';
+import type { ChapterId, LineId, OrderId, ProductId, PuzzleLocalId } from '../story/staging.ts';
+import type { TextRun } from '../world/values.ts';
 import Backlog from './overlays/Backlog.svelte';
 import type { BacklogLine } from './overlays/Backlog.svelte';
 import ChapterSelect from './ChapterSelect.svelte';
@@ -297,6 +298,67 @@ test('menus: backlog lists lines in order as text', () => {
     expect(shown(empty.container), lang).toContain(t(lang, 'backlog.empty'));
     cleanup();
   }
+});
+
+// GM6c3 C5: a backlog line holding a value renders its own span; the overlay imports no value component.
+
+test('backlog: a line holding a value renders its span', () => {
+  const runs: readonly TextRun[] = [
+    { kind: 'text', text: 'The safe shows ' },
+    { kind: 'value', puzzle: 'safe' as PuzzleLocalId, index: null, text: '1847', state: 'shown' },
+    { kind: 'text', text: '.' },
+  ];
+  const lines: readonly BacklogLine[] = [
+    { lineId: 'ch1.hall.0004' as LineId, speaker: null, text: 'The safe shows 1847.', chosen: null, runs },
+    { lineId: 'ch1.hall.0005' as LineId, speaker: null, text: 'The hall is quiet.', chosen: null },
+  ];
+  for (const lang of LANGS) {
+    const { container } = render(Backlog, { lines, lang });
+    const row = container.querySelector('[data-line-id="ch1.hall.0004"]');
+    const span = row?.querySelector('[data-value]');
+    expect(span?.getAttribute('data-value'), lang).toBe('safe');
+    expect(span?.textContent, lang).toBe('1847');
+    expect(shown(row ?? container), lang).toBe('The safe shows 1847.');
+    // A line without runs keeps its text and gains no value span.
+    expect(container.querySelector('[data-line-id="ch1.hall.0005"] [data-value]'), lang).toBeNull();
+    expect(shown(container.querySelector('[data-line-id="ch1.hall.0005"]') ?? container), lang).toBe('The hall is quiet.');
+    cleanup();
+  }
+});
+
+// GM6c3 follow-up M-1: an open panel follows a line the story adds, and leaves a reader who scrolled up where they are
+// when `lines` only changes identity (a values change rebuilds one entry and reassigns the whole array).
+
+test('backlog: an open panel keeps its place when lines only change identity', async () => {
+  const line = (n: number, text: string): BacklogLine => ({
+    lineId: `ch1.hall.000${n}` as LineId,
+    speaker: null,
+    text,
+    chosen: null,
+  });
+  const first = [line(1, 'The door creaks.'), line(2, 'Night falls.')];
+  const { container, rerender } = render(Backlog, { lines: first, lang: 'en' });
+  flushSync(); // the mount effect runs: the panel opens at the newest line
+  const panel = container.querySelector('.panel');
+  if (panel === null) {
+    throw new Error('the backlog panel expected');
+  }
+  // happy-dom lays nothing out, so the panel has no scroll range of its own: give it one and put the reader part-way up.
+  Object.defineProperty(panel, 'scrollHeight', { configurable: true, get: () => 1000 });
+  panel.scrollTop = 120;
+
+  // (a) A values change: a new array of the same length, one entry's text rebuilt. The reader stays where they are.
+  const rebuilt = [line(1, 'The door creaks.'), line(2, 'Night falls, and the safe shows 1847.')];
+  await rerender({ lines: rebuilt });
+  flushSync();
+  expect(container.querySelectorAll('[data-line-id]')).toHaveLength(2);
+  expect(panel.scrollTop).toBe(120);
+
+  // (b) A line the story adds still takes the panel to its end.
+  await rerender({ lines: [...rebuilt, line(3, 'You leave.')] });
+  flushSync();
+  expect(container.querySelectorAll('[data-line-id]')).toHaveLength(3);
+  expect(panel.scrollTop).toBe(1000);
 });
 
 test('menus: terms render in the app, links only by callback', () => {

@@ -1,11 +1,20 @@
 <script module lang="ts">
   import type { LineId } from '../../story/staging.ts';
+  import type { TextRun } from '../../world/values.ts';
 
   /**
    * One backlog line, oldest first. The speaker, the text and the chosen option are already in the UI language (the
    * caller maps PROTOTYPE-PLAN's `BacklogEntry` through the line tables); `chosen` marks the option picked there.
+   * `runs` is the text's value runs (GM6c3): this overlay renders their spans itself and imports no value component,
+   * so the overlays chunk keeps its invariant.
    */
-  export type BacklogLine = { lineId: LineId; speaker: string | null; text: string; chosen: string | null };
+  export type BacklogLine = {
+    lineId: LineId;
+    speaker: string | null;
+    text: string;
+    chosen: string | null;
+    readonly runs?: readonly TextRun[];
+  };
 </script>
 
 <script lang="ts">
@@ -21,8 +30,18 @@
   const uid = $props.id();
   let panel: HTMLElement | undefined = $state();
 
+  /**
+   * How many lines the panel has already followed. It opens at the newest line and follows a line the story adds; a
+   * `lines` array that only changes identity (GM6c3 M-1: a values change rebuilds one entry and reassigns the whole
+   * array) must leave a reader who scrolled up where they are.
+   */
+  let followed = 0;
+
   $effect(() => {
-    if (panel !== undefined && lines.length > 0) {
+    const count = lines.length;
+    const grew = count > followed;
+    followed = count;
+    if (panel !== undefined && grew) {
       panel.scrollTop = panel.scrollHeight;
     }
   });
@@ -39,7 +58,9 @@
           {#if line.speaker !== null}
             <span class="speaker">{line.speaker}</span>
           {/if}
-          <span class="text">{line.text}</span>
+          <span class="text"
+            >{#if line.runs}{#each line.runs as run}{#if run.kind === 'value'}<span data-value={run.puzzle}>{run.text}</span>{:else}{run.text}{/if}{/each}{:else}{line.text}{/if}</span
+          >
           {#if line.chosen !== null}
             <span class="chosen">{t(lang, 'backlog.chosen', { choice: line.chosen })}</span>
           {/if}

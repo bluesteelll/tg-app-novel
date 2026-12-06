@@ -2,10 +2,13 @@
 // bar's toggles. Events are built by hand where `detail` matters: a pointer click has detail >= 1, a keyboard or
 // assistive-technology activation has detail 0.
 import { cleanup, render } from '@testing-library/svelte';
+import { parse } from 'svelte/compiler';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 
 import { t } from '../i18n/index.ts';
-import type { LineId } from '../story/staging.ts';
+import type { LineId, PuzzleLocalId } from '../story/staging.ts';
+import type { TextRun } from '../world/values.ts';
+import appSource from './App.svelte?raw';
 import Choices from './Choices.svelte';
 import QuickBar from './QuickBar.svelte';
 import type { ChoiceSet } from './state.svelte.ts';
@@ -126,6 +129,100 @@ test('choices: keyboard activation picks', () => {
   }
   keyClick(wait);
   expect(onchoose.mock.calls).toEqual([[2]]);
+});
+
+/**
+ * `Element.prototype.animate` stubbed for this test (happy-dom has a real one, whose `finished` promise rejects
+ * when the leaving span's motion is cancelled and nothing awaits it), restored after it.
+ */
+function stubAnimate(): void {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: () => ({ cancel: () => {}, finish: () => {} }),
+  });
+  onTestFinished(() => {
+    if (own === undefined) {
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    } else {
+      Object.defineProperty(Element.prototype, 'animate', own);
+    }
+  });
+}
+
+test('choices: a choice holding a value renders its span', () => {
+  stubAnimate();
+  const runs: readonly TextRun[] = [
+    { kind: 'text', text: 'Open the ' },
+    { kind: 'value', puzzle: 'drawer' as PuzzleLocalId, index: null, text: 'drawer', state: 'shown' },
+  ];
+  const set: ChoiceSet = {
+    id: 9,
+    options: [{ index: 0, lineId: 'ch1.c9.0' as LineId, text: 'Open the drawer', runs }],
+  };
+  const { getByRole } = render(Choices, { set, lang: 'en', onchoose: () => {} });
+  const button = getByRole('button');
+  const span = button.querySelector('[data-value]');
+  expect(span?.getAttribute('data-value')).toBe('drawer');
+  expect(span?.textContent).toBe('drawer');
+  expect(button.textContent).toBe('Open the drawer');
+});
+
+// GM6c3 follow-up I-1: the root hands the choice list the player's reduced-motion setting. No test file exists for
+// App.svelte, so the wiring is pinned on its source, read on the compiler's own tree (Svelte 5's modern AST names a
+// component usage `Component`), so that a reformat, a comment or a text cannot break or fake it.
+
+/** The source text of an attribute's value expression; `''` for a text value, a shorthand or anything else. */
+function expressionOf(source: string, value: unknown): string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return '';
+  }
+  const tag = value as { type?: unknown; expression?: { start?: unknown; end?: unknown } | null };
+  const expression = tag.type === 'ExpressionTag' ? (tag.expression ?? null) : null;
+  if (expression === null || typeof expression.start !== 'number' || typeof expression.end !== 'number') {
+    return '';
+  }
+  return source.slice(expression.start, expression.end);
+}
+
+/** Every usage of `component` in a Svelte source, each with its attributes' value expressions. */
+function usagesOf(source: string, component: string): { name: string; attributes: Map<string, string> }[] {
+  const found: { name: string; attributes: Map<string, string> }[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) {
+      return;
+    }
+    const n = node as { name?: unknown; attributes?: unknown };
+    if (typeof n.name === 'string' && (n.name === component || n.name.endsWith(`.${component}`)) && Array.isArray(n.attributes)) {
+      const attributes = new Map<string, string>();
+      for (const attribute of n.attributes as unknown[]) {
+        const a = attribute as { type?: unknown; name?: unknown; value?: unknown };
+        if (a.type === 'Attribute' && typeof a.name === 'string') {
+          attributes.set(a.name, expressionOf(source, a.value));
+        }
+      }
+      found.push({ name: n.name, attributes });
+    }
+    for (const value of Object.values(node)) {
+      walk(value);
+    }
+  };
+  walk(parse(source, { modern: true }).fragment);
+  return found;
+}
+
+test('choices: App.svelte passes the reduced-motion setting to the choice list', () => {
+  const usages = usagesOf(appSource, 'Choices');
+  // Non-vacuous: the root renders the choice list exactly once, and the pin is taken on that usage.
+  expect(usages.map((u) => u.name)).toEqual(['ui.Choices']);
+  expect(usages[0]?.attributes.has('reduced'), 'the Choices usage passes reduced').toBe(true);
+  expect(usages[0]?.attributes.get('reduced')).toMatch(/\breducedMotion\b/);
+
+  // The reader itself: a comment and a text naming the attribute are none, and another component is not the list.
+  expect(usagesOf('<ui.Choices set={s} /><!-- reduced={vm.reducedMotion} -->', 'Choices')[0]?.attributes.has('reduced')).toBe(false);
+  expect(usagesOf('<ui.Choices set={s} reduced={vm.reducedMotion} />', 'Choices')[0]?.attributes.get('reduced')).toBe('vm.reducedMotion');
+  expect(usagesOf('<ui.DialogueBox reducedMotion={vm.reducedMotion} />', 'Choices')).toEqual([]);
 });
 
 test('quick: auto and skip toggle back to normal', async () => {

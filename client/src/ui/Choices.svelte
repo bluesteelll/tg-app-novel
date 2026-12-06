@@ -4,13 +4,15 @@
   // (b) a pointer click (detail > 0) counts only after a pointerdown on that same button during this presentation,
   //     which rejects the tap that revealed the choices; a keyboard or assistive-technology click (detail 0) counts;
   // (c) one pick per presentation (`set.id`), so a double tap cannot reach the next set.
-  // No timers; haptics on a pick are the caller's.
+  // No timers; haptics on a pick are the caller's. An option's text renders through `ValueText`, so a value in a
+  // choice is its own span and plays the value motion.
   import { t, type Lang } from '../i18n/index.ts';
+  import ValueText from './ValueText.svelte';
   import type { ChoiceSet } from './state.svelte.ts';
 
-  type Props = { set: ChoiceSet | null; lang: Lang; onchoose: (index: number) => void };
+  type Props = { set: ChoiceSet | null; lang: Lang; onchoose: (index: number) => void; reduced?: boolean };
 
-  let { set, lang, onchoose }: Props = $props();
+  let { set, lang, onchoose, reduced = false }: Props = $props();
 
   /** The button a pointer went down on, and in which presentation. */
   let armed: { setId: number; index: number } | null = null;
@@ -45,7 +47,8 @@
         type="button"
         data-line-id={option.lineId}
         onpointerdown={(e) => pointerDown(e, option.index)}
-        onclick={(e) => pick(e, option.index)}>{option.text}</button
+        onclick={(e) => pick(e, option.index)}
+        ><ValueText text={option.text} runs={option.runs} reduced={reduced} /></button
       >
     {/each}
   </div>
