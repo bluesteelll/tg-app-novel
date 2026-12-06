@@ -5,6 +5,7 @@ VAR held_crank = false
 === lamp ===
 # scene: lamp_wide
 # bgm: storm
+# fx: shake
 Наверху, в фонарной, гудел ветер. Огромная линза стояла тёмной. #id:ch4.lamp.a001
 { g_tide_trust_keeper == 1:
     keeper: Ты поверила мне ещё внизу. Значит, и сейчас не подведёшь. #id:ch4.lamp.a002
@@ -18,6 +19,7 @@ keeper: Без неё линза не вращается, и с моря све�
 radio: Маяк, это «Чайка». Нас трое, мотор заглох. Нас несёт на скалы. #id:ch4.lamp.a006
 radio: Маяк, ответьте! Мы не видим берега! #id:ch4.lamp.a007
 Матвей схватил микрофон. #id:ch4.lamp.a008
+# anim: keeper nod
 keeper: «Чайка», слышу вас! Держитесь. Свет будет. #id:ch4.lamp.a009
 * [Взяться за ручку механизма #id:ch4.lamp.c001]
     ~ held_crank = true
