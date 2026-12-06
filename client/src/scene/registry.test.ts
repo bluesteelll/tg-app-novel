@@ -7,7 +7,7 @@ import { textureGeometry } from './layout.ts';
 import type { TextureGeometry } from './layout.ts';
 import { createImageLoader } from './loader.ts';
 import { HARD_CAP_BYTES, STEADY_CAP_BYTES, TRANSIENT_CAP_BYTES, createAssetRegistry, pixiFrames } from './registry.ts';
-import type { Decoded, FrameCut, HeldFile, HoldImage, LoadError, LoadImage } from './registry.ts';
+import type { Decoded, FrameCut, GeneratedId, HeldFile, HoldImage, LabelSpec, LoadError, LoadImage } from './registry.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
 // A fake loader with deferred results: every call is recorded with its URL, file bytes, signal and geometry, and every
@@ -2248,4 +2248,133 @@ test('registry: unreserve is idempotent', () => {
   expect(c).not.toBe(a);
   h.registry.unreserve(a);
   expect(h.registry.reserveStats()).toEqual({ reservations: 1, reservedBytes: 3_000 });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Generated records (labels on the art, lane GM6d1): a record drawn from a spec, with no file to fetch and none to
+// keep. Its bytes are the decoded canvas (w x h x 4), admitted under the same caps as an image record.
+
+/** One drawn label texture: what it was drawn from, the generations it was redrawn for, and its release count. */
+type Drawn = { readonly spec: LabelSpec; readonly res: number; readonly texture: Tex; readonly revives: number[]; released: number };
+
+/** A registry whose only generated records come from `draw`; `load` never resolves (no image record is made). */
+function labelRegistry(draw?: (spec: LabelSpec, res: number, signal: AbortSignal) => Promise<Result<Decoded<Tex>, LoadError>>, tier: SizeTier = 'full') {
+  const drawn: Drawn[] = [];
+  const generate = draw ?? ((spec, res) => {
+    const d: Drawn = { spec, res, texture: { url: `gen:${spec.style}:${spec.w}x${spec.h}:${spec.text}` }, revives: [], released: 0 };
+    drawn.push(d);
+    const decoded: Decoded<Tex> = {
+      texture: d.texture,
+      w: spec.w,
+      h: spec.h,
+      keptBytes: 0,
+      gen: 1,
+      open: () => false,
+      // As the label loader: the texture is redrawn in place from the spec, so it is the same texture object. The
+      // redraw lands when its promise does, so the record is stale between the revive's call and its settle.
+      revive: (to) => {
+        d.revives.push(to);
+        return Promise.resolve().then(() => {
+          decoded.gen = to;
+          return { ok: true, value: undefined };
+        });
+      },
+      release: () => {
+        d.released += 1;
+      },
+    };
+    return Promise.resolve({ ok: true, value: decoded });
+  });
+  const registry = createAssetRegistry<Tex>({ load: () => Promise.resolve({ ok: false, error: { kind: 'decode', detail: 'no fixture' } }), variant: 'avif', tier, generate });
+  return { registry, drawn };
+}
+
+const genId = (s: string): GeneratedId => s as GeneratedId; // test fixture ids: the brand is earned by the label model
+const BRASS: LabelSpec = { text: 'CODE', style: 'brass', w: 240, h: 96 };
+const BRASS_ID = genId('gen/label/brass/240x96@1/CODE');
+/** A label of the largest side the registry admits: 2048 x 2048 x 4 = 16,777,216 B; two of them beside a 92,160 B label fit HARD. */
+const HUGE: LabelSpec = { text: 'X', style: 'ink', w: 2048, h: 2048 };
+const HUGE_BYTES = 2048 * 2048 * 4;
+
+test('registry: a generated record counts its bytes under the caps', async () => {
+  const { registry, drawn } = labelRegistry();
+  const a = ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#1', { spec: BRASS, priority: 'visible' }));
+  // The caps count the decoded canvas, and the record is drawn at the tier's resolution (full: 1).
+  expect(registry.stats()).toEqual({ live: 1, bytes: 92_160, pending: 0, overCap: 0, keptBytes: 0, keptMismatch: 0, openBitmaps: 0, stale: 0, reviveFailed: 0 });
+  expect(registry.generated()).toEqual({ live: 1, bytes: 92_160 });
+  expect([drawn.length, drawn[0]?.res, drawn[0]?.spec]).toEqual([1, 1, BRASS]);
+  // The id names its content: a second holder joins the record - the same handle, no second draw, no second byte.
+  const b = ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#2', { spec: BRASS, priority: 'visible' }));
+  expect(b).toBe(a);
+  expect(drawn.length).toBe(1);
+  expect(registry.stats().bytes).toBe(92_160);
+  // Admission under the caps: beside the brass label, two of the largest label fit HARD (92,160 + 2 x 16,777,216 =
+  // 33,646,592 of 50,331,648); a third is refused and counts nothing.
+  for (const n of [1, 2]) {
+    ok(await registry.acquireGenerated(genId(`gen/label/ink/2048x2048@1/X${n}`), `scene:label:#${n + 2}`, { spec: { ...HUGE, text: `X${n}` }, priority: 'visible' }));
+  }
+  expect(registry.stats()).toMatchObject({ live: 3, bytes: 2 * HUGE_BYTES + 92_160, overCap: 0 });
+  const refused = await registry.acquireGenerated(genId('gen/label/ink/2048x2048@1/X3'), 'scene:label:#5', { spec: { ...HUGE, text: 'X3' }, priority: 'visible' });
+  expect(refused).toEqual({
+    ok: false,
+    error: { kind: 'over-cap', id: genId('gen/label/ink/2048x2048@1/X3'), needBytes: HUGE_BYTES, liveBytes: 2 * HUGE_BYTES + 92_160, capBytes: HARD_CAP_BYTES },
+  });
+  expect(drawn.length).toBe(3);
+  expect(registry.stats()).toMatchObject({ live: 3, bytes: 2 * HUGE_BYTES + 92_160, overCap: 1 });
+  expect(registry.generated()).toEqual({ live: 3, bytes: 2 * HUGE_BYTES + 92_160 });
+});
+
+test('registry: a generated record revives by redrawing', async () => {
+  const { registry, drawn } = labelRegistry();
+  const a = ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#1', { spec: BRASS, priority: 'visible' }));
+  expect(registry.stats().stale).toBe(0);
+  const pass = registry.revive(2, noAbort());
+  // Brought to the later generation, the record is stale until its own revive redraws it.
+  expect(registry.stats().stale).toBe(1);
+  expect([await pass.visible, await pass.all]).toEqual(['done', 'done']);
+  expect(drawn[0]?.revives).toEqual([2]);
+  // In place: the same texture and the same handle, never a second record and never a second release.
+  expect(registry.current(BRASS_ID)).toBe(a);
+  expect(a.texture).toBe(drawn[0]?.texture);
+  expect(registry.stats()).toEqual({ live: 1, bytes: 92_160, pending: 0, overCap: 0, keptBytes: 0, keptMismatch: 0, openBitmaps: 0, stale: 0, reviveFailed: 0 });
+  // A second revive to the same generation has nothing to redraw.
+  const again = registry.revive(2, noAbort());
+  expect([await again.visible, await again.all]).toEqual(['done', 'done']);
+  expect(drawn[0]?.revives).toEqual([2]);
+  expect(drawn[0]?.released).toBe(0);
+});
+
+test("registry: a generated record's release ends it with its holder", async () => {
+  const { registry, drawn } = labelRegistry();
+  const a = ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#1', { spec: BRASS, priority: 'visible' }));
+  ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#2', { spec: BRASS, priority: 'visible' }));
+  // One holder leaving keeps the record: the other label view draws the same texture.
+  registry.release(BRASS_ID, 'scene:label:#1');
+  registry.release(BRASS_ID, 'scene:label:#1');
+  expect([registry.stats().live, registry.current(BRASS_ID)]).toEqual([1, a]);
+  expect(drawn[0]?.released).toBe(0);
+  // The label model's own holder family ends it: the texture is released once and the handle is never current again.
+  registry.releaseHolder('scene:label:');
+  expect(registry.stats()).toEqual({ live: 0, bytes: 0, pending: 0, overCap: 0, keptBytes: 0, keptMismatch: 0, openBitmaps: 0, stale: 0, reviveFailed: 0 });
+  expect(registry.generated()).toEqual({ live: 0, bytes: 0 });
+  expect([drawn[0]?.released, registry.current(BRASS_ID)]).toEqual([1, null]);
+  // A later acquire of the ended id draws a new record.
+  const next = ok(await registry.acquireGenerated(BRASS_ID, 'scene:label:#3', { spec: BRASS, priority: 'visible' }));
+  expect(drawn.length).toBe(2);
+  expect(next).not.toBe(a);
+});
+
+test('registry: a generated record keeps no file bytes', async () => {
+  const { registry } = labelRegistry();
+  ok(await registry.acquireGenerated(genId('gen/label/ink/200x80@1/A'), 'scene:label:#1', { spec: { text: 'A', style: 'ink', w: 200, h: 80 }, priority: 'visible' }));
+  // `bytes - keptBytes` is what the controller reports as texture bytes (MEMORY-PLAN M2): a generated record has no
+  // file to keep, so every byte it counts is a texture byte.
+  const s = registry.stats();
+  expect([s.bytes, s.keptBytes, s.bytes - s.keptBytes]).toEqual([64_000, 0, 64_000]);
+  expect(registry.generated()).toEqual({ live: 1, bytes: 64_000 });
+  expect(registry.warmStats()).toEqual({ warm: 0, warmBytes: 0 });
+  // The half tier draws at 0.5: the record's own bytes stay the canvas's (the caps count the same figure).
+  const half = labelRegistry(undefined, 'half');
+  ok(await half.registry.acquireGenerated(genId('gen/label/ink/200x80@0.5/A'), 'scene:label:#1', { spec: { text: 'A', style: 'ink', w: 200, h: 80 }, priority: 'visible' }));
+  expect([half.drawn[0]?.res, half.registry.stats().bytes, half.registry.stats().keptBytes]).toEqual([0.5, 64_000, 0]);
 });
