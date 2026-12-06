@@ -71,8 +71,34 @@ keeper: Ты мне веришь? #id:ch3.lighthouse.l014
 Мы были почти наверху, когда свет погас. #id:ch3.lighthouse_stairs.t006
 # show: keeper worried
 keeper: Нет. Только не сейчас. #id:ch3.lighthouse_stairs.t007
+* [Остаться у рации #id:ch3.lighthouse_stairs.z5i9]
+    -> lighthouse_radio
+* [Подняться к лампе #id:ch3.lighthouse_stairs.2ufw]
+    -> beacon_enter
+
+=== lighthouse_radio ===
+# scene: lighthouse
+# show: keeper worried at=center
 В темноте зашипела рация. Сквозь треск пробился чей-то голос. #id:ch3.lighthouse_stairs.t008
 «Маяк, ответьте… Мы не видим берега…» #id:ch3.lighthouse_stairs.t009
 Матвей обернулся ко мне. В темноте я видела только его глаза. #id:ch3.lighthouse_stairs.t010
 keeper: Ты это слышала? Скажи, что ты тоже это слышала. #id:ch3.lighthouse_stairs.t011
 -> END
+
+=== beacon_enter ===
+Матвей повёл меня наверх, к лампе. #id:ch3.beacon_enter.v88a
+На площадке гудел ветер и пахло горелым маслом. #id:ch3.beacon_enter.gzps
+# explore: beacon
+-> DONE
+
+=== beacon_out ===
+# scene: lighthouse
+# show: keeper worried at=center
+Я спустилась обратно к рации. Матвей уже крутил настройку. #id:ch3.beacon_out.j3eo
+-> lighthouse_radio
+
+=== fog_bells_jammed ===
+Колокола сорвались с лада и глухо заклинили. #id:ch3.fog_bells_jammed.nyrm
+Матвей поморщился: придётся ждать, пока механизм остынет. #id:ch3.fog_bells_jammed.tywo
+# explore: beacon
+-> DONE
