@@ -92,7 +92,7 @@
               ondone={() => game?.lineShown()}
             />
           {/if}
-          <ui.Choices set={vm.choices} lang={vm.lang} onchoose={(i) => void game?.choose(i)} />
+          <ui.Choices set={vm.choices} lang={vm.lang} reduced={vm.reducedMotion} onchoose={(i) => void game?.choose(i)} />
           {#if frame?.presentation !== 'view'}
             <ui.QuickBar
               mode={vm.mode}
