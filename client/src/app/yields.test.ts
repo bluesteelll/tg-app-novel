@@ -4285,6 +4285,78 @@ test('yields: values that land in an open frame play ready', async () => {
   r.yields.dispose();
 });
 
+test("yields: a values failure ends the frame's wait with ready", async () => {
+  // M-P7c: a waiting frame ends its wait the same way whether the values land or the load rejects - `idle` with
+  // `puzzle:ready`, never the attempt's own `offline` row (nothing was posted yet, so nothing is offline). The
+  // failure's own surface is the Retry prompt.
+  const r = rig({ world: valuesWorld() });
+  r.yields.chapterEntered();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame).toMatchObject({ busy: true, line: 'checking' });
+  const mark = r.cues.length;
+  r.values[0]?.answer(NETWORK); // the chapter's values load rejects under the waiting frame
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:ready']);
+  expect(r.puzzle.frame).toMatchObject({ busy: false, line: 'idle' });
+  expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+});
+
+test('yields: a refresh during a try plays only the outcome', async () => {
+  // M-P8c: the attempt in flight owns the frame - a same-run count change the store learns during the try writes
+  // nothing, and that attempt's own reply settles the frame with its outcome alone (no values cue after it).
+  const held = deferred<void>();
+  const r = rig({
+    world: valuesWorld(),
+    attempts: [{ ok: true, value: { correct: false, solved: false, attemptsLeft: 2, spent: false } }],
+    attemptGate: held.promise,
+  });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  expect(r.puzzle.frame?.attemptsLeft).toBe(3);
+  const mark = r.cues.length;
+  r.yields.host.ontry(); // the attempt is in flight
+  await settle();
+  r.yields.activated(); // another device's wrong answer reaches the store during the try
+  r.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking']);
+  held.resolve();
+  await settle();
+  expect(puzzleKeys(r, mark)).toEqual(['puzzle:checking', 'puzzle:wrong']);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.attemptsLeft]).toEqual(['wrong', 2]);
+  r.yields.dispose();
+});
+
+test('yields: a store change during a countdown waits for its zero', async () => {
+  // M-P7e: a 429's countdown owns the frame - a store change mid-countdown patches nothing and cues nothing, and the
+  // zero's one pass takes the store's patch with the one cue.
+  const r = rig({ world: valuesWorld(), attempts: [httpError(429, 2)] });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 3 }) }));
+  await settle();
+  void r.yields.onYield({ kind: 'puzzle', puzzle: SAFE, then: AFTER });
+  await settle();
+  r.yields.host.ontry(); // the 429 starts the countdown
+  await settle();
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.retryAfter, r.puzzle.frame?.attemptsLeft]).toEqual(['rate-limited', 2, 3]);
+  const at = r.cues.length;
+  r.yields.activated(); // another device's answer reaches the store while the countdown runs
+  r.values[1]?.answer(valuesOf({ safe: body(3, { attemptsLeft: 2 }) }));
+  await settle();
+  expect(puzzleKeys(r, at)).toEqual([]);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.retryAfter, r.puzzle.frame?.attemptsLeft]).toEqual(['rate-limited', 2, 3]);
+  r.clock.advance(2000);
+  await settle();
+  expect(puzzleKeys(r, at)).toEqual(['puzzle:rate-limited@1', 'puzzle:ready@2']);
+  expect([r.puzzle.frame?.line, r.puzzle.frame?.attemptsLeft, r.puzzle.frame?.retryAfter]).toEqual(['idle', 2, null]);
+  r.yields.dispose();
+});
+
 test('yields: a run change in an open frame plays renewed', async () => {
   const r = rig({ world: valuesWorld() });
   r.yields.chapterEntered();
