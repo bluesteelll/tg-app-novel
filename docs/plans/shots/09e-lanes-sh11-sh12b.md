@@ -17,7 +17,11 @@ ledger rows F16-F18), and the restage commits create those shapes.
   W5; front planes in rooms)
 
 `client/e2e/perf.spec.ts` is not in the lock: it names no `char/*` id; its context-loss check samples a lit backdrop
-pixel at 12 % of the stage height (`perf.spec.ts:210-215`), which any shot plate satisfies.
+pixel at 12 % of the stage height (`perf.spec.ts:313-365`; the pixel sample at `:324`, the lit assertion at `:326-327`),
+which any shot plate satisfies. **Citation erratum 2026-12-07 (RULING 213 (g), applied by docs lane `docs-errata-r3`):**
+the former citation `perf.spec.ts:210-215` pointed at the G2 first-knot / upgrade timing log, not at the context-loss
+check, which is the test at `:313`; the former text above stays as the record. Changed by RULING 216 (as of `e49d3b4`;
+docs lane `docs-errata-r3`, group D).
 
 **Red-first:**
 - `scene: an unrestored context loss rebuilds the shot`, re-pointed from the ally sprite (`memory.spec.ts:31-36`) to
