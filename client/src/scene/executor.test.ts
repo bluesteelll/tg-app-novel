@@ -5968,12 +5968,13 @@ const TWO_PLANES = shotsOf(TWO_PLANES_RIG);
 /** The depth node a bg label made. */
 const labelDepth = (s: { liveNodes(): Node[] }, key: string): Node | undefined => s.liveNodes().find((x) => x.role === 'node' && x.key === `label-depth:${key}`);
 /**
- * The wide with a depth grid that steps across the plate's columns instead of its rows: the left six columns are the
- * far half (0) and the right seven the near one (255). A label rect's centre at x = 540 sits exactly on column 6 of
- * the grid's 13 and reads n = 1, while the same rect's origin at x = 420 lies in columns 4-5 and reads n = 0 - so the
- * x of the depth read is observable here, which the row-stepped HALF_DEPTH grid cannot show.
+ * The wide with a depth grid that steps on BOTH axes: only column 6 from row 10 down is the near half (255), every
+ * other vertex the far one (0). A label rect's centre (540, 908) sits exactly on column 6, between rows 10 and 11, and
+ * reads n = 1 exactly; its origin (420, 860) lies in columns 4-5 and rows 9-10 and reads n = 0 on both axes, and its
+ * max corner (660, 956) reads n = 0 too - so the x AND the y of the depth read are observable here, which a grid that
+ * is constant along the rows (or along the columns) cannot show.
  */
-const STEP_DEPTH = gridOf((c, _r) => (c < 6 ? 0 : 255));
+const STEP_DEPTH = gridOf((c, r) => (c === 6 && r >= 10 ? 255 : 0));
 const STEP_RIG: ShotRig = { ...wide().rig, depth: STEP_DEPTH };
 const STEP = shotsOf(STEP_RIG);
 
