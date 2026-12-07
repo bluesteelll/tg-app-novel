@@ -132,7 +132,11 @@
   **Reconcile r2 (critique_perplayer_r1 open question 1; R-S2):** the cut also checks the label's room shot: no plane
   (back or front) `at` box and no cast member's `body` bounding box of its rig meets the label's rect (a code hidden
   by a pillar plane or a figure is a clue the art does not show); a meeting is a STOP item for the placement, settled
-  by moving the rect (narrative designer). From SH12b on, R-S2's lint does this check for every label.
+  by moving the rect (narrative designer). From SH12b on, R-S2's lint does this check for every label. **The check is
+  VACUOUS today (RULING 206 (e)):** `story/shots.json` declares its shots only for `lamp_room`, so `desk_view`'s bg
+  `room` has no rig, no planes and no cast at `c56512a`; the overlap check must be recorded as VACUOUS, never as green,
+  and the rect goes to the narrative-designer with the binding constraint that it must clear the view's `at` boxes once
+  SH11 restages ch1. Changed by RULINGS 206 (as of `c56512a`; docs lane `docs-errata-r1`, group I).
 - **Lock (14; round 6 +1, r5 W1; round 7 -1, E-P16 (a)):** `client/src/mechanics/data/labels.ts` (new), `client/src/mechanics/data/index.ts`,
   `client/scripts/story/mechanics/labels.ts` (new, node-free: the rules, `LABEL_CODES`, `LABELS_LINT`, `LABELS_TEXTS:
   TextWalker<LabelsData>` with the reach of §6.2),
@@ -239,7 +243,13 @@
   labels-only batch after the teardown); (4) the story label (narrative-designer): one label holding
   `$code(drawer)` on a view room of the manor section (GM4's demo view), declared as a second clue of the drawer in its
   `clues` (`{visited: <view>}`, the label's reach), and its en entry in `story/locales/en/ch1.json`; placement within
-  the lints, look per OQ7. `npm run story` 0 errors (predicted red with **M-P6b** re-applied: `loc/orphan-en` for the
+  the lints, look per OQ7. **The texts carrier (RULING 206 (e)):** the narrative-designer writes ONLY the read-only
+  report `C:/tmp/novel-orch/gm6d2/texts_r1.md` - the label's line ID, its ru and en strings carrying the `$code(drawer)`
+  placeholder, its rect under R-S2, and the exact JSON snippets to apply - and does NOT touch the repository; the GM6d2
+  developer applies the strings VERBATIM and is the SINGLE WRITER of `story/ch1/world.json` and
+  `story/locales/en/ch1.json` (one writer per file, one gate owner per round). The label's shape is the lane's own
+  C1/C2 - `client/scripts/story/mechanics/labels.ts` is a NEW lock path (row 3) and does not exist on the trunk - so the
+  designer reads the cut for the shape and reports an ambiguity instead of inventing one. `npm run story` 0 errors (predicted red with **M-P6b** re-applied: `loc/orphan-en` for the
   label's ID, `story/locales/en/ch1.json`, `locales.ts:196-199`, which is the critic's defect, **and** engine.md's
   `world/text-unwalked` at the label's `text` in `story/ch1/world.json` (its `{ id, ru }` under `w.mods.labels` is
   no walked line, engine.md §3.2 [engine §3.2 The two halves and the registries](../engine/03-module-contract.md#32-the-two-halves-and-the-registries) as read; round 7, E-P16 (b)); both reds mean "the label's texts are not
