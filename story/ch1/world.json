@@ -15,6 +15,12 @@
       "name": { "id": "ch1.medal_star.n001", "ru": "Медальон звезды" },
       "desc": { "id": "ch1.medal_star.d001", "ru": "Маленький, в паутине. На нём пятиконечная звезда." },
       "glyph": "star"
+    },
+    "brass_key": {
+      "name": { "id": "ch1.brass_key.n001", "ru": "Латунный ключ" },
+      "desc": { "id": "ch1.brass_key.d001", "ru": "Гладкий от времени. Кольцо на головке стёрто до блеска." },
+      "glyph": "key",
+      "carry": true
     }
   },
   "docs": {
@@ -73,7 +79,7 @@
         "hall": {
           "bg": "hall",
           "title": { "id": "ch1.manor.r001", "ru": "Зал" },
-          "onEnter": [],
+          "onEnter": [ { "give": "brass_key" } ],
           "hotspots": [
             { "id": "to_study", "kind": "exit", "rect": [100, 1300, 250, 400],
               "label": { "id": "ch1.manor.l001", "ru": "В кабинет" },

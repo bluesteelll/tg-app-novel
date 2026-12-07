@@ -1031,4 +1031,86 @@ test("mechanics: the device bar is no taller than its lint's bound", async ({ pa
     expect(box.top, `part ${i} starts at or below the device bar's band (${DEVICE_BAND_Y} source px)`).toBeGreaterThanOrEqual(band);
   }
 });
+// ---------------------------------------------------------------------------------------------------------------
+// GM9r's carry e2e (cut C5): a key carried out of ch1 starts ch2 holding it. The item is `required` in ch2's
+// `inherits`, so `world.held` proves the required injection and the two `chapterStart.items` reads prove the carry
+// - the fields this lane writes (`pending()` for the first, `bodyOf` for the second). The give sits on the hall's
+// `onEnter`, so every path out of the manor holds the key.
+
+/** The decoded `auto` body of `manor` for this user, or null while the server has none (the poll's 404). */
+async function autoSave(request: APIRequestContext, token: string) {
+  const res = await request.get('/api/saves/manor/auto', { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status() === 404) {
+    return null;
+  }
+  expect(res.status(), 'GET /api/saves/manor/auto').toBe(200);
+  const full = (await res.json()) as { body: string };
+  const body = decodeSave(full.body);
+  if (!body.ok) {
+    throw new Error(`the server's auto does not decode: ${body.error.detail}`);
+  }
+  return body.value;
+}
+
+/** ch2's price, as the server's entitlements read it (the figure the paywall's Buy and the sheet both show). */
+async function ch2Price(request: APIRequestContext, token: string): Promise<number> {
+  const res = await request.get('/api/entitlements', { headers: { Authorization: `Bearer ${token}` } });
+  expect(res.status(), 'GET /api/entitlements').toBe(200);
+  const p = ((await res.json()) as { products: Array<{ chapterId: string; priceStars: number }> }).products.find((x) => x.chapterId === 'ch2');
+  if (p === undefined) {
+    throw new Error('no ch2 product');
+  }
+  return p.priceStars;
+}
+
+const ch2Paywall = (page: Page) => page.getByRole('heading', { name: catalogTitle('ch2'), exact: true });
+
+test('mechanics: a key carried from ch1 starts ch2 holding it', async ({ page, request }) => {
+  test.setTimeout(300_000);
+  const uid = 9727;
+  await launch(page, uid);
+  await startManor(page);
+  // The END, played with the imported helpers (the body of helpers.ts's own playCh1ToEnd, fork F10).
+  await playCh1ToGate(page);
+  await solveOrder(page, 'gate', worldSolutions().gate);
+  await tapHotspot(page, 'hall', 'gate'); // open now: `manor_out`
+  await reachLine(page, 'ch1.street.s018');
+  await page.locator('.dialogue .tap').tap(); // END
+
+  const token = await devToken(request, uid);
+  // Assertion 1: the pending body the END wrote. Its write is pumped asynchronously, so it is polled (a one-shot
+  // read can 404 or read the previous body).
+  await expect
+    .poll(
+      async () => {
+        const body = await autoSave(request, token);
+        return body === null ? null : { chapterId: body.chapterId, ink: body.ink, items: body.chapterStart.items };
+      },
+      { timeout: 10_000, message: "the server's pending auto: ch2, not started, the carried items" },
+    )
+    .toEqual({ chapterId: 'ch2', ink: null, items: ['brass_key'] });
+
+  // The inlined purchase: the grant comes only through server-dev's simulated payment and the real webhook handler.
+  const price = await ch2Price(request, token);
+  await expect(ch2Paywall(page)).toBeVisible({ timeout: LINE_MS });
+  await page.getByRole('checkbox', { name: t('ru', 'paywall.terms_agree') }).check();
+  await page.getByRole('button', { name: t('ru', 'paywall.buy', { n: price }) }).tap();
+  const sheet = page.locator('[data-tg-mock-sheet]');
+  await expect(sheet, "the sheet's amount is the server's price").toContainText(`${price} XTR`);
+  await sheet.locator('[data-sheet-button="pay"]').tap();
+  await expect(page.locator('.dialogue[data-line-id="ch2.archive_cabinet.c002"]'), "ch2's first line").toBeVisible({ timeout: LINE_MS });
+
+  // Assertion 2: the ch2 body, after `deactivated` wrote the autosave (the write this file uses for the bells).
+  await tgMock(page, 'minimize');
+  await expect
+    .poll(
+      async () => {
+        const body = await autoSave(request, token);
+        return body === null ? null : { items: body.chapterStart.items, held: body.world.held };
+      },
+      { timeout: 10_000, message: "the server's ch2 auto: the carried and the held items" },
+    )
+    .toEqual({ items: ['brass_key'], held: ['brass_key'] });
+  await tgMock(page, 'restore');
+});
 

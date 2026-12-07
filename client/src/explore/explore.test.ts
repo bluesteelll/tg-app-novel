@@ -1651,11 +1651,11 @@ test('search: a ch1 save in the desk view re-proves after a version change and r
   };
   // A save the world produces: the sun medal taken in the study, then the zoom into the desk.
   const inDesk = run(v2, EMPTY_WORLD_STATE, enterAction('manor'), tap('hall.to_study'), tap('study.medal'), tap('study.to_desk')).state;
-  expect([inDesk.room, inDesk.held]).toEqual(['desk_view', ['medal_sun']]);
+  expect([inDesk.room, inDesk.held]).toEqual(['desk_view', ['brass_key', 'medal_sun']]);
   const kept = admit(v2, inDesk);
   expect(kernelEffects(kept.effects)[0]).toEqual({ kind: 'room', room: 'desk_view', sfx: null, from: 'desk_view', via: null, how: 'resume' });
   expect(kept.effects.filter((e) => e.kind === 'reset')).toEqual([]);
-  expect([kept.state.room, kept.state.held, kept.state.unproved]).toEqual(['desk_view', ['medal_sun'], []]);
+  expect([kept.state.room, kept.state.held, kept.state.unproved]).toEqual(['desk_view', ['brass_key', 'medal_sun'], []]);
   // A save it cannot produce: the moon medal held, the drawer that gives it never opened. The section restarts.
   const forged = admit(v2, { ...inDesk, held: [...inDesk.held, it('medal_moon')] });
   expect(kernelEffects(forged.effects)[0]).toEqual({ kind: 'reset', section: 'manor' });

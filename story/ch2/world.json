@@ -1,6 +1,12 @@
 {
   "format": 1,
-  "items": {},
+  "items": {
+    "brass_key": {
+      "name": { "id": "ch2.brass_key.n001", "ru": "Латунный ключ" },
+      "desc": { "id": "ch2.brass_key.d001", "ru": "Остыл в кармане за ночь. На латуни чужие отпечатки пальцев." },
+      "glyph": "key"
+    }
+  },
   "docs": {},
   "puzzles": {
     "cabinet": {
@@ -19,5 +25,6 @@
       ]
     }
   },
-  "sections": {}
+  "sections": {},
+  "inherits": [ { "id": "brass_key", "required": true } ]
 }
