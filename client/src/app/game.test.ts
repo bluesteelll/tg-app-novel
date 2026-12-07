@@ -7111,7 +7111,7 @@ test('game: stats count labels, their bytes and their loops', () => {
   // The scene reports the label model's three counters: the controller's own null branch, which needs no WebGL (the
   // fake this test hands to the game would prove nothing about it) ...
   const controller = createSceneController();
-  expect(Object.keys(controller.stats())).toEqual(expect.arrayContaining(['labels', 'labelBytes', 'labelLoops']));
+  expect(Object.keys(controller.stats())).toEqual(expect.arrayContaining(['labels', 'labelBytes', 'labelLoops', 'cueTweens']));
   controller.destroy();
   // ... and the debug hook hands them over as the scene reported them.
   const base = h.scene.stats();
