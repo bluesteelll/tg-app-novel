@@ -685,8 +685,16 @@ test('animation: the lamp flickers in live mode', async ({ page }) => {
   const gone = await settledSources(page, 'the ambient sources after the shot left');
   await walk(page, 'fog_gallery', 'to_tower', 'tower', 'to_gallery', 'ch3');
   // The shot is staged again on the way back, so its own sources are on the loop again: without this the equality
-  // below could hold with nothing staged in between. A floor on the shot's own registration, never a comparison with
-  // the destination's count.
+  // below could hold with nothing staged in between. A floor on the scene's global ambient-source count read
+  // while the shot is staged again, never a comparison with the destination's count.
+  // Today that floor is the non-vacuity guard of `again === gone`: the destination registers 0 sources of its own, so a
+  // count of 1 or more means the shot's own sources were back on the loop while it was staged again. It goes inert the
+  // moment the destination registers >= 1 source of its own - the shape SH11 builds - because the poll reads the loop's
+  // global count (render-loop.ts `sources.size`) and a correct product may then clear the floor for its own reasons.
+  // What still carries the proof when it is inert: the staging by `walk` (it asserts the destination hotspot) and the
+  // destination-measured equality `again === gone`. Neither a false red nor a missed leak follows: a leaked source is
+  // registered again when the shot is staged again and outlives it again, so the destination's count grows and the
+  // equality reddens. The stated one-shot-leak limit (RULING 226 (h)) is unchanged and stays a recorded remainder.
   await expect
     .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the shot staged again on the way back' })
     .toBeGreaterThanOrEqual(1);

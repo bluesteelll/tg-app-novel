@@ -620,9 +620,10 @@ type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { r
  * leak check). `pending`: a rig was left out because a file it needs was not live at its build, so `syncAmbient`
  * builds it - and only it - when the file lands (r1 F0, r2 G2): a live rig's sprite and source are never destroyed
  * for another rig's wait. `tries`: the sync points that re-attempted it; `stuck`: given up, with one diagnostic
- * (r2 G2's bound for a file that never lands).
+ * (r2 G2's bound for a file that never lands). `live`: every file it needs was live at the previous sync point
+ * (SH9f), so the bound is re-armed once on that edge and a build that keeps throwing never loops.
  */
-type AmbientRigPart<T> = { readonly rig: AmbientRig; views: View<T>[]; offs: Array<() => void>; pending: boolean; tries: number; stuck: boolean };
+type AmbientRigPart<T> = { readonly rig: AmbientRig; views: View<T>[]; offs: Array<() => void>; pending: boolean; tries: number; stuck: boolean; live: boolean };
 type AmbientPart<T> = { readonly group: GroupRef; readonly rigs: readonly AmbientRig[]; readonly built: readonly AmbientRigPart<T>[] };
 /**
  * A loop prop's frames (SH9, 05a §5.7): the node in its anchor's `content`, one sprite per frame box of the prop's own
@@ -1414,7 +1415,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     try {
       for (const r of rigs) {
         const b = buildRig(group, r, scale, k, handleOf, want);
-        built.push({ rig: r, views: b.views, offs: b.offs, pending: b.pending, tries: 0, stuck: false });
+        built.push({ rig: r, views: b.views, offs: b.offs, pending: b.pending, tries: 0, stuck: false, live: false });
       }
     } catch (e) {
       for (const b of built) {
@@ -1464,6 +1465,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         const files = rigFiles(b.rig);
         const failed = files.some((file) => holds.get(holderOf(slotForFile(want, file)))?.get(file)?.failed === true);
         const own = landed !== undefined && files.includes(landed);
+        // SH9f: a rig the bound gave up is retried once its files are live again; `b.live` - the same predicate at
+        // the previous sync point - keeps a build that keeps throwing to ONE re-armed window, never one per sync.
+        const live = files.every((file) => handleOf(slotForFile(want, file)) !== undefined);
+        if (live && !failed && !b.live && b.stuck) {
+          b.stuck = false;
+          b.tries = 0;
+        }
+        b.live = live && !failed;
         if (failed || (!own && (b.stuck || b.tries >= AMBIENT_TRIES))) {
           if (!b.stuck) {
             b.stuck = true;
