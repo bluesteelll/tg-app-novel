@@ -798,7 +798,7 @@
   control declares its cue`, `client/src/cues/controls.test.ts:141`), and the frame marks follow (`puzzles: every type
   UI marks its parts`, `client/src/puzzles/ui/puzzle-types.svelte.test.ts:179`). Where this section or §8.1 says
   otherwise, or says nothing:
-  - `HOST_WAITS` has **nine** rows (`client/src/requests.test.ts:64-74`): GM3s's optional `LazyChunks.cueStage`
+  - `HOST_WAITS` has **nine** rows (`client/src/requests.test.ts:74-84`): GM3s's optional `LazyChunks.cueStage`
     `import()` is the ninth (RULINGS 233 Q1, §8.1 point 11 as restated).
   - PuzzleHost and ExploreView share one lazy chunk that holds `client/src/cues/root.ts` alone (RULINGS 233 Q2;
     explore-ui 9,721 -> 9,805 B br, the identity rule held). It costs one more serial request on a cold first linear
