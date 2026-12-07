@@ -5,6 +5,7 @@
 import { reconcile } from '../explore/reconcile.ts';
 import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { WorldState } from '../explore/state.ts';
+import { chapterStartWorld, rearmCarried } from '../mechanics/data/carry.ts';
 import { carryInto } from './carry.ts';
 import type { InkScalar, LoadedChapter, Result } from './catalog.ts';
 import { StoryRunner } from './runner.ts';
@@ -74,7 +75,7 @@ function reconciled(body: SaveBody, ch: LoadedChapter): World {
   }
   const knots = new Set(Object.keys(ch.meta.knots) as KnotName[]); // the keys of the decoded knot index
   const r = reconcile(ch.world, body.world, knots, body.worldVersion);
-  return { world: r.state, reset: r.reset, dropped: r.dropped };
+  return { world: rearmCarried(ch.world, r.state), reset: r.reset, dropped: r.dropped };
 }
 
 /** The saved checkpoint vars the chapter still declares (a VAR a story update removed is not written). */
@@ -96,7 +97,7 @@ function chapterStart(body: SaveBody, ch: LoadedChapter, assets: AssetIndex, pen
   if (!at.ok) {
     return { ok: false, error: { kind: 'runner', error: at.error } };
   }
-  const world: World = { world: EMPTY_WORLD_STATE, reset: null, dropped: [] };
+  const world: World = { world: chapterStartWorld(ch.world, body.chapterStart.items), reset: null, dropped: [] };
   return { ok: true, value: { level: 'chapter-start', pendingStart, storyUpdated, ...at.value, staging: EMPTY_SNAPSHOT, ...world } };
 }
 

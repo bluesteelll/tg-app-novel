@@ -9,7 +9,7 @@ import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { WorldState } from '../explore/state.ts';
 import { admitSection } from '../mechanics/rules/search.ts';
 import { decodeWorldPublic } from '../world/decode.ts';
-import type { WorldPublic } from '../world/types.ts';
+import type { ItemId, WorldPublic } from '../world/types.ts';
 import { assetIndex, decodeAssetCatalog, decodeChapterMeta } from './catalog.ts';
 import type { InkScalar, LoadedChapter, Result } from './catalog.ts';
 import { resume } from './resume.ts';
@@ -538,4 +538,68 @@ test('resume: a checkpoint var holding the empty string is restored, not reset t
   expect(r.level).toBe('checkpoint');
   expect(r.runner.readVars(['l_s'] as VarName[])).toEqual({ l_s: '' });
   r.runner.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM9r: the items a chapter start holds (engine plan §6.6)
+
+/** The yard world whose key is marked to carry out and whose top-level `inherits` names what a start of it holds. */
+function inheritWorld(version: string, inherits: readonly { id: string; required: boolean }[]): WorldPublic {
+  const text = (n: number) => ({ id: `ch1.yard.${n.toString().padStart(4, '0')}`, ru: 'Текст.' });
+  const raw = {
+    format: 1,
+    items: {
+      key: { name: text(1), desc: text(2), glyph: 'key', carry: true },
+      lamp: { name: text(6), desc: text(7), glyph: 'sun' },
+    },
+    docs: {},
+    puzzles: {},
+    sections: {
+      yard: { start: 'gate', bgm: null, rooms: { gate: { bg: 'cafe', title: text(3), onEnter: [], hotspots: [] } } },
+    },
+    inherits,
+    version,
+  };
+  const w = decodeWorldPublic(raw);
+  if (!w.ok) {
+    throw new Error(`invariant: the fixture world decodes: ${JSON.stringify(w.error)}`);
+  }
+  return w.value;
+}
+
+test('resume: a chapter-start resume starts with the carried and required items', () => {
+  const world = inheritWorld(V1, [
+    { id: 'key', required: true },
+    { id: 'lamp', required: false },
+  ]);
+  const v1 = chapter(STORY_V1, KNOTS, V1, { world });
+  // Written at the previous chapter's end carrying the lamp: the required key joins it, in `inherits` order.
+  const saved = body({ chapterStart: { carry: {}, items: ['lamp' as ItemId] }, checkpoint: null });
+  const r = resumed(resume(saved, v1, ASSETS));
+  expect(r.level).toBe('chapter-start');
+  expect(r.world.held).toEqual(['key', 'lamp']);
+  r.runner.dispose();
+  // Nothing carried: the required key alone, and a chapter without a world still starts empty.
+  const fresh = resumed(resume(body({ checkpoint: null }), v1, ASSETS));
+  expect(fresh.world.held).toEqual(['key']);
+  fresh.runner.dispose();
+  const none = resumed(resume(body({ checkpoint: null }), chapter(STORY_V1, KNOTS, V1), ASSETS));
+  expect(none.world).toBe(EMPTY_WORLD_STATE);
+  none.runner.dispose();
+});
+
+test('resume: a same-version save without a required item regains it', () => {
+  const world = inheritWorld(V1, [{ id: 'key', required: true }]);
+  const v1 = chapter(STORY_V1, KNOTS, V1, { world });
+  // The save predates the key's requirement and its world version is the current one, so reconcile keeps its state as
+  // it stands; the re-arm runs whatever the version (engine plan §6.6).
+  const saved = { ...playAndSave(v1, 2), worldVersion: V1 };
+  const r = resumed(resume(saved, v1, ASSETS));
+  expect(r.level).toBe('exact');
+  expect(r.world.held).toEqual(['key']);
+  r.runner.dispose();
+  // A spent key is not resurrected: the save is one that used it.
+  const spent = resumed(resume({ ...saved, world: { ...EMPTY_WORLD_STATE, used: ['key' as ItemId] } }, v1, ASSETS));
+  expect(spent.world.held).toEqual([]);
+  spent.runner.dispose();
 });
