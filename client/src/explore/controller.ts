@@ -18,6 +18,7 @@ import type { AssetId, BgId, PropId, SectionId } from '../story/staging.ts';
 import type { Unsubscribe } from '../telegram/index.ts';
 import type { DocView, ExploreViewStore, HotspotView, ItemView, LockView } from '../ui/explore-view.svelte.ts';
 import type { DocId, HotspotKey, ItemId, Lock, RoomId, WorldPublic, WorldText } from '../world/types.ts';
+import type { ShownText } from '../world/values.ts';
 import { hotspotKey, lockOf, own, worldIndex } from './reduce.ts';
 import type { ExploreEffect } from './reduce.ts';
 import { EMPTY_WORLD_STATE } from './state.ts';
@@ -95,6 +96,11 @@ export type ExploreControllerDeps = {
   view: ExploreViewStore;
   /** A world line in the UI language. */
   text: (t: WorldText) => string;
+  /**
+   * A world line as the values store shows it (GM6c4 C1): an item's description and a document's paragraphs render
+   * through it, so a value change re-renders them. Absent: the plain text, a `ShownText` with no runs.
+   */
+  shownText?: (t: WorldText) => ShownText;
   /** The Stage.svelte element: the box the scene's ResizeObserver sizes the canvas to, so the buttons and the canvas
    *  share one size (X10). */
   stageHost: HTMLElement;
@@ -124,6 +130,8 @@ const sizeOf = (host: HTMLElement): Size => ({ w: host.clientWidth, h: host.clie
 
 export function createExploreController(deps: ExploreControllerDeps): ExploreController {
   const { world, scene, view, text } = deps;
+  /** The values store's rendering of a world line, or the plain text when no store renders it (GM6c4 C1). */
+  const shownText = (t: WorldText): ShownText => deps.shownText?.(t) ?? { text: text(t) };
   const ix = worldIndex(world);
   let current: WorldState = EMPTY_WORLD_STATE;
   let stage = sizeOf(deps.stageHost);
@@ -297,12 +305,12 @@ export function createExploreController(deps: ExploreControllerDeps): ExploreCon
 
   const itemView = (id: ItemId): ItemView | null => {
     const item = Object.hasOwn(world.items, id) ? world.items[id] : undefined;
-    return item === undefined ? null : { id, name: text(item.name), desc: text(item.desc), glyph: item.glyph };
+    return item === undefined ? null : { id, name: text(item.name), desc: shownText(item.desc), glyph: item.glyph };
   };
 
   const docView = (id: DocId): DocView | null => {
     const doc = Object.hasOwn(world.docs, id) ? world.docs[id] : undefined;
-    return doc === undefined ? null : { id, title: text(doc.title), body: doc.body.map(text) };
+    return doc === undefined ? null : { id, title: text(doc.title), body: doc.body.map(shownText) };
   };
 
   /**

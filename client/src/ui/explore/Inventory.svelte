@@ -50,7 +50,8 @@
               <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[item.glyph]} /></svg>
               <span class="text">
                 <span class="name">{item.name}</span>
-                <span class="desc">{item.desc}</span>
+                <!-- One line: the runs' texts must concatenate to the description's own text. -->
+                <span class="desc">{#each item.desc.runs ?? [{ kind: 'text', text: item.desc.text }] as run, j (j)}{#if run.kind === 'value'}<span data-value>{run.text}</span>{:else}{run.text}{/if}{/each}</span>
               </span>
             </li>
           {/each}

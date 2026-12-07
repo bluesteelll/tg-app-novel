@@ -298,12 +298,15 @@ function harness(w: WorldPublic, o: { scene?: ExploreControllerDeps['scene']; ma
       log.push(`release ${tag}`);
     },
   };
+  const line = (t: WorldText): string => (lang.en ? `en ${t.ru}` : t.ru);
   const c = createExploreController({
     world: w,
     manifest: o.manifest ?? MANIFEST,
     scene: o.scene ?? logged,
     view,
-    text: (t: WorldText) => (lang.en ? `en ${t.ru}` : t.ru),
+    text: line,
+    // GM6c4 C1: the store's rendering of a world line; here the plain text, so the views' assertions compare it.
+    shownText: (t) => ({ text: line(t) }),
     stageHost: host as unknown as HTMLElement, // the controller reads only the two sizes and observes the element
   });
   c.onEffect((e) => {
@@ -1385,8 +1388,8 @@ test('controller: inventory and lock views follow the state', () => {
   // A taken take leaves the room's list in world order, as the reducer's actions do: no dead button over the prop.
   expect(h.view.hotspots.map((v) => v.key)).toEqual(['study.drawer', 'study.letter', 'study.to_hall']);
   h.c.dispatch(tap('study.letter'));
-  expect(h.view.items).toEqual([{ id: 'medal_sun', name: 'name medal_sun', desc: 'desc medal_sun', glyph: 'sun' }]);
-  expect(h.view.docs).toEqual([{ id: 'letter', title: 'title letter', body: ['p1 letter', 'p2 letter'] }]);
+  expect(h.view.items).toEqual([{ id: 'medal_sun', name: 'name medal_sun', desc: { text: 'desc medal_sun' }, glyph: 'sun' }]);
+  expect(h.view.docs).toEqual([{ id: 'letter', title: 'title letter', body: [{ text: 'p1 letter' }, { text: 'p2 letter' }] }]);
   // The gate: its slots are empty, so a tap opens the lock panel.
   h.c.dispatch(tap('study.to_hall'));
   h.c.dispatch(tap('hall.gate'));
@@ -1403,7 +1406,7 @@ test('controller: inventory and lock views follow the state', () => {
     key: 'hall.gate',
     title: 'exit gate',
     locked: 'locked',
-    slots: [{ id: 'medal_sun', name: 'name medal_sun', desc: 'desc medal_sun', glyph: 'sun' }, null, null],
+    slots: [{ id: 'medal_sun', name: 'name medal_sun', desc: { text: 'desc medal_sun' }, glyph: 'sun' }, null, null],
     refused: false,
   });
   expect(h.view.items).toEqual([]);
@@ -1413,7 +1416,7 @@ test('controller: inventory and lock views follow the state', () => {
   h.c.relabel();
   expect(h.effects.length).toBe(effects);
   expect(h.view.hotspots.map((v) => v.label)).toEqual(['en exit to_study', 'en exit to_cellar', 'en exit gate', 'en look inscription']);
-  expect(h.view.docs).toEqual([{ id: 'letter', title: 'en title letter', body: ['en p1 letter', 'en p2 letter'] }]);
+  expect(h.view.docs).toEqual([{ id: 'letter', title: 'en title letter', body: [{ text: 'en p1 letter' }, { text: 'en p2 letter' }] }]);
   expect([h.view.lock?.title, h.view.lock?.locked, h.view.lock?.slots[0]?.name]).toEqual(['en exit gate', 'en locked', 'en name medal_sun']);
   // A move leaves the lock behind: its panel closes.
   h.c.dispatch(tap('hall.to_study'));
