@@ -5966,17 +5966,26 @@ const TWO_PLANES_RIG: ShotRig = {
 const TWO_PLANES = shotsOf(TWO_PLANES_RIG);
 /** The depth node a bg label made. */
 const labelDepth = (s: { liveNodes(): Node[] }, key: string): Node | undefined => s.liveNodes().find((x) => x.role === 'node' && x.key === `label-depth:${key}`);
+/**
+ * The wide with a depth grid that steps across the plate's columns instead of its rows: the left six columns are the
+ * far half (0) and the right seven the near one (255). A label rect's centre at x = 540 sits exactly on column 6 of
+ * the grid's 13 and reads n = 1, while the same rect's origin at x = 420 lies in columns 4-5 and reads n = 0 - so the
+ * x of the depth read is observable here, which the row-stepped HALF_DEPTH grid cannot show.
+ */
+const STEP_DEPTH = gridOf((c, _r) => (c < 6 ? 0 : 255));
+const STEP_RIG: ShotRig = { ...wide().rig, depth: STEP_DEPTH };
+const STEP = shotsOf(STEP_RIG);
 
 test("executor: a bg label's depth node shifts by the grid depth at its rect centre", async () => {
   const d = drivenLoop(1_000);
-  const h = harness(S390, d.loop, DEPTH);
+  const h = harness(S390, d.loop, STEP);
   h.ex.setMotion(warpKit());
   await h.ex.apply([scene('lamp', 'cut'), labels('study', 'lamp', label('l1', SIGN, 'CODE'))], NOW);
   await flush();
   d.run(500);
   const c = warp.driveCenter(warp.DRIVE_SHOT, 500);
-  // The label's rect centre reads the plate's nearest half (n = 1): its own depth node takes (1 - g0) * n * c(t), in
-  // stage px, while the root's own depth node stays the identity.
+  // The label's rect centre (x = 540, column 6 of the grid's 13: the near half) reads n = 1: its own depth node takes
+  // (1 - g0) * n * c(t), in stage px, while the root's own depth node stays the identity.
   const depth = labelDepth(h, 'study:l1');
   expect(depth?.p.x).toBeCloseTo(0.6 * c[0], 9);
   expect(depth?.p.y).toBeCloseTo(0.6 * c[1], 9);
