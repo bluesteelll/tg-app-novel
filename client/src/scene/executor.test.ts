@@ -6295,6 +6295,44 @@ test('executor: a rig whose file failed to load is given up at its landing', asy
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// Lane SH9f: the collision shape's give-up. The ambient's file IS the shot's own awaited `sheet`, so no take ever
+// reports it through `landed`, and a rig the bound gave up on a FAILED take is lost for good while its file is live.
+// Liveness is re-derived from the hold itself, so the re-take that lands builds it.
+
+test('executor: a rig given up on a failed sheet take is built when the re-take lands', async () => {
+  const d = drivenLoop();
+  const FIGURED = shotRig([{ ...castMember('lamp', 'ally', ALLY_AT), figure: mem('sheet/lamp', [0, 0, 200, 120], [200, 520, 160, 200]) }]);
+  const RIGS: ReadonlyMap<BgId, ShotRig> = new Map([['lamp' as BgId, FIGURED]]);
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => RIGS, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const errors = spyErrors();
+  // The collision shape: the ambient's file is awaited by the batch under the shot's own `sheet`. That take fails, the
+  // rig is left pending, and `finish`'s no-id sync gives it up at once - observed inside this ONE batch.
+  h.failLoad('sheet/lamp');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  expect([errors.errors.length, adds.mock.calls.length], 'given up once inside the batch, with nothing registered').toEqual([1, 0]);
+  // The re-take: a face change on the same shot makes `faced` true, so the failed hold is deleted and `sheet` is
+  // taken again; the new take lands and `finish` syncs with NO id. A face batch with a timeline is not driven here, so
+  // the re-take batch is instant, as the executor's own re-take test does it.
+  h.mendLoad('sheet/lamp');
+  await h.ex.apply([face('ally', 'smile')], { instant: true });
+  await flush();
+  // The re-take batch registers the shot's motion group and its drive on its own (two sources, measured); the rig's
+  // own flicker source is the third, and its member is the only sprite drawn at the ambient member's frame.
+  expect(adds.mock.calls.length, 'the given-up rig registers its source once the re-take lands').toBe(3);
+  expect(h.live('bg').map((x) => x.tex?.url), 'the given-up rig draws its member once the re-take lands').toContain('/assets/sheet_lamp.avif#0,0,100,100');
+  expect(errors.errors.length, 'still one diagnostic').toBe(1);
+  errors.restore();
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Loop props (lane SH9, 05a §5.7): a prop whose manifest entry is a loop prop draws the frames of its own atlas,
 // stepped by one source, instead of the atlas whole; the source and the frames leave with the prop's view.
 
