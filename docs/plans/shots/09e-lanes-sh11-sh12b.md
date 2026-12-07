@@ -29,7 +29,7 @@ reads its shape in Node from the built manifest and `look` first and fails "fixt
 - **F16** ch1 `arrival` a005-a013 (`story/ch1/main.ink:17-29`) staged as a wide of the street (`street_wide`, the
   stranger and the ally) -> a stranger CU -> an ally CU -> the wide, with full(wide) + full(CU A) + full(CU B) >
   33,554,432 B, so the four-cut sequence crosses STEADY only if a resident `hope` is kept (the CUs on 1440 plates
-  where the placeholder sums fall short: 10.169 + 2 x 15.623 = 41.415 MiB at §5.9's rows; every `step-window` row of
+  where the placeholder sums fall short: 10.169 + 2 x 15.623 = 41.415 MiB at §5.9's rows [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048 (`CANONICAL_SIZE.bg`, `client/scripts/assets/placeholder.ts:22`), so the 1440 sums are out of use and SH11's plate arithmetic stands at 1080]; every `step-window` row of
   the sequence still fits: 25.792, 31.246).
   Rev. 7 (m1) pins the staging and states the shape by window class:
   - a005 on the wide; a006-a008 on CU A; **the choice on CU B** (the ally's reaction shot while the heroine decides);
@@ -85,7 +85,7 @@ reads its shape in Node from the built manifest and `look` first and fails "fixt
 `manor_gate_forced` and `manor_cellar_voice` their own opening cuts and `street`'s choice (`story/ch1/main.ink:115-123`)
 a distinct reply close-up per branch, and `build` must pass with them (A: `r:hall` 17.878 MiB, the choice at a CU
 13.657 MiB); the log quotes both rows. Rev. 5 (W2): each event's last step now carries its return to the room
-(a 1080 CU + the hall 29.265 MiB; a 1440 CU there fails at 32.185 and takes lever 2), and (rev. 6) the e2e full
+(a 1080 CU + the hall 29.265 MiB; a 1440 CU there fails at 32.185 and takes lever 2 [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048]), and (rev. 6) the e2e full
 includes the three moved tests above, each seen red by its re-applied mutation; the log quotes the return rows of
 both events and the three shape checks' sums.
 

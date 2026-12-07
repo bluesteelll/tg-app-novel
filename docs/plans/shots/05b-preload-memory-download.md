@@ -443,7 +443,7 @@ cut r1-r8, `sh5b-shot-entry/cut.md`; as of `f6487fc`; docs lane `docs-errata-19`
 **Inputs** (E unless noted; rev. 2 re-computes the sheets for the per-expression model of S3, the full small-face set
 of S30 and an ambient allowance):
 - plate 1080 x 2048 x 4 = 8,847,360 B (A) + WebP kept 340,000 B (E; AVIF 225 KB) = **8.762 MiB**;
-- plate 1440 x 2048 x 4 = 11,796,480 B (A) + WebP kept 453,000 B (E, 340 KB x 1440 / 1080) = **11.682 MiB** (m10);
+- plate 1440 x 2048 x 4 = 11,796,480 B (A) + WebP kept 453,000 B (E, 340 KB x 1440 / 1080) = **11.682 MiB** (m10) - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**: the plates stay at 1080 x 2048, the placeholder width (`CANONICAL_SIZE.bg`, `client/scripts/assets/placeholder.ts:22`), so this input is out of use; the former numbers stay visible for the record;
 - close-up sheet, rest + one expression `x`, both spoken in, 2 hair locks: rest set `half` 52,000 + `closed` 52,000 +
   `talk1`, `talk2` 2 x 19,800 + `accent` 32,000 = 175,600 px; `x`: layer 180,000 (a 400 x 450 face box) + its own
   `half`, `closed`, `talk1`, `talk2`, `accent` 175,600 = 355,600 px (the upper bound: `x` changes every box); hair
@@ -468,10 +468,16 @@ of S30 and an ambient allowance):
     OTS 410,000 B = **0.391**; wide 380,000 B = **0.362**; a CG at its file limit 450,000 B = 0.429; a room's shot
     ~590,000 B = ~0.563 (E: plate 340,000 + loop frames ~100,000 + props ~150,000).
 
+**WITHDRAWN 2026-12-07 (RULING 216 (a)(3)):** the owner ruled that the plates stay at 1080 x 2048, the placeholder
+width (`CANONICAL_SIZE.bg`, `client/scripts/assets/placeholder.ts:22`), so every row below that sums a 1440 plate is
+WITHDRAWN: the numbers stay visible for the record, but a withdrawn row is not a live budget row and no live row sums
+a 1440 plate. SH11's plate arithmetic stands at 1080 x 2048 (RULING 216 (c)), so RULING 215 (b)'s numbers stand
+unchanged. Changed by RULING 216 (as of `e49d3b4`; docs lane `docs-errata-r3`, group C).
+
 | Record (gate count) | MiB |
 |---|---|
 | CU shot (plate + sheet + ambient) | 8.762 + 3.441 + 0.5 = **12.703** |
-| CU shot on a 1440 plate | 11.682 + 3.441 + 0.5 = **15.623** |
+| CU shot on a 1440 plate | 11.682 + 3.441 + 0.5 = **15.623** - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 | OTS shot | 8.762 + 1.432 + 0.5 = **10.694** |
 | wide two-character shot | 8.762 + 0.907 + 0.5 = **10.169** |
 | room shot, no cast, one loop | 8.762 + 2.0 + 0.5 = 11.262, + props ~3.3 + labels 2.0 = **16.562** |
@@ -484,7 +490,7 @@ of S30 and an ambient allowance):
 | wide -> CU A | 10.169 + 12.703 = **22.872** | fits | CU B -> 35.575: refused (hope); it is CU A's D1 one line later, admitted after the wide's release |
 | CU A <-> CU B (shot / reverse shot) | **25.406** | fits | D2 = A (resident) |
 | OTS A <-> OTS B | **21.388** | fits | + wide 10.169 = 31.557: fits |
-| CU on a 1440 plate <-> CU (1080) | 15.623 + 12.703 = **28.326** | fits | - |
+| CU on a 1440 plate <-> CU (1080) | 15.623 + 12.703 = **28.326** | fits | **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 | (rev. 4, C1) choice at CU A, replies open on CU B and CU C | 12.703 + 2 x 0.477 = **13.657** (round 3: 38.109, failed) | fits | the first reply decodes ahead: 26.360 |
 | (rev. 4) choice at a wide, replies open on CU A and CU B | 10.169 + 0.954 = **11.123** (round 3: 35.575) | fits | one decodes ahead: 23.826 |
 | (rev. 4) choice at a wide, replies open on OTS A and OTS B | 10.169 + 0.782 = **10.951** | fits | both decode ahead: 32.339 -> one: 21.645 |
@@ -492,15 +498,15 @@ of S30 and an ambient allowance):
 | (rev. 4, W2) explore room `r:hall` of ch1: the `street` leave + two CU event openers | 16.562 + 0.362 + 0.954 = **17.878** | fits | EN's neighbour (`room-set`): + 11.262 = 29.140 |
 | (rev. 4) the critic's fixture: one room, three events with distinct CU openers + a scene-changing leave knot | 16.562 + 3 x 0.477 + 0.362 = **18.355** | fits | - |
 | (rev. 5, W2) inside a room event, CU A <-> CU B (gate row: EN's `room:*` set is outside every window) | **25.406** | fits | runtime (rev. 6-7: the hall's props held as event-room files) 38.527 + 12.703 = 51.230 at the first `need` -> (b) `room:study` 39.968 -> (d) the event room 25.406 (§5.8; round 5: 35.227 -> 47.930) |
-| (rev. 5, W2) an event's last step on CU B, the return to the hall certain at distance 1 | 12.703 + 16.562 = **29.265** | fits | with the last line on a 1440 CU: 15.623 + 16.562 = **32.185**, **fails**: lever 2 (a 1080 plate) -> 29.265 |
+| (rev. 5, W2) an event's last step on CU B, the return to the hall certain at distance 1 | 12.703 + 16.562 = **29.265** | fits | with the last line on a 1440 CU: 15.623 + 16.562 = **32.185**, **fails**: lever 2 (a 1080 plate) -> 29.265 - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**: the 1440 branch is out of use, so the row stands at 29.265 |
 | (rev. 5, W2) the event's opening dissolve on Desktop (target 9.0 MiB at batch start, the hall still on stage) | 41.843 + 9.0 = 50.843 > 48: the reservation evicts preload holders first (`room:study` 11.262, the other warm holders 0.839) -> **38.742** | <= 48 HARD | phone (5.02 MiB target): 46.863, no eviction needed |
 | (rev. 6, W1) an ending knot's step before its closing wide, the next chapter's opening wide held under `next:ch2` (gate row: `next:*` is outside every window) | 12.703 + 10.169 = **22.872** | fits | runtime 22.872 + 10.169 = 33.041 at the wide's `need` -> step 6 (c) evicts `next:ch2` -> 22.872; with both opening shots held, 48.278 -> 25.406; the handover enters at the half tier (S23) |
 | (rev. 6, W2; rev. 7, W2: ch1's case) an `onEnter` event's first cut, the cellar's files held by the window's `eventRoom` alone (`room:cellar` refused at the hall), `room:hall` resident, a face change due | 12.703 + 1.633 = **14.336** | fits | runtime 38.527 + 1.633 = 40.160 -> (b) evicts `room:hall` -> 28.898, the cellar kept (it goes only at (d)); with `room:cellar` holding records (rooms that fit) 35.227 + 1.633 = 36.860 -> 25.598, the same order |
 | (rev. 7, W1) the handover's first window, `next:ch4` landed (`k:lamp`'s `need`) | 10.169 + 12.703 = **22.872** | fits | runtime: the same records, joined at the swap (step 1b), then `next:ch4` released (1c): 22.872, nothing fetched (round 6: the CU's records ended before the swap and were re-fetched) |
-| (rev. 5, m1) a 1440 CU after any number of face changes | 15.623 (+ 1.633 while the next expression is due) | fits | round 4 without a release point: 15.623 + 4 x 1.633 = 22.155 after four, 34.858 with its reverse CU |
+| (rev. 5, m1) a 1440 CU after any number of face changes | 15.623 (+ 1.633 while the next expression is due) | fits | round 4 without a release point: 15.623 + 4 x 1.633 = 22.155 after four, 34.858 with its reverse CU - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 | (rev. 4, W4) CU A <-> CU B, any number of expressions per side: a step whose next appearance is A's next face | 12.703 + 1.633 = **14.336** | fits | the cut: 25.406 as above |
 | (rev. 4) a linear step under a CG whose dismissal shares the next cut's batch: CG + CU A + CU B | 8.762 + 12.703 + 12.703 = **34.168** | **fails**: lever 1 (dismiss the CG one line earlier) -> 25.406 | - |
-| (rev. 4) a story step in a room's shot (props, labels) whose next cut is a 1440 CU | 16.562 + 15.623 = **32.185** | **fails**: lever 2 (that CU on a 1080 plate) -> 29.265; or lever 1 (cut from a non-room shot) | - |
+| (rev. 4) a story step in a room's shot (props, labels) whose next cut is a 1440 CU | 16.562 + 15.623 = **32.185** | **fails**: lever 2 (that CU on a 1080 plate) -> 29.265; or lever 1 (cut from a non-room shot) | **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 | (rev. 3, C1) entry into a CU at the half tier, then the upgrade | preview 3.19 -> full 12.703, peak 15.893 before the window | fits | the window after the upgrade |
 | during a dissolve (phone): the window <= 32 + target 780 x 1688 x 4 = 5,266,560 B (5.02 MiB); the old records already released (S14) | <= 37.0 | <= 48 HARD, the transient <= 16 band | - |
 | during a dissolve (Desktop, capped 1152 x 2048) 9.0 MiB | <= 41.0 | <= 48 | - |
@@ -513,7 +519,9 @@ printed in the row's note with the failing step key, in order):
    reach the close-up from a non-room shot of the scene (the room's props and labels leave a step earlier). It acts on
    `cur` at the step whose certain term is due (CG case: 34.168 -> 25.406).
 2. **Draw the larger shot on a 1080 plate** instead of 1440 (−2.920 MiB decoded; the frame, the angle and every face
-   state stay; the cost is pan slack: 495 -> 135 source px, S11).
+   state stay; the cost is pan slack: 495 -> 135 source px, S11). **WITHDRAWN 2026-12-07 (RULING 216 (a)(3)):** the
+   plates are 1080 x 2048, so the 1440 alternative this lever offers is out of use; the former text stays visible for the
+   record.
 3. (possible files) none is needed in practice: an opener costs its kept bytes (CU 0.477 MiB), so a room fails on
    its openers only past 32 distinct CU openers and a choice at a CU past 40 (A: (32 - 16.562) / 0.477 = 32.4;
    (32 - 12.703) / 0.477 = 40.5).
@@ -586,7 +594,7 @@ Orchestrator question QO3.
 
 **First load** (rev. 3, C1): ch1 today 307.5 KB with 19.5 KB of first-knot images (MEASURED, S4 :178). With real art
 the first line awaits the first step's half-tier files: 288.0 + <= ~151 (a 1440 close-up at the half tier, the worst
-median) + manifest growth ~11 = **<= ~450 KB** of 800 KB (A on E). Rev. 4: 288.0 + ~147 (the face file in effect
+median [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048, so this term is out of use]) + manifest growth ~11 = **<= ~450 KB** of 800 KB (A on E). Rev. 4: 288.0 + ~147 (the face file in effect
 replaces the whole sheet) + ~16 (manifest growth with the face and talk entries and the `r:` windows) = **~451 KB**. The `first-load` row counts the first step's
 half-tier images (SH3b).
 
@@ -616,15 +624,15 @@ Entry values at the medians (A on E: half = 0.375 x full; chapter files at their
 | Entry | Full tier (round 2's row) | Half tier + chapter files (this row) | vs 279,000 B |
 |---|---|---|---|
 | CU (1080 plate 225,000 + CU sheet 103,445) | 328,445: failed 299,000 | 123,167 + 74,000 = **197,167** | passes, 81,833 left |
-| CU on a 1440 plate (300,000 + 103,445) | 403,445 | 151,292 + 74,000 = **225,292** | passes, 53,708 left |
+| CU on a 1440 plate (300,000 + 103,445) | 403,445 | 151,292 + 74,000 = **225,292** | passes, 53,708 left - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 | OTS (225,000 + 42,950) | 267,950 | 100,481 + 74,000 = **174,481** | passes |
 | a CG step (a CG <= 300,000) | 300,000 | 112,500 + 74,000 = **186,500** | passes |
-| 1440 shot at both file limits (400,000 + 200,000) | 600,000 | 225,000 + 74,000 = **299,000** | fails by 20,000: lever `q` |
+| 1440 shot at both file limits (400,000 + 200,000) | 600,000 | 225,000 + 74,000 = **299,000** | fails by 20,000: lever `q` - **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**, not a live row |
 
 Rev. 4 (§2.6): the entry awaits the plate, the sheet and the face files in effect (talk files are motion and are not
 awaited), and the manifest carries ~55 more entries (+~5,000 B with the `r:` windows, so the chapter files are
 ~79,000 B). Recomputed (A, half = 0.375 x full): CU (225,000 + 48,907 + 43,608 = 317,515 -> 119,068) + 79,000 =
-**198,068**; 1440 CU (392,515 -> 147,193) + 79,000 = **226,193**; OTS (225,000 + 23,316 + 15,699 = 264,015 -> 99,006)
+**198,068**; 1440 CU (392,515 -> 147,193) + 79,000 = **226,193** [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048]; OTS (225,000 + 23,316 + 15,699 = 264,015 -> 99,006)
 + 79,000 = **178,006**; CG 112,500 + 79,000 = **191,500**. Every verdict above stands; TTFL at the limit is unchanged
 (5,996 ms).
 
@@ -636,11 +644,11 @@ awaited), and the manifest carries ~55 more entries (+~5,000 B with the `r:` win
   `shot.json` `q` (default 50, floor 40) for that shot, both tiers; the chapter's own files (they already have their
   rows). OQ15 states the cost of the soft picture and the alternative.
 - What the half tier costs the player (A): the first line shows over a half-resolution picture until the upgrade
-  lands: a 1080 CU's full files are 328 KB = 1.64 s + one RTT ~1.8 s on the e2e link; a 1440 CU 2.17 s ~2.2 s; on a
+  lands: a 1080 CU's full files are 328 KB = 1.64 s + one RTT ~1.8 s on the e2e link; a 1440 CU 2.17 s ~2.2 s [withdrawn 2026-12-07 (RULING 216 (a)(3))]; on a
   2 MB/s link (E) ~0.3 s. LOW phones see no change (their session tier is half). Rev. 4 (W1): the first cut's half
   files share the link from the swap point (§5.8 entry step 4), so the soft picture lasts **~2.3 s** for a 1080 CU
-  (~2.7 s for a 1440 CU: 147,193 + (392,515 - 147,193) at the two-stream model, A) and the first cut is resident at
+  (~2.7 s for a 1440 CU: 147,193 + (392,515 - 147,193) at the two-stream model, A) [withdrawn 2026-12-07 (RULING 216 (a)(3))] and the first cut is resident at
   the half tier **~1.3 s** after the first line and sharp at **~4.1 s**; on a 2 MB/s link with a 50 ms RTT (E)
   ~0.27 s, ~0.17 s and ~0.48 s. **Rev. 5 (m6), one RTT per file (supersedes the rev. 4 times):** soft picture
-  **~2.6 s** for a 1080 CU (~3.0 s for a 1440 CU: + 75,000 B of plate at 200,000 B/s, A), first cut at the half tier
+  **~2.6 s** for a 1080 CU (~3.0 s for a 1440 CU: + 75,000 B of plate at 200,000 B/s, A) [withdrawn 2026-12-07 (RULING 216 (a)(3))], first cut at the half tier
   **~1.2 s**, sharp **~4.7 s**; on the 2 MB/s link ~0.37, ~0.15 and ~0.68 s (R5.4).
