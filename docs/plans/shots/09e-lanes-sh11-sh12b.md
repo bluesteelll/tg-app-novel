@@ -17,7 +17,11 @@ ledger rows F16-F18), and the restage commits create those shapes.
   W5; front planes in rooms)
 
 `client/e2e/perf.spec.ts` is not in the lock: it names no `char/*` id; its context-loss check samples a lit backdrop
-pixel at 12 % of the stage height (`perf.spec.ts:210-215`), which any shot plate satisfies.
+pixel at 12 % of the stage height (`perf.spec.ts:313-365`; the pixel sample at `:324`, the lit assertion at `:326-327`),
+which any shot plate satisfies. **Citation erratum 2026-12-07 (RULING 213 (g), applied by docs lane `docs-errata-r3`):**
+the former citation `perf.spec.ts:210-215` pointed at the G2 first-knot / upgrade timing log, not at the context-loss
+check, which is the test at `:313`; the former text above stays as the record. Changed by RULING 216 (as of `e49d3b4`;
+docs lane `docs-errata-r3`, group D).
 
 **Red-first:**
 - `scene: an unrestored context loss rebuilds the shot`, re-pointed from the ally sprite (`memory.spec.ts:31-36`) to
@@ -29,7 +33,7 @@ reads its shape in Node from the built manifest and `look` first and fails "fixt
 - **F16** ch1 `arrival` a005-a013 (`story/ch1/main.ink:17-29`) staged as a wide of the street (`street_wide`, the
   stranger and the ally) -> a stranger CU -> an ally CU -> the wide, with full(wide) + full(CU A) + full(CU B) >
   33,554,432 B, so the four-cut sequence crosses STEADY only if a resident `hope` is kept (the CUs on 1440 plates
-  where the placeholder sums fall short: 10.169 + 2 x 15.623 = 41.415 MiB at §5.9's rows; every `step-window` row of
+  where the placeholder sums fall short: 10.169 + 2 x 15.623 = 41.415 MiB at §5.9's rows [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048 (`CANONICAL_SIZE.bg`, `client/scripts/assets/placeholder.ts:22`), so the 1440 sums are out of use and SH11's plate arithmetic stands at 1080]; every `step-window` row of
   the sequence still fits: 25.792, 31.246).
   Rev. 7 (m1) pins the staging and states the shape by window class:
   - a005 on the wide; a006-a008 on CU A; **the choice on CU B** (the ally's reaction shot while the heroine decides);
@@ -85,7 +89,7 @@ reads its shape in Node from the built manifest and `look` first and fails "fixt
 `manor_gate_forced` and `manor_cellar_voice` their own opening cuts and `street`'s choice (`story/ch1/main.ink:115-123`)
 a distinct reply close-up per branch, and `build` must pass with them (A: `r:hall` 17.878 MiB, the choice at a CU
 13.657 MiB); the log quotes both rows. Rev. 5 (W2): each event's last step now carries its return to the room
-(a 1080 CU + the hall 29.265 MiB; a 1440 CU there fails at 32.185 and takes lever 2), and (rev. 6) the e2e full
+(a 1080 CU + the hall 29.265 MiB; a 1440 CU there fails at 32.185 and takes lever 2 [withdrawn 2026-12-07 (RULING 216 (a)(3))]: the plates are 1080 x 2048]), and (rev. 6) the e2e full
 includes the three moved tests above, each seen red by its re-applied mutation; the log quotes the return rows of
 both events and the three shape checks' sums.
 

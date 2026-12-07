@@ -10,7 +10,7 @@
 | sheet dims / file; loop prop atlas | 2048 px; 200 / 300 KB | SH3b | its fixture |
 | (rev. 4) face / talk file | 2048 px; 120 / 180 KB; 30 / 45 KB | SH3b | its fixture |
 | (rev. 4, W3) scan-dist: own derivation, owed fingerprints, the `dist/` whitelist of shot files | 0 findings | SH3a | M-SH3y (inside the asset tool), M-SH3f |
-| plate dims; plate file (rev. 2: scaled by width) | h 2048, w 1080-1440 even; room 1080 x 2048; 300 / 450 KB x w / 1080 | SH3a / SH3b | M-SH3k; the 1440 fixture |
+| plate dims; plate file (rev. 2: scaled by width) | h 2048, w 1080-1440 even; room 1080 x 2048; 300 / 450 KB x w / 1080 - the 1440 width is **WITHDRAWN 2026-12-07 (RULING 216 (a)(3))**: the plates stay at 1080 x 2048 (`CANONICAL_SIZE.bg`, `client/scripts/assets/placeholder.ts:22`); the gate's own width range (1080 to 1440, `client/scripts/budget.ts:348`) is unchanged | SH3a / SH3b | M-SH3k; the 1440 fixture - **withdrawn 2026-12-07 (RULING 216 (a)(3))**, not a live red |
 | `scene-motion chunk (br)` (rev. 2, W6) | 8,000 B; root outside the engine closure | SH3b (row), SH7 (root) | M-SH3m, M-SH7d |
 | `JS before the first line (br)` (rev. 2: the ledger below, quoted per lane) | 270,000 B (`budget.ts:108`) | existing | existing |
 | `transfer <ch>` | 6,000,000 B (OQ5: 12,000,000) | existing | - |
