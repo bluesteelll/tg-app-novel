@@ -20,7 +20,7 @@ import { createGpuLedger } from './flatten.ts';
 import type { GpuLedger } from './flatten.ts';
 import { halfFits, renderResolution, stageBound, tierFor } from './layout.ts';
 import type { PerfClass } from './layout.ts';
-import { createImageLoader, probeAvif } from './loader.ts';
+import { createImageLoader, createLabelLoader, probeAvif } from './loader.ts';
 import type { MotionKit } from './motion/animator.ts';
 import type { ShotMotionKit } from './motion/index.ts';
 import { SKIP_PIXI_ENV } from './pixi-env.ts';
@@ -974,6 +974,8 @@ export function createSceneController(): SceneController {
       const tier = tierFor(o.perfClass, stageBound(screenSize(), { w: host.clientWidth, h: host.clientHeight }), resolution);
       const registry = createAssetRegistry<Texture>({
         hold: createImageLoader({ fetchAsset: o.fetchAsset, upload }),
+        // GM6d2: the production registry draws a label's texture; without it the scene has no label loader at all.
+        generate: createLabelLoader(upload),
         variant: avif ? 'avif' : 'webp',
         tier,
         frames: pixiFrames({ Texture, Rectangle }),
