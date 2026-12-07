@@ -181,8 +181,8 @@ export function stackOf(prev: readonly ToastSlot[], next: readonly ToastEntry[],
   launch (engine.md §12 owns those rows, m9). Never beside a lane holding `app/yields.ts`, those files, or
   `story/ch1/world.json`. **Reconcile P2 (shots I-2, I-16, I-18):** SH9 follows this lane on `explore/controller.ts`
   (its one-hunk `shotImages` change after the chain's last holder, GM6c4); this lane's `story/ch1/world.json` edit
-  touches only `drawer` and the diary / hint texts and never `gate`, its `"closeup": null` (`story/ch1/world.json:43`)
-  or its `onFail` `manor_gate_forced` (`:89`), so the room event SH11's e2e needs stays reachable (a cut check: the
+  touches only `drawer` and the diary / hint texts and never `gate`, its `"closeup": null` (`story/ch1/world.json:49`)
+  or its `onFail` `manor_gate_forced` (`:97`; Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group E)), so the room event SH11's e2e needs stays reachable (a cut check: the
   diff names neither).
 - **Lock (14):** `client/src/explore/controller.ts` (the `shown` dep: doc body, item desc), `client/src/explore/controller.test.ts`,
   `client/src/ui/explore-view.svelte.ts` (`DocView.body: readonly ShownText[]`, `ItemView.desc: ShownText`),
