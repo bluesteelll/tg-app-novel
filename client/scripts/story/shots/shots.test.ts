@@ -1760,6 +1760,58 @@ test('shots: a talk file is listed only where its character speaks in that expre
   expect(held.filter((a) => a.startsWith('talk/'))).toEqual([]);
 });
 
+/** `usageOf` over an explicit catalog (a fixture that differs from the committed one). */
+function usageWith(catalog: AssetCatalog, chs: ReadonlyArray<readonly [ChapterId, readonly string[], KernelWorld?]>, list: ShotList): ShotUsage {
+  const eff = effectiveCatalog(catalog, list);
+  const worlds = chs.flatMap(([, , w]) => (w === undefined ? [] : [w]));
+  const shots = effectiveShots(eff, list, worlds);
+  const chapters = chs.map(([id, body, w]) => {
+    const { flow, built } = flowOf(body, eff, w, id);
+    return { id, flow, world: w ?? null, rooms: w === undefined ? new Map() : roomEvents(w, sectionsOf(built.graph), new Map()) };
+  });
+  return shotUsage(chapters, shots);
+}
+
+/**
+ * The committed catalog with `bg.<id>.placeholder.ambient`; the committed catalog itself where the decoder refuses that
+ * key, so a red in the sheet rule is the rule's and never the catalog's.
+ */
+function catalogWithAmbient(id: string, kinds: readonly string[]): AssetCatalog {
+  const raw = readRepoJson('assets/catalog.json') as Record<string, unknown> & { bg: Record<string, { placeholder: Record<string, unknown> }> };
+  const own = raw.bg[id];
+  const listed = { ...raw, bg: { ...raw.bg, [id]: { ...own, placeholder: { ...own?.placeholder, ambient: kinds } } } };
+  for (const candidate of [listed, raw]) {
+    const r = decodeAssetCatalog(candidate);
+    if (r.ok) {
+      return r.value;
+    }
+  }
+  throw new Error('invariant: the committed catalog decodes');
+}
+
+const CH4: ChapterId = 'ch4' as ChapterId; // the paid fixture chapter
+
+test('shots: an ambient-only shot lists its sheet', () => {
+  // SH9 (shots §5.7): a shot with no cast whose catalog bg lists an ambient kind needs its sheet file, or the asset
+  // tool refuses the file its rig's ambient member names and tiers it unused.
+  const list = shotList({ locs: [{ id: 'lamp_room', light: null }], shots: [] });
+  const u = usageWith(catalogWithAmbient('lighthouse', ['flicker']), [[CH1, ['-> k', '=== k ===', '# scene: lighthouse', 'Маяк. #id:ch1.k.a001', '-> END']]], list);
+  const ch = chapterOf(u, CH1);
+  expect(ch.shots['lighthouse' as BgId]?.cast).toEqual({}); // cast-less: the sheet can only come from the ambient
+  expect(ch.assets).toEqual(['bg/lighthouse', 'sheet/lighthouse']);
+});
+
+test('shots: a cast-less shot with no ambient of its own lists no sheet in a paid chapter', () => {
+  // Principle 0: the sheet rule is keyed on the shot's OWN ambient list. A paid chapter shows a declared cast-less shot
+  // whose bg is an implied placeholder with no ambient, while the catalog lists one on `lighthouse`: this chapter must
+  // gain no sheet id. Keying the rule on "cast-less" or on "the catalog has an ambient anywhere" would list one here.
+  const list = shotList({ locs: [{ id: 'lamp_room', light: null }], shots: [{ id: 'lamp_lens_insert', loc: 'lamp_room', frame: 'insert', cast: [] }] });
+  const u = usageWith(catalogWithAmbient('lighthouse', ['flicker']), [[CH4, ['-> k', '=== k ===', '# scene: lamp_lens_insert', 'Линза. #id:ch4.k.a001', '-> END']]], list);
+  const ch = chapterOf(u, CH4);
+  expect(ch.shots['lamp_lens_insert' as BgId]?.cast).toEqual({});
+  expect(ch.assets).toEqual(['bg/lamp_lens_insert']);
+});
+
 test('shots: a shot-file id that names no shot, cast member or expression of its need is refused', () => {
   expect(parseShotFileId('bg/cafe_wide')).toEqual({ ns: 'bg', shot: 'cafe_wide' });
   expect(parseShotFileId('sheet/cafe_wide')).toEqual({ ns: 'sheet', shot: 'cafe_wide' });

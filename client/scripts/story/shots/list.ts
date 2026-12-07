@@ -2,7 +2,7 @@
 // effective catalog (a declared shot without a catalog bg gets an implied placeholder, so `parseTags` accepts it) and
 // the effective shots (a catalog bg the list does not declare is an implied cast-less shot, `frame: room` where a world
 // room names it). Pure, no node:*: the story tool reads the file and hands the parsed JSON in.
-import type { AssetCatalog, Result } from '../../../src/story/catalog.ts';
+import type { AmbientKind, AssetCatalog, Result } from '../../../src/story/catalog.ts';
 import type { BgId, CharId, ExprId } from '../../../src/story/staging.ts';
 import type { WorldPublicBody } from '../../../src/world/types.ts';
 
@@ -23,8 +23,12 @@ export type Shot = { readonly id: BgId; readonly loc: LocId; readonly frame: Fra
 /** A location with its light note (the owner's art direction; null until written). */
 export type Loc = { readonly id: LocId; readonly light: string | null };
 export type ShotList = { readonly locs: readonly Loc[]; readonly shots: readonly Shot[] };
-/** A shot of the effective list: declared in story/shots.json, or implied by a catalog bg the list lacks (cast-less). */
-export type EffectiveShot = Shot & { readonly declared: boolean };
+/**
+ * A shot of the effective list: declared in story/shots.json, or implied by a catalog bg the list lacks (cast-less).
+ * `ambient`: the ambient kinds the shot's OWN catalog bg lists (shots §5.7), set only where that list is not empty, so
+ * a catalog without ambient keeps the shape it had.
+ */
+export type EffectiveShot = Shot & { readonly declared: boolean; readonly ambient?: readonly AmbientKind[] };
 
 const ID_RE = /^[a-z][a-z0-9_]*$/;
 
@@ -240,12 +244,17 @@ function roomBgs(worlds: readonly WorldPublicBody[]): Set<string> {
  * `loc` is its id (§2.4, W `shot/undeclared` when used).
  */
 export function effectiveShots(catalog: AssetCatalog, list: ShotList, worlds: readonly WorldPublicBody[]): ReadonlyMap<BgId, EffectiveShot> {
-  const out = new Map<BgId, EffectiveShot>(list.shots.map((s) => [s.id, { ...s, declared: true }]));
+  const withAmbient = (shot: EffectiveShot): EffectiveShot => {
+    const bg = Object.hasOwn(catalog.bg, shot.id) ? catalog.bg[shot.id] : undefined;
+    const ambient = bg !== undefined && 'placeholder' in bg ? bg.placeholder.ambient : undefined;
+    return ambient === undefined || ambient.length === 0 ? shot : { ...shot, ambient };
+  };
+  const out = new Map<BgId, EffectiveShot>(list.shots.map((s) => [s.id, withAmbient({ ...s, declared: true })]));
   const rooms = roomBgs(worlds);
   for (const id of Object.keys(catalog.bg) as BgId[]) {
     // keys of the decoded catalog
     if (!out.has(id)) {
-      out.set(id, { id, loc: id as string as LocId, frame: rooms.has(id) ? 'room' : 'wide', cast: [], declared: false });
+      out.set(id, withAmbient({ id, loc: id as string as LocId, frame: rooms.has(id) ? 'room' : 'wide', cast: [], declared: false }));
     }
   }
   return out;
