@@ -6,13 +6,14 @@ import type { CueEvent } from '../cues/types.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
-import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
+import type { AmbientRig, Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
 import { SHIMMER_MS, createExecutor } from './executor.ts';
 import type { ExecutorDeps, GroupRef, LabelPlacement, LabelsCommand, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, patchPlan } from './flatten.ts';
+import * as ambient from './motion/ambient.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
 import * as hair from './motion/hair-mesh.ts';
@@ -6132,6 +6133,30 @@ test("executor: a labels command for another room fades the old room's labels", 
   expect(h.ex.stats().labels).toBe(1);
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// A shot's ambient (lane SH9, 05a §5.7): its sources are registered on the backdrop while the shot is up and leave with
+// it, so `ambientSources` is the leak check. A legacy chapter has no motion group and no drive, so its baseline is 0.
+
+test("executor: a shot's ambient sources leave with the shot", async () => {
+  const d = drivenLoop();
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // Up: the flicker is on the loop while the shot is on stage.
+  expect(d.loop.stats().ambientSources).toBeGreaterThan(0);
+  // Gone: the shot leaves and its source goes with it (M-SH9a).
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(0);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
 
 
 

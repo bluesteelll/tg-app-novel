@@ -8,7 +8,7 @@ import type { Box, CastRig, Member, MotionSet, ShotRig } from '../story/shots.ts
 import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../story/staging.ts';
 import type { SceneSnapshot } from './executor.ts';
 import { backdropPlacement } from './layout.ts';
-import { camFraming, chapterRigs, driveWorld, faceLayers, overscan, restFraming, shotSlots, slack, zoomRange } from './shot-view.ts';
+import { camFraming, chapterAmbient, chapterRigs, driveWorld, faceLayers, overscan, restFraming, shotSlots, slack, zoomRange } from './shot-view.ts';
 import type { StageXform } from './shot-view.ts';
 
 // Fixture rigs as the manifest decoder types them; the brands are earned by the decoder in production.
@@ -231,6 +231,38 @@ test('shot-view: a chapter whose shots have no cast has no rigs', () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const bad = manifest({ shot: { w: 1080 } });
   expect(chapterRigs(bad)).toBe(null);
+  expect(chapterRigs(bad)).toBe(null);
+  expect(errors).toHaveBeenCalledTimes(1);
+  errors.mockRestore();
+});
+
+test("shot-view: a chapter's ambient rigs are read without its cast", () => {
+  const B64 = (bytes: number): string => 'A'.repeat(Math.ceil(bytes / 3) * 4);
+  const flicker = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const raw = (cast: ShotRig['cast'], ambient: readonly unknown[]): unknown => ({
+    lamp: {
+      ...rig('wide', cast),
+      depth: B64(13 * 24),
+      ambient,
+      cast: cast.map((m) => ({ ...m, plateau: B64(Math.ceil((25 * 47) / 8)), plateauCoarse: B64(Math.ceil((13 * 24) / 8)) })),
+    },
+  });
+  const manifest = (shots: unknown): AssetManifest => ({ chapterId: 'ch1' as ChapterId, assets: {}, ...(shots === undefined ? {} : { shots }) });
+  // ch3's case: every shot is cast-less, so the chapter is legacy for `chapterRigs` and still has its ambient.
+  const m = manifest(raw([], [flicker]));
+  expect(chapterRigs(m)).toBe(null);
+  expect([...chapterAmbient(m).keys()]).toEqual(['lamp']);
+  expect(chapterAmbient(m).get('lamp' as BgId)).toEqual([flicker]);
+  // A bg whose own list is empty is not named, and a manifest without shots names nothing.
+  expect(chapterAmbient(manifest(raw([], []))).size).toBe(0);
+  expect(chapterAmbient(manifest(undefined)).size).toBe(0);
+  // A cast chapter answers from the decode `chapterRigs` memoises.
+  const casted = manifest(raw([faceMember('lamp', 'ally', [480, 520, 160, 200])], [flicker]));
+  expect([...chapterAmbient(casted).keys()]).toEqual(['lamp']);
+  // Shots that do not decode: `chapterRigs` logs them once and the ambient is empty.
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const bad = manifest({ lamp: { w: 1080 } });
+  expect(chapterAmbient(bad).size).toBe(0);
   expect(chapterRigs(bad)).toBe(null);
   expect(errors).toHaveBeenCalledTimes(1);
   errors.mockRestore();

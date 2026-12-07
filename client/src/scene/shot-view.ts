@@ -6,6 +6,7 @@ import type { Size } from '../geom/cover.ts';
 import type { AssetManifest } from '../story/catalog.ts';
 import { decodeShotRigs } from '../story/shots.ts';
 import type { Box, FaceRig, ShotRig } from '../story/shots.ts';
+import type { AmbientRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CamTarget, CharId, ExprId } from '../story/staging.ts';
 import type { SceneSnapshot } from './executor.ts';
 
@@ -275,4 +276,30 @@ export function chapterRigs(m: AssetManifest): ReadonlyMap<BgId, ShotRig> | null
   }
   decoded.set(m, rigs);
   return rigs;
+}
+
+/** The chapter's rigs as decoded, a decode failure read as none: `chapterRigs` logs it once and this never does. */
+function decodedRigs(m: AssetManifest): ReadonlyMap<BgId, ShotRig> | null {
+  if (m.shots === undefined) {
+    return null;
+  }
+  const r = decodeShotRigs(m.shots);
+  return r.ok ? r.value : null;
+}
+
+/**
+ * A chapter's ambient rigs by bg (SH9, 05a §5.7): only the bgs whose rig's own `ambient` list is non-empty, whether or
+ * not the chapter has a cast rig - a chapter whose every shot is cast-less is legacy for `chapterRigs` and still has
+ * ambient. It reads `chapterRigs`'s memo, so a manifest whose shots do not decode is logged exactly once; the cast-less
+ * case is decoded here without a second log.
+ */
+export function chapterAmbient(m: AssetManifest): ReadonlyMap<BgId, readonly AmbientRig[]> {
+  const rigs = chapterRigs(m) ?? decodedRigs(m);
+  const out = new Map<BgId, readonly AmbientRig[]>();
+  for (const [bg, rig] of rigs ?? []) {
+    if (rig.ambient.length > 0) {
+      out.set(bg, rig.ambient);
+    }
+  }
+  return out;
 }

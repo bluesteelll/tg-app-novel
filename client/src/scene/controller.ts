@@ -11,7 +11,7 @@ import type { ApplicationOptions, ImageSource } from 'pixi.js';
 import type { CueBus } from '../cues/bus.ts';
 import type { Size } from '../geom/cover.ts';
 import type { AssetManifest, FetchAsset, Result, SizeTier } from '../story/catalog.ts';
-import type { ShotRig } from '../story/shots.ts';
+import type { AmbientRig, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CharId, PropId } from '../story/staging.ts';
 import { createExecutor, gsapTicker, pauseAll, resumeAll } from './executor.ts';
 import type { Executor, GroupRef, Layer, SceneSnapshot, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
@@ -31,7 +31,7 @@ import { AMBIENT_FPS, createRenderLoop } from './render-loop.ts';
 import type { CoverReason, RenderLoop } from './render-loop.ts';
 import { createReviveFlow } from './revive-flow.ts';
 import type { ReviveFlow } from './revive-flow.ts';
-import { chapterRigs } from './shot-view.ts';
+import { chapterAmbient, chapterRigs } from './shot-view.ts';
 
 /** `__novelDebug.stats().scene` under `__TG_MOCK__` (perf and memory e2e); every field is always reported. */
 export type SceneStats = {
@@ -736,6 +736,8 @@ export function createSceneController(): SceneController {
   let pendingManifest: AssetManifest | null = null;
   /** The current chapter's shot rigs (shot-view.ts); null on a legacy chapter. */
   let rigs: ReadonlyMap<BgId, ShotRig> | null = null;
+  /** The current chapter's ambient rigs by bg (shot-view.ts, SH9); a legacy chapter has them too. */
+  let ambient: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map();
   /** The pause, the covers and the animation, kept across the mount (E6). */
   const holds = createSceneHolds();
   /** The canvas reported webglcontextlost and no webglcontextrestored since. */
@@ -996,7 +998,7 @@ export function createSceneController(): SceneController {
         onSkip: report,
         gen: () => gen,
         // A demoted session's new records are full (MEMORY-PLAN 4.C), so the overscan reads the tier as it is now.
-        shots: { rigs: () => rigs, half: () => core?.tier === 'half' },
+        shots: { rigs: () => rigs, half: () => core?.tier === 'half', ambient: () => ambient },
         // The swap point wants the step's window; a release retries what the window was refused (shots §5.8).
         ...windowDeps(scheduler),
         wantMotion: () => loader.want(),
@@ -1039,6 +1041,7 @@ export function createSceneController(): SceneController {
     setChapter(m) {
       if (state !== 'destroyed') {
         rigs = chapterRigs(m);
+        ambient = chapterAmbient(m);
         loader.chapter();
       }
       if (core !== null) {
