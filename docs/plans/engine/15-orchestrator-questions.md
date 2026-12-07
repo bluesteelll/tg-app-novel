@@ -232,7 +232,7 @@
     is not crossed by the projection, so L1 stays carried, as RULINGS 142 rules; 48 B is ~11 source lines, so a
     single estimate error can cross it. Two named risks: GM3s's Svelte transition runtime (§3.5: a delta past +0.05 +
     0.5 is a STOP there) and SH3a's manifest decoders landing in the entry through `story/catalog.ts`, which is in the
-    entry closure (`client/src/app/boot.ts:21`; +1.0 there would read 40.45, FAIL; §30 item 9). **What happens at the
+    entry closure (`client/src/app/boot.ts:24` - `boot.ts:21` is the settings TYPE import; Changed by RULINGS 201, 202 (as of `be34408`; docs lane `docs-errata-r2`, group C); +1.0 there would read 40.45, FAIL; §30 item 9). **What happens at the
     line:** every lane that adds entry bytes quotes the entry row at its cut (MEASURED base -> its estimate, plus the
     still-planned lanes' estimates); the first lane whose projection leaves < 0.5 KB br is a STOP at its cut, and L1
     (entry -1.75, first line +0.07, ARITHMETIC in RULINGS 140) returns as the next lane on its files and merges first,

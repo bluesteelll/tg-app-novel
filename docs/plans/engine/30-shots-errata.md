@@ -55,7 +55,8 @@ engineering; none narrows motion.
    **Adoption (main `3c62a86`, docs-adopt):** §11.1 re-based on the measured bytes: first line 265.58 / 270.0, entry 39.50 / 40.0 (0.502 left), all JS 301.84 / 305.0 (re-set by GM7p, RULINGS 158), engine closure 226.08 / 230.0.
 8. **I-14** ([shots §11 Interface requests to engine.md](../shots/11-interface-requests.md#11-interface-requests-to-enginemd-and-through-the-orchestrator-to-per-playermd)): "`room:<r>` holders" reads "`room:<r>` and `state:<r>` holders" (EN's state preload
    follows `room:*`'s keep set, RULINGS 148 W2); EN's next `roomShown` re-requests both.
-9. **SH3a's decoders stay out of the entry:** `client/src/story/catalog.ts` is in the entry closure (`boot.ts:21`
+9. **SH3a's decoders stay out of the entry:** `client/src/story/catalog.ts` is in the entry closure (`boot.ts:24` -
+   `boot.ts:21` is the settings TYPE import; Changed by RULINGS 201, 202 (as of `be34408`; docs lane `docs-errata-r2`, group C) -
    value-imports its decoders), so `story/shots.ts` is imported by neither `catalog.ts` nor `boot.ts`; SH3a's cut quotes
    the entry ledger and an entry delta above +0.15 KB br (its 0.10 + 0.05) is a STOP item there (the entry's 0.548
    headroom would otherwise cross L1 / L2's line or the LIMIT; engine §15 item 15). Reconcile r2 (RC-m6): the margin

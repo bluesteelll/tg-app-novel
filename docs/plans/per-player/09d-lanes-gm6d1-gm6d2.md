@@ -79,13 +79,19 @@
   no labels command: `stats().labels === 0`; red on **M-PR2b**, "the model keeps a cut room's set waiting": two
   labels re-attach with their old texts), `executor: a bg label sits directly above the plate` (a root whose
   `content` holds the plate, a back ambient node and a back plane: the label's depth node is at index 1, below both;
-  red on **M-PR2e**, "the label node is appended on top": index 3); (5) `scene:
+  red on **M-PR2e**, "the label node is appended on top": index 3); (5) `game:
   stats count labels, their bytes and their loops`, `game: the debug hook reports label rects` (red: TS2339
-  `debugLabels`); **reconcile r3 (critique_perplayer_r2 W1), the labels job's premise:** `game: a tap while a step's
+  `debugLabels`; the test lives in `client/src/app/game.test.ts:7109` and takes that file's own `game:` prefix.
+  Changed by RULING 189 (as of `be34408`; docs lane `docs-errata-r2`, group A): the plan's `scene:` name had no legal
+  home, and the test moved into `game.test.ts`);
+  **reconcile r3 (critique_perplayer_r2 W1), the labels job's premise:** `game: a tap while a step's
   batch loads completes it and starts no step` (`client/src/app/game.test.ts`'s `holdEnsure`, `:1639-1653` on
   `cec347c`: the next step's `ensure` held, a second `advance()` records `complete` on the fake scene and the runner
   takes no further step; after the release the held step's view is set; a pin, green on arrival (F2,
-  `game.ts:1846-1848`) and labelled so, seen red on **M-PR3c**, "`present()` lets its intent end before `stage()`
+  `game.ts:2185-2187`; Changed by RULING 189 (as of `be34408`; docs lane `docs-errata-r2`, group A): the plan's
+  `game.ts:1846-1848` is the plan's own tree `cec347c`, RULING 189 (c) names `:2175-2177` for `a738388`, and the trunk's
+  F2 block (`if (busy !== null) {` / `scene.complete(); // F2: taps during a batch coalesce into complete()` /
+  `return busy;`) is at `:2185-2187`) and labelled so, seen red on **M-PR3c**, "`present()` lets its intent end before `stage()`
   resolves" (expected red: no `complete`, a second step taken while the first loads; the tester's mutation run is the
   oracle, §14 Q16)). It sits in this lane because GM6d1 holds `game.test.ts` after the shot lanes that rework
   `present()` / `stage()` (SH1, SH5a, SH5b, SH7), and GM6d2, which relies on it, holds neither `game` file.
