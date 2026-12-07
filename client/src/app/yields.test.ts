@@ -6944,3 +6944,52 @@ test('a failed yield-runtime chunk is never cached and the next trigger imports 
     runtimeGate.create = null;
   }
 });
+
+test("yields: the chapter's first room batch flies the carried items in", async () => {
+  // §6.6: the items a chapter start holds fly in on its first room batch, each with the carry's own cause and after the
+  // move cue; a later batch flies nothing, a resume nothing, and a batch with no room to show keeps them for the first
+  // one that has.
+  const world = twinWorld();
+  const start: WorldState = { ...EMPTY_WORLD_STATE, held: ['medal' as ItemId, 'coin' as ItemId] };
+  const carries = (r: Rig, from: number): string[] =>
+    r.cues.slice(from).flatMap((e) => (e.cue.kind === 'fact' && e.cue.fact.kind === 'held' ? [`${e.cue.fact.id}:${e.cue.change}:${e.cue.cause.verb}`] : []));
+  const r = rig({ world });
+  r.yields.chapterChanged(start);
+  let mark = r.cues.length;
+  await inHall(r);
+  const keys = keysOf(r, mark);
+  const move = keys.findIndex((k) => k.startsWith('move:'));
+  expect(carries(r, mark)).toEqual(['medal:added:carry', 'coin:added:carry']);
+  expect([move >= 0, keys.indexOf('fact:held:added') > move]).toEqual([true, true]);
+  // (b) The second batch: nothing is left to fly.
+  mark = r.cues.length;
+  r.yields.layer.ontap(key('hall.to_den'));
+  await settle();
+  expect(carries(r, mark)).toEqual([]);
+  // (c) A resume: the next chapter start holds them again, and the restore drops them before any batch shows them.
+  r.yields.chapterChanged(start);
+  r.yields.restore(EMPTY_WORLD_STATE, null, null);
+  mark = r.cues.length;
+  await inHall(r);
+  expect(carries(r, mark)).toEqual([]);
+  r.yields.dispose();
+  // (d) A batch with no room to show: no ribbon over an empty stage, and the carry survives it.
+  const gate = deferred<void>();
+  const n = rig({ world, exploreGate: gate.promise });
+  n.yields.chapterChanged(start);
+  const entering = n.yields.onYield({ kind: 'explore', section: MANOR });
+  await settle();
+  const chapter = n.host.chapter();
+  if (chapter === null) {
+    throw new Error('invariant: the rig holds its chapter');
+  }
+  chapter.world = null; // the world leaves while the controller's chunk is still loading: the batch has no room to show
+  gate.resolve();
+  await entering;
+  expect(carries(n, 0)).toEqual([]);
+  chapter.world = world; // the room comes back
+  n.yields.layer.ontap(key('hall.to_den'));
+  await settle();
+  expect(carries(n, 0)).toEqual(['medal:added:carry', 'coin:added:carry']);
+  n.yields.dispose();
+});
