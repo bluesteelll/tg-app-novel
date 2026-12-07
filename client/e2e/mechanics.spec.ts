@@ -27,6 +27,7 @@ import {
   launch,
   plantPending,
   playCh1ToGate,
+  playerCode,
   puzzleFrame,
   reachLine,
   requests,
@@ -367,7 +368,7 @@ async function settledWith(page: Page, held: () => number): Promise<void> {
 async function solveDrawer(page: Page): Promise<void> {
   const frame = puzzleFrame(page, 'drawer');
   await expect(frame).toBeVisible({ timeout: STEP_MS });
-  for (const [i, want] of worldSolutions().drawer.entries()) {
+  for (const [i, want] of (await playerCode(page, 'drawer')).entries()) {
     const dial = frame.locator('.dial').nth(i);
     const digit = dial.locator('.digit');
     await expect(digit).toBeVisible({ timeout: STEP_MS });
