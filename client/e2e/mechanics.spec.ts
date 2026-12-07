@@ -10,6 +10,7 @@ import { cover, ROOM_SOURCE, toStage } from '../src/geom/cover.ts';
 import { t } from '../src/i18n/index.ts';
 import { decodeSave } from '../src/story/save-codec.ts';
 import {
+  ANSWER_SETTLE_MS,
   atRest,
   catalogTitle,
   chunkFile,
@@ -274,9 +275,14 @@ test('mechanics: a tap on the room right after a puzzle closes reaches the room'
   // taken while the attempt is still held.
   await take(page, 'study', 'medal');
   await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the take played' }).toContain('fact:held:added');
-  // The answer arrives: a wrong attempt, its world cue on the drawer's hotspot.
+  // The answer arrives: a wrong attempt on a per-player drawer. The server counts that run, so the world counts no
+  // attempt (the cue belongs to a static session's local count). The answer's own arrival shows in the session Back
+  // deferred: its end runs when the answer settles, and `presence().puzzle` is the only thing that moves.
+  expect((await debugStats(page)).puzzle, 'the held answer keeps the session open').toBe(true);
   await attempt.release();
-  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the late attempt played' }).toContain('fact:attempt:added');
+  await expect.poll(async () => (await debugStats(page)).puzzle, { timeout: CUE_MS, message: 'the late answer ended the session' }).toBe(false);
+  await page.waitForTimeout(ANSWER_SETTLE_MS);
+  expect(await played(page), 'the world counts no per-player attempt').not.toContain('fact:attempt:added');
   await expect(frame, 'no second frame').toBeHidden();
   expect([await counter(page, 'data-cue-orphans'), await counter(page, 'data-cue-fallbacks')], 'orphans, fallbacks').toEqual([0, 0]);
 });
