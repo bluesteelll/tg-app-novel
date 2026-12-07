@@ -190,8 +190,8 @@ export interface Yields {
   onValuesChange(cb: (c: ValuesChange) => void): () => void;
   /** The puzzle yields' open session runs, or null: the store's `playing` dep, answered before the chunk lands too. */
   playing(): PuzzleLocalId | null;
-  /** PZ F10: the puzzle session, then the controller; the world starts empty. */
-  chapterChanged(): void;
+  /** PZ F10: the puzzle session, then the controller; the chapter starts with `start`, the world its start items hold. */
+  chapterChanged(start: WorldState): void;
   /** D4: the game root is set again (`setRoot` cleared the root-back): it returns from the cached path state. */
   rootShown(): void;
   /** The screens stack changed: the panels and an exploration puzzle follow its overlays (Back closes them). */
@@ -475,14 +475,14 @@ export function createYields(h: YieldsHost): Yields {
       values.sync();
       syncPrompt();
     },
-    chapterChanged() {
+    chapterChanged(start) {
       if (runtime !== null) {
-        runtime.chapterChanged();
+        runtime.chapterChanged(start);
         return;
       }
       dropRooms();
-      mirror = EMPTY_WORLD_STATE;
-      call((r) => r.chapterChanged());
+      mirror = start; // F7: the facade answers `world()` with the start world before the runtime lands
+      call((r) => r.chapterChanged(start));
     },
     chapterEntered() {
       left = false;

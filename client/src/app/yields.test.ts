@@ -2000,7 +2000,7 @@ test('yields: a yield step prefetches its chunks ahead of its transition', async
   r.yields.ahead({ kind: 'explore', section: MANOR });
   r.yields.lineShown();
   expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([1, 1, 1]);
-  r.yields.chapterChanged();
+  r.yields.chapterChanged(EMPTY_WORLD_STATE);
   r.yields.ahead({ kind: 'explore', section: MANOR });
   expect([r.calls.explore, r.calls.host, r.calls.stage]).toEqual([2, 2, 1]);
   r.yields.dispose();
@@ -2182,7 +2182,7 @@ test('yields: a ribbon selection writes the view and plays select and deselect',
   // A chapter change disposes the controller, whose clear takes it (no resume follows to clear it).
   r.yields.layer.onselect(held);
   mark = r.cues.length;
-  r.yields.chapterChanged();
+  r.yields.chapterChanged(EMPTY_WORLD_STATE);
   expect([r.explore.selected, selections(r, mark)]).toEqual([null, []]);
   r.yields.dispose();
   // The rooms left for a knot: the selection goes with them, silently.
@@ -2825,7 +2825,7 @@ test('yields: a frame that never showed plays no cue', async () => {
   const drops: ReadonlyArray<readonly [string, (r: Rig) => void]> = [
     ['an X8 Back', (r) => r.screens.back()],
     ['a restore', (r) => r.yields.restore(EMPTY_WORLD_STATE, null, null)],
-    ['a chapter change', (r) => r.yields.chapterChanged()],
+    ['a chapter change', (r) => r.yields.chapterChanged(EMPTY_WORLD_STATE)],
   ];
   for (const [name, drop] of drops) {
     const host = deferredHost();
@@ -3991,7 +3991,7 @@ test('yields: every visible change of the puzzle view plays a cue', async () => 
     if (leave === 'the host chunk') {
       steps.push([leave, land]);
     } else {
-      const go = explore ? () => r.screens.back() : leave === 'a restore before the host lands' ? () => r.yields.restore(EMPTY_WORLD_STATE, null, null) : () => r.yields.chapterChanged();
+      const go = explore ? () => r.screens.back() : leave === 'a restore before the host lands' ? () => r.yields.restore(EMPTY_WORLD_STATE, null, null) : () => r.yields.chapterChanged(EMPTY_WORLD_STATE);
       steps.push([leave, go], ['the late host chunk', land]);
     }
     await gate(r, log, steps);
@@ -4424,7 +4424,7 @@ test('yields: a chapter change restarts nothing of the chapter left', async () =
   await settle();
   expect(r.vm.toasts.map((t) => t.key)).toEqual(['values_failed']);
   const posted = r.restarts.length;
-  r.yields.chapterChanged(); // nothing of the chapter left is reconciled
+  r.yields.chapterChanged(EMPTY_WORLD_STATE); // nothing of the chapter left is reconciled
   r.yields.chapterEntered(); // the new generation fetches its own values
   await settle();
   expect(r.restarts.length).toBe(posted);
@@ -6503,7 +6503,7 @@ test('the facade answers world() with the empty world after chapterChanged befor
   const w: WorldState = { ...EMPTY_WORLD_STATE, room: 'hall' as RoomId };
   r.yields.restore(w, null, null);
   r.explore.inView = true;
-  r.yields.chapterChanged();
+  r.yields.chapterChanged(EMPTY_WORLD_STATE);
   expect([r.yields.world(), r.explore.inView, r.explore.layer]).toEqual([EMPTY_WORLD_STATE, false, null]);
   await runtimeLive();
   r.yields.dispose();
@@ -6658,7 +6658,7 @@ test('yields: a dropped device leaves no demo timer', async () => {
   // local wrong at the press's first line, so those two do not prove the drop.
   const sites: Array<[string, (r: Rig) => void]> = [
     ['a restore', (r) => r.yields.restore(EMPTY_WORLD_STATE, null, null)],
-    ['a chapter change', (r) => r.yields.chapterChanged()],
+    ['a chapter change', (r) => r.yields.chapterChanged(EMPTY_WORLD_STATE)],
     ['dispose', (r) => r.yields.dispose()],
     ['a zoom-out with no attempt in flight', (r) => r.yields.layer.onleaveview()],
     [

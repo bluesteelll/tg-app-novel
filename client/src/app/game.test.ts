@@ -7156,3 +7156,155 @@ test("game: a tap while a step's batch loads completes it and starts no step", a
   await settle();
   h.game.dispose();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// GM9r: the items a chapter carries into the next one (engine plan §6.6)
+
+/** A world whose item `key` is marked `carry: true`, and which inherits `inherits` (a world that inherits nothing writes no key). */
+function carryWorld(inherits: readonly { id: string; required: boolean }[]): WorldPublic {
+  const r = decodeWorldSource({
+    format: 1,
+    items: { key: { name: wtxt('Ключ'), desc: wtxt('d'), glyph: 'key', carry: true } },
+    docs: {},
+    puzzles: {},
+    sections: { manor: { start: 'hall', bgm: null, rooms: { hall: { bg: 'hall', title: wtxt('Hall'), onEnter: [], hotspots: [] } } } },
+    ...(inherits.length === 0 ? {} : { inherits }),
+  });
+  if (!r.ok) {
+    throw new Error(`invariant: the fixture world decodes: ${JSON.stringify(r.error)}`);
+  }
+  return { ...toPublic(r.value), mods: r.value.mods, version: '1111111111111111' };
+}
+
+/** manor ch1 over the carry world: it requires the key, so every start of it holds the key, and it marks it to carry out. */
+function carryCh1(): LoadedChapter {
+  return chapter(
+    'ch1',
+    ['VAR it_key = false', ...MANOR_CH1],
+    { arrival: { assets: ['bg/hall', 'char/ally/neutral', 'bgm/calm'], next: ['garden'] }, garden: { assets: ['bg/garden'], ending: true } },
+    { vars: ['g_x', 'it_key'], world: carryWorld([{ id: 'key', required: true }]) },
+  );
+}
+
+/** manor ch2 (paid) over the carry world: it inherits the key, as required or as an optional one only a carry grants. */
+function carryCh2(required: boolean): LoadedChapter {
+  return chapter(
+    'ch2',
+    ['VAR it_key = false', '-> study', '=== study ===', '# bg: study', 'Two begins. #id:ch2.study.l001', 'Two ends. #id:ch2.study.l002', '-> END'],
+    { study: { assets: ['bg/study'], ending: true } },
+    { vars: ['g_x', 'it_key'], world: carryWorld([{ id: 'key', required }]) },
+  );
+}
+
+/** A body as F4 step 3 writes ch2's start, with `items` carried into it. */
+function pendingCarryCh2(items: readonly string[]): SaveFull {
+  const body = {
+    format: 2,
+    chapterId: 'ch2',
+    storyVersion: V_CH1,
+    ink: null,
+    at: { lineId: null, knot: null, yield: null },
+    staging: { bg: null, cg: null, chars: [], bgm: null, props: [] },
+    checkpoint: null,
+    chapterStart: { carry: { g_x: 1 }, items },
+    backlog: [],
+    world: EMPTY_WORLD_STATE,
+    worldVersion: null,
+  };
+  const w: SaveWrite = { chapterId: CH2, storyVersion: V_CH1, lineId: null, body: JSON.stringify(body) };
+  return { summary: summary(MANOR, 'auto', w), body: w.body };
+}
+
+/** The newest autosave's decoded body, or null when none was written or it does not decode. */
+function newestBody(h: Harness): { chapterId: string; items: readonly string[]; held: readonly string[] } | null {
+  const w = h.save().autosaves.at(-1);
+  const body = w === undefined ? null : decodeSave(w.body);
+  return body === null || !body.ok ? null : { chapterId: body.value.chapterId, items: body.value.chapterStart.items, held: body.value.world.held };
+}
+
+test('game: ending ch1 holding a required item starts ch2 holding it', async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)], owned: ['ch2'] });
+  await playManorCh1(h);
+  // ch1's own world requires the key, so it holds it from its start to its END.
+  expect(sessionYields().world().held).toEqual(['key']);
+  await h.game.advance(); // END: ch2 starts over the items carried out of ch1
+  expect(lineOf(h.vm)).toBe('ch2.study.l001');
+  // ch2's inherit is optional: only the carry puts the key in its hand.
+  expect(sessionYields().world().held).toEqual(['key']);
+  expect(newestBody(h)?.items).toEqual(['key']);
+  h.game.dispose();
+});
+
+test('game: buying ch2 on the paywall starts it with the carried items', async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)], invoice: ['paid'] });
+  await playManorCh1(h);
+  await h.game.advance(); // END: ch2's pending start and the paywall
+  expect(h.vm.screens.overlays.map((o) => o.kind)).toEqual(['paywall']);
+  h.game.buy();
+  await settle();
+  await settle();
+  expect(lineOf(h.vm)).toBe('ch2.study.l001');
+  // P9 starts ch2 from the start it saved: the items carried out of ch1 are what it holds.
+  expect(sessionYields().world().held).toEqual(['key']);
+  h.game.dispose();
+});
+
+test('game: a reload under the paywall keeps the carried items', async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)] });
+  await playManorCh1(h);
+  await h.game.advance(); // END: the pending start is written and the paywall opens
+  const auto = h.save().slots.get('auto');
+  const written = auto === undefined ? null : decodeSave(auto.body);
+  expect(written?.ok && { chapterId: written.value.chapterId, ink: written.value.ink, items: written.value.chapterStart.items }).toEqual({
+    chapterId: 'ch2',
+    ink: null,
+    items: ['key'],
+  });
+  h.game.dispose();
+  // A later session continues from that save: the paywall again, over the same start.
+  const again = harness({ chapters: [carryCh1(), carryCh2(false)], slots: new Map(auto === undefined ? [] : [['auto', auto]]) });
+  expect((await again.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  expect(again.vm.screens.overlays.map((o) => o.kind)).toEqual(['paywall']);
+  const kept = again.save().slots.get('auto');
+  const reloaded = kept === undefined ? null : decodeSave(kept.body);
+  expect(reloaded?.ok && reloaded.value.chapterStart.items).toEqual(['key']);
+  again.game.dispose();
+});
+
+test('game: a new game at a chapter with a required inherited item holds it', async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(true)], owned: ['ch2'] });
+  expect((await h.game.start({ kind: 'new', story: MANOR, chapter: CH2 })).ok).toBe(true);
+  // A new game carries nothing: the item ch2 requires is what it starts with.
+  expect(sessionYields().world().held).toEqual(['key']);
+  h.game.dispose();
+});
+
+test("game: a mid-chapter autosave carries the chapter's start items", async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)], owned: ['ch2'] });
+  await playManorCh1(h);
+  await h.game.advance(); // END: ch2 starts with the key carried out of ch1
+  await h.game.advance(); // ch2's second line: an autosave in the middle of the chapter
+  expect(lineOf(h.vm)).toBe('ch2.study.l002');
+  expect(newestBody(h)).toMatchObject({ chapterId: 'ch2', items: ['key'] });
+  h.game.dispose();
+});
+
+test("game: a fresh session's reload keeps the chapter's start items", async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)], owned: ['ch2'], slots: new Map([['auto', pendingCarryCh2(['key'])]]) });
+  expect((await h.game.start({ kind: 'slot', story: MANOR, slot: 'auto' })).ok).toBe(true);
+  // The session starts empty; only the body it resumed can name the chapter's start items.
+  expect(newestBody(h)?.items).toEqual(['key']);
+  h.game.dispose();
+});
+
+test("game: an in-session load overwrites the start items with the body's", async () => {
+  const h = harness({ chapters: [carryCh1(), carryCh2(false)], owned: ['ch2'] });
+  await startManor(h); // ch1: a new game carries no items
+  const theirs = pendingCarryCh2(['key']);
+  h.save().slots.set('s1', { summary: { ...theirs.summary, slot: 's1' }, body: theirs.body });
+  await h.game.load('s1');
+  expect(lineOf(h.vm)).toBe('ch2.study.l001');
+  // The loaded body's list, not the one the session held before the load.
+  expect(newestBody(h)?.items).toEqual(['key']);
+  h.game.dispose();
+});

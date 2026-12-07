@@ -11,7 +11,6 @@ import type { ExploreController } from '../explore/controller.ts';
 import { project } from '../explore/project.ts';
 import { hotspotKey, own, runReduce, worldIndex } from '../explore/reduce.ts';
 import type { ExploreEffect } from '../explore/reduce.ts';
-import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { PuzzleOutcome, PuzzleRun, WorldState } from '../explore/state.ts';
 import type { Box } from '../geom/cover.ts';
 import { t } from '../i18n/index.ts';
@@ -1792,11 +1791,11 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         prefetch(); // no line shows before the resumed yield
       }
     },
-    chapterChanged() {
+    chapterChanged(start: WorldState) {
       dropPuzzle('closed');
       disposeController();
       jobs.length = 0;
-      world = EMPTY_WORLD_STATE;
+      world = start;
       shown = null;
       resumed = false;
       prefetched = false;

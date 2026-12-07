@@ -11,11 +11,12 @@ import type { ProductDto, SaveListResponse, SaveSlot, SaveSummary } from '../api
 import type { ApiError, Clock } from '../api/http.ts';
 import type { AudioManager } from '../audio/manager.ts';
 import { FRAME_OPEN_MS } from '../cues/types.ts';
-import { EMPTY_WORLD_STATE } from '../explore/state.ts';
+import { EMPTY_WORLD_STATE, type WorldState } from '../explore/state.ts';
 import { t } from '../i18n/index.ts';
 import type { Lang } from '../i18n/index.ts';
 import { createLineText } from '../i18n/lines.ts';
 import type { LineText } from '../i18n/lines.ts';
+import { carriedOut, chapterStartWorld } from '../mechanics/data/carry.ts';
 import type { PurchaseFlow, PurchaseState } from '../purchase/flow.ts';
 import type { HintPort } from '../puzzles/session.ts';
 import type { ManualSlot, SaveError, SaveService, SaveState, SaveWrite } from '../saves/service.ts';
@@ -338,6 +339,8 @@ type Session = {
   runner: StoryRunner | null;
   /** The values carried INTO the current chapter. */
   carry: Record<VarName, InkScalar>;
+  /** The items carried INTO this chapter, as `chapterStart.items` writes them. */
+  startItems: SaveBody['chapterStart']['items'];
   checkpoint: SaveBody['checkpoint'];
   backlog: BacklogEntry[];
   /** The ru text of every choice shown this session, for the backlog's "your choice". */
@@ -745,7 +748,7 @@ export function createGame(deps: GameDeps): Game {
       at: s.at,
       staging: stagingNow(),
       checkpoint: s.checkpoint,
-      chapterStart: { carry: { ...s.carry }, items: [] },
+      chapterStart: { carry: { ...s.carry }, items: s.startItems },
       backlog: s.backlog.slice(-BACKLOG_MAX),
       world: worldOf(s),
       worldVersion: ch.world?.version ?? null,
@@ -1069,10 +1072,10 @@ export function createGame(deps: GameDeps): Game {
    * its read-set loads from CloudStorage (W2 a), merging the marks made meanwhile, so the flushes write it. `clear` is
    * F4 step 4's order: the scene's chapter, the empty stage (every `scene:*` holder of the old chapter), the audio's.
    */
-  const enterChapter = async (s: Session, ch: LoadedChapter, clear: boolean): Promise<void> => {
+  const enterChapter = async (s: Session, ch: LoadedChapter, clear: boolean, start: WorldState): Promise<void> => {
     s.torn = true; // the chapter and the world change here; the runner and the position follow
     s.entry = 'entered'; // its first step and the restore before it load previews (shots §5.8 step 1)
-    s.yields.chapterChanged(); // D11 / PZ F10: the puzzle session, then the controller; the world starts empty
+    s.yields.chapterChanged(start); // D11 / PZ F10: the puzzle session, then the controller; the chapter starts with `start`
     s.ch = ch;
     s.yields.chapterEntered();
     s.assets = manifestIndex(ch.assets);
@@ -1096,8 +1099,9 @@ export function createGame(deps: GameDeps): Game {
     ch: LoadedChapter,
     carry: Readonly<Record<VarName, InkScalar>>,
     clear: boolean,
+    items: SaveBody['chapterStart']['items'],
   ): Promise<Result<void, GameError>> => {
-    await enterChapter(s, ch, clear);
+    await enterChapter(s, ch, clear, chapterStartWorld(ch.world, items));
     if (session !== s) {
       return err({ kind: 'busy' });
     }
@@ -1110,6 +1114,7 @@ export function createGame(deps: GameDeps): Game {
     s.runner?.dispose();
     s.runner = made.value;
     s.carry = into;
+    s.startItems = items;
     s.checkpoint = null;
     s.at = NO_AT;
     s.step = null;
@@ -1165,7 +1170,7 @@ export function createGame(deps: GameDeps): Game {
         return chapterFailed(s, loaded.error);
       }
       ch = loaded.value;
-      await enterChapter(s, ch, false);
+      await enterChapter(s, ch, false, EMPTY_WORLD_STATE);
       if (session !== s) {
         return err({ kind: 'busy' });
       }
@@ -1183,6 +1188,7 @@ export function createGame(deps: GameDeps): Game {
     s.runner?.dispose();
     s.runner = resumed.runner;
     s.carry = { ...body.chapterStart.carry };
+    s.startItems = [...body.chapterStart.items];
     s.checkpoint = body.checkpoint;
     s.backlog = [...body.backlog];
     s.last = body; // the server's copy this session now runs from; an autosave during `present` replaces it
@@ -1443,7 +1449,7 @@ export function createGame(deps: GameDeps): Game {
       chapterFailed(s, loaded.error);
       return;
     }
-    await beginChapter(s, loaded.value, body.chapterStart.carry, true);
+    await beginChapter(s, loaded.value, body.chapterStart.carry, true, body.chapterStart.items);
   };
 
   /** P8-P9: the server delivered the chapter: the list follows, the paywall closes, the chapter starts. */
@@ -1519,6 +1525,7 @@ export function createGame(deps: GameDeps): Game {
     }
     reporter.record({ kind: 'chapter_completed', chapterId: ch.id, storyVersion: ch.meta.storyVersion });
     const carry = runner === null ? { ...s.carry } : carryOut(runner, ch.meta);
+    const items = carriedOut(ch.world, s.yields.world()); // GM9r: the items carried INTO the next chapter
     runner?.dispose();
     s.runner = null;
     const id = chapterEntry(ch.id)?.next ?? null;
@@ -1531,7 +1538,7 @@ export function createGame(deps: GameDeps): Game {
       showNotice({ kind: 'error', onaction: () => void game.exitToStories() }); // the catalog decoder admits no such chain
       return;
     }
-    const pending = (): SaveBody => ({
+    const pending = (items: SaveBody['chapterStart']['items']): SaveBody => ({
       format: SAVE_FORMAT,
       chapterId: id,
       // The next chapter's version is unknown before its load; resume reads none for an `ink: null` body.
@@ -1540,13 +1547,13 @@ export function createGame(deps: GameDeps): Game {
       at: NO_AT,
       staging: EMPTY_SNAPSHOT,
       checkpoint: null,
-      chapterStart: { carry, items: [] },
+      chapterStart: { carry, items },
       backlog: s.backlog.slice(-BACKLOG_MAX),
       world: EMPTY_WORLD_STATE,
       worldVersion: null,
     });
     if (!owns(entry)) {
-      pendingPaid(s, pending(), true);
+      pendingPaid(s, pending(items), true);
       return;
     }
     const kept = s.kept?.id === id ? s.kept.loaded : null;
@@ -1560,7 +1567,7 @@ export function createGame(deps: GameDeps): Game {
     }
     if (!loaded.ok) {
       if (loaded.error.kind === 'not-entitled') {
-        pendingPaid(s, pending(), true); // the list said owned, the server did not (a refund): the server wins
+        pendingPaid(s, pending(items), true); // the list said owned, the server did not (a refund): the server wins
         return;
       }
       chapterFailed(s, loaded.error);
@@ -1568,7 +1575,7 @@ export function createGame(deps: GameDeps): Game {
     }
     s.handover = s.nextTag === `next:${id}` ? loaded.value.meta.firstKnot : null;
     s.nextTag = null;
-    await beginChapter(s, loaded.value, carry, true);
+    await beginChapter(s, loaded.value, carry, true, items);
   };
 
   /** A chapter that could not be loaded: the reopen notice for an ended session, else the error notice. */
@@ -1737,6 +1744,7 @@ export function createGame(deps: GameDeps): Game {
       lines: createLineText(null),
       runner: null,
       carry: {},
+      startItems: [],
       checkpoint: null,
       backlog: [],
       choiceText: new Map(),
@@ -1884,7 +1892,7 @@ export function createGame(deps: GameDeps): Game {
       if (!ch.ok) {
         return chapterFailed(s, ch.error);
       }
-      return beginChapter(s, ch.value, {}, false);
+      return beginChapter(s, ch.value, {}, false, []);
     }
     // A slot: the pending upload first, so the load reads the newest copy of ours (F3 step 5).
     const started = await s.saves.start(list.value);
