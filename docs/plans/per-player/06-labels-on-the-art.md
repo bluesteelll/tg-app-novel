@@ -278,9 +278,16 @@ export type LabelsCommand = { readonly kind: 'labels'; readonly room: RoomId; re
   `keptBytes` 0.
 - **The only creator** is `scene/loader.ts` (`texture-create`, `arch.test.ts:176-177`; critique r2 optional O2 taken):
   `createLabelLoader(upload)` draws a `<canvas>` with 2D `fillText` (font size from the rect height, centred by
-  `measureText`, the style's fill / stroke / shadow), wraps it in Pixi's `CanvasSource` + `Texture`, uploads at once,
-  then shrinks the canvas to 0 x 0 (as the image loader closes its bitmap, `loader.ts:67-70`). `revive(gen)` redraws the
-  canvas from the spec and re-uploads (the M2 model with the spec as the CPU copy). `release()` destroys the texture.
+  `measureText`, the style's fill / stroke / shadow) and takes the image loader's own path with a canvas instead of a Blob -
+  draw, `createImageBitmap(canvas)`, `new ImageSource`, `new Texture`, `deps.upload(source)`, `bitmap.close()` - so the
+  **label loader alone owns the canvas size** and the released resource is the BITMAP. The raw canvas is released
+  deterministically in the same step that produces the bitmap (zeroed or dropped there, never through a Pixi source), and
+  `revive(gen)` draws into a NEW canvas and takes the same path (the M2 model with the spec as the CPU copy).
+  `release()` destroys the texture. Changed by RULINGS 160 (as of `c56512a`; docs lane `docs-errata-r1`, group A): fork
+  F13 supersedes the `CanvasSource` + "shrinks the canvas to 0 x 0" sentence, and the old citation `loader.ts:67-70` names
+  no close on `7759b2b` (the abort-path close is `:66`, the post-upload close `:86`); on the tree the label loader is
+  `client/src/scene/loader.ts:266` (its bitmap path stated at `:260`) and the image loader's closes are `:66` (abort) and
+  `:85` (after the upload).
 - **Resolution / tier.** The canvas is drawn at `rect x res`, `res` = the registry's tier resolution at acquire (M3c:
   `textureGeometry(entry, tier)` gives 0.5 for half, `cut.md:184`; today `geometry.resolution`, `loader.ts:55`), so a
   label is exactly as sharp as the art under it.

@@ -127,7 +127,11 @@ export type ValuesDeps = { api: Pick<Endpoints, 'getValues' | 'restartPuzzle'>; 
    *  chapter broke, `game.ts:1953`):** a generation is held for `chapter()` iff `held() === chapter().id`; its entries
    *  are built from the `perPlayer` of the `load` that created it, and a chapter's world is fixed between two `load`s
    *  ("Keyed by its chapter", the audit). */
-  chapter(): HeldChapter | null; clock: Clock };
+  chapter(): HeldChapter | null;
+  /** Declared but UNUSED (RULING 170 (d), docs lane `docs-errata-r1`, group B): the store reads no clock -
+   *  `client/src/app/values.ts:8` is the type import and `:111` the declaration. The lane implemented the plan's
+   *  declared shape, so this seam is a recorded remainder, not a fix. */
+  clock: Clock };
 export interface ValuesStore {
   /** Called by `Yields.chapterEntered()` once the chapter is the session's (m2): a new store generation of `chapter()`
    *  every time, the same chapter included (a replay drops its `Known`, `endedHere` with it): drops the previous
@@ -313,8 +317,8 @@ export interface ValuesStore {
     `:506`, `:510`, GM6c3), the explore controller's `shown` dep for documents and items (§5.3: yields passes
     `(t) => render(h.text(t), null)`, its own wrapper; round 10 wrote `values.render`, which skipped the scheduling on
     ch1's diary clue), the labels' texts (GM6d2, the same wrapper) and every later module's `read` text. `values.render(`
-    occurs exactly once in `yields.ts`, inside the wrapper: pin `yields: every value surface renders through render`
-    (GM6c2, a source count as `yields: every batch goes through held` was; **M-PR1c**). **Reconcile r2
+    occurs exactly once in `yields.ts`, inside the wrapper: the plan's pin `yields: every value surface renders through render` **does not exist on the tree** (RULING 172 (g)) - the sentence is read as the INTENT, and the intent is pinned on the tree by `yields: a render that meets a puzzle the store does not hold shows the Retry prompt` (`client/src/app/yields.test.ts:4436`); GM6c4's own new test `yields: a value change re-renders the open document only where it holds the value` pins it when that lane merges.
+    (GM6c2, a source count as `yields: every batch goes through held` was; **M-PR1c**). Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group F) **Reconcile r2
     (critique_perplayer_r1 O1):** a count of the spelling misses an alias (`const { render } = values` handed to a
     surface), the shape engine.md closed for `held` by declaration (`BATCH_MEMBER`, [engine §8.1 The cue union and the bus](../engine/08a-cue-union-and-bus.md#81-the-cue-union-and-the-bus)). So the
     site is checked by declaration in GM3p's walk, which GM6c2 holds (`client/src/requests.test.ts`): with
@@ -769,4 +773,4 @@ digits, enter them on the drawer, expect it open).
 | 1 | draw, compare, spent and re-draw are server decisions; the client's restart claim only asks for a server-guarded action that gives nothing of value; the lock opens only after the server's `correct` (today's path) |
 | 2 | no new payment path; unlocks keyed by the stable key, so neither a rename, a rollback nor a re-draw loses an unlock or creates a second debit key (§3.6, §3.8) |
 | 7 | ink holds templates; the scene gets rendered strings in a command; neither reads the store |
-| 8 | a placeholder line keeps its `#id:` / `id`; ru and en carry the same placeholders (lint); the three new UI strings live in their own locale table `client/src/i18n/values.ts` (`valuesRu`, `valuesEn: Record<ValuesKey, string>`, `vt(lang, key)`; `i18n/meta.ts:1-2`, `:135-142` is the precedent), imported only by `app/values.ts` and `app/yields.ts`, which are engine-chunk modules (`boot.ts:410`), so the strings ship in the engine, never in the entry (r3 W1: round 3's reason "yields is not a lazy chunk" was wrong) |
+| 8 | a placeholder line keeps its `#id:` / `id`; ru and en carry the same placeholders (lint); the three new UI strings live in their own locale table `client/src/i18n/values.ts` (`valuesRu`, `valuesEn: Record<ValuesKey, string>`, `vt(lang, key)`; `i18n/meta.ts:1-2`, `:135-142` is the precedent), imported only by `app/yields.ts` (`yields.ts:21`) and `app/yield-runtime.ts` (`yield-runtime.ts:18`) - the store `app/values.ts` imports none - so the strings ship in the engine and never in the entry (r3 W1: round 3's reason "yields is not a lazy chunk" was wrong). Changed by RULINGS 170 (as of `c56512a`; docs lane `docs-errata-r1`, group B): the old importer pair named `app/values.ts` and `app/yields.ts`; the measured consequence is nil - the three strings appear only in the engine chunk, so no byte reached the entry |

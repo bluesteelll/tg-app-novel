@@ -181,8 +181,8 @@ export function stackOf(prev: readonly ToastSlot[], next: readonly ToastEntry[],
   launch (engine.md §12 owns those rows, m9). Never beside a lane holding `app/yields.ts`, those files, or
   `story/ch1/world.json`. **Reconcile P2 (shots I-2, I-16, I-18):** SH9 follows this lane on `explore/controller.ts`
   (its one-hunk `shotImages` change after the chain's last holder, GM6c4); this lane's `story/ch1/world.json` edit
-  touches only `drawer` and the diary / hint texts and never `gate`, its `"closeup": null` (`story/ch1/world.json:43`)
-  or its `onFail` `manor_gate_forced` (`:89`), so the room event SH11's e2e needs stays reachable (a cut check: the
+  touches only `drawer` and the diary / hint texts and never `gate`, its `"closeup": null` (`story/ch1/world.json:49`)
+  or its `onFail` `manor_gate_forced` (`:97`; Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group E)), so the room event SH11's e2e needs stays reachable (a cut check: the
   diff names neither).
 - **Lock (14):** `client/src/explore/controller.ts` (the `shown` dep: doc body, item desc), `client/src/explore/controller.test.ts`,
   `client/src/ui/explore-view.svelte.ts` (`DocView.body: readonly ShownText[]`, `ItemView.desc: ShownText`),
@@ -199,7 +199,7 @@ export function stackOf(prev: readonly ToastSlot[], next: readonly ToastEntry[],
   meets a puzzle the store does not hold shows the Retry prompt` (the store on ch1, the fake host's chapter switched
   to ch2 with a per-player `drawer` and no installation, the diary open: its body's span `pending`, after one
   microtask `showToast('values_failed')` once; red under GM6c2's **M-PR1c** with no `showToast`), and GM6c2's pin
-  `yields: every value surface renders through render` stays green by name with the `shown` dep wired; (2) the lift: `story: a per-player mark is accepted in
+  `yields: every value surface renders through render` - which does NOT exist on the tree (RULING 172 (g); the plan's sentence is the intent) - is read as the intent, and the tree's pin `yields: a render that meets a puzzle the store does not hold shows the Retry prompt` (`client/src/app/yields.test.ts:4436`) stays green by name with the `shown` dep wired; Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group F) (2) the lift: `story: a per-player mark is accepted in
   a listed chapter` (GM6c1a's refusal test inverted on purpose); (3) **the drawer becomes per-player, one commit** (W4):
   the story edit by the `narrative-designer` role (orchestrator Q2): `drawer` gains `perPlayer`, diary `b002` becomes a
   clue with `$code(drawer)` that no longer names a year, hint `h002` no longer says "a year" (m12), `h003` becomes the

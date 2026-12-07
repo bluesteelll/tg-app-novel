@@ -963,6 +963,15 @@ check (the second table below).
 
 From LW3, world texts follow §4: `id/*` and `loc/*` apply to them, and IDs are unique across ink and world.
 
+**A hint may show a per-player value, and a hint is never the clue that shows it (RULING 208 (d)).** A per-player
+puzzle's OWN hint may hold that puzzle's value - the per-player placeholder (`$code(<puzzle>)`) is allowed on a hint of
+the puzzle itself, and on a line of role `read` - but a hint NEVER counts as the clue that shows the value. The build
+lint `world/clue-shows-value` (`client/scripts/story/values.ts:332`) reads the puzzle's DECLARED clues and the `reach` of
+the lines of role `read`, and it deliberately never counts a hint (a code reachable only by paying is a dark pattern).
+So the value must be shown by a declared clue with its own reach; a hint that repeats the value neither satisfies that
+rule nor makes the value reachable. The content stays exactly as it is - this is a rule of the DSL, not a gate change.
+Changed by RULINGS 208 (as of `c56512a`; docs lane `docs-errata-r1`, group J).
+
 **Devices** (Changed by RULINGS 352, 353, 358, 360, 361 (as of `b0b1b41`; docs lane `docs-errata-20`, group A); as merged, GM8i `6e459a3`). The mechanics
 module `devices` adds two world keys and its own lint codes. Its codes live in its own table, outside this section's
 tables, like every module code ([AUTHORING "Module and type lint codes"](AUTHORING.md#module-and-type-lint-codes)):

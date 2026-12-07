@@ -180,7 +180,8 @@
   `s.yields.restore(EMPTY_WORLD_STATE, null, null)` at `:970`; the `EMPTY_WORLD_STATE` import `:11` stays, `:1246`
   still uses it), `client/src/app/game.test.ts`
   (the fake api's two new members; the two paywall tests), `client/src/i18n/values.ts` (new, r3 W1: keys `values.failed`, `values.retry`, `values.changed`,
-  `valuesRu` / `valuesEn` / `vt`; imported only by `app/values.ts` and `app/yields.ts`, engine-chunk modules, so the
+  `valuesRu` / `valuesEn` / `vt`; imported only by `app/yields.ts` (`yields.ts:21`) and `app/yield-runtime.ts`
+  (`yield-runtime.ts:18`) - the store `app/values.ts` imports none - engine-chunk modules, so the
   strings ship in the engine chunk as `i18n/meta.ts:1-2`'s do in the meta chunk; `i18n/{ru,en}.ts` leave the lock).
 - **Commits (5, + 1 conditional, round 5):** (1) store: `values: a chapter without per-player puzzles makes no request`, `values: a load renders
   the value and masks before it`, `values: a failed load masks and offers Retry`, `values: dispose aborts the fetch and

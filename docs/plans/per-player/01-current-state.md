@@ -46,7 +46,7 @@
 | The explore controller renders world texts through one `text` dep; doc body and item desc are strings | `client/src/explore/controller.ts:61`, `:183`, `:188`; passed at `yields.ts:460` |
 | Executor `sweep()` keeps only the logical snapshot's, the unfinished batches' and the shown views' (holder, id) pairs; `destroy()` releases the `scene:` prefix | `client/src/scene/executor.ts:288-322`, `:906` |
 | The debug hook (scene stats, prop rects) and the game test's `FakeScene` literal | `game.ts:353-359`, `:1640-1653`; `client/src/app/game.test.ts:268-357` |
-| The e2e reads the drawer's solution from `story/ch1/world.json` | `client/e2e/helpers.ts:371-382`, used at `:532` (`puzzles.spec.ts`, `perf.spec.ts`, `purchase.spec.ts` through `playCh1ToGate`) |
+| The e2e reads the drawer's solution from `story/ch1/world.json` | `client/e2e/helpers.ts:476-486`, used at `:657` and `:685`; the callers are `puzzles.spec.ts:103` / `:114`, `animation.spec.ts:466`, `mechanics.spec.ts:69` / `:370` / `:1075` and `shots.spec.ts:1094`. Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group E): the old anchors `helpers.ts:371-382` and `:532` are stale, and the caller list named `perf.spec.ts` and `purchase.spec.ts`, which do not call `worldSolutions()` on the tree |
 | DTO pins: `api.ts` byte-equal to `ts_bindings()`; every exported type and error code sampled; decoders keyed by `NAMES`, every name with a `MALFORMED` case; `META_KINDS` and `ERROR_CODES` exhaustive | `server/tests/it/bindings.rs:12-52`; `server/tests/it/dto_samples.rs:625-633`; `client/src/api/decode.test.ts:16`, `:190`, `:226`; `client/src/api/endpoints.ts:130-151`; `client/src/api/decode.ts:79-99` |
 | Rollback = the previous binary with the previous content; a restore only across a sqlx migration | `docs/runbooks/deploy.md:128-136` |
 | The achievements read takes puzzle ids from the meta index | `server/src/db/achievements.rs:101-125`, called at `server/src/api/cards.rs:62-66`; facts `server/src/meta.rs:559-567` |
@@ -143,5 +143,5 @@
 | the budget LIMITs: entry 40,000, first line 270,000, all JS 305,000 B | `client/scripts/budget.ts:106`, `:108`, `:114` |
 | the game test's fake `loadEn` spread; `FakeScene`'s `liveBytes` and `debugPropRects` | `game.test.ts:480`, `:341`, `:355` |
 | `yields.ts` unchanged since round 10 at the lines this file cites (`YieldsHost` `:85`, its `api` Pick `:89`, `apply` `:105`, `Yields` `:122`, `showToast` `:288`, `dropPuzzle` `:497`, `openPuzzle` `:563`, `ontry` `:687`) | `client/src/app/yields.ts` |
-| ch1's `gate`: `"closeup": null`, `onFail` `manor_gate_forced` (shots I-18) | `story/ch1/world.json:43`, `:89` |
+| ch1's `gate`: `"closeup": null`, `onFail` `manor_gate_forced` (shots I-18) | `story/ch1/world.json:49`, `:97`. Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group E) |
 | LFL on `cec347c`: `GameMeta.stepShown()` `:176`, called at `:776` (after `present()`'s switch) and `:982` (the D11 branch); boot's never-null `hintPort` forwarder | `game.ts:176`, `:726`, `:776`, `:982`; `client/src/app/boot.ts:302-323` |

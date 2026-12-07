@@ -311,7 +311,7 @@ engine lane that turns `lighthouse` or `lamp_room` into a room (GM8d) cannot hit
 **Order:**
 - After SH1.
 - `graph.ts` (rev. 3): SH1 -> SH2 -> GM9p -> SH12a, never beside.
-- (rev. 5, W3) `shots/flow.ts`, `shots/shots.test.ts`: SH2 -> SH12a -> SH12b; `shots/usage.ts`: SH2 -> SH12b.
+- (rev. 5, W3) `shots/flow.ts`: SH2 -> SH12a -> SH12b; `shots/shots.test.ts`: SH2 -> **SH9** -> SH12a -> SH12b; `shots/usage.ts`: SH2 -> **SH9** -> SH12b. Changed by RULINGS 205 (as of `c56512a`; docs lane `docs-errata-r1`, group H): the chain did not name SH9, which holds `client/scripts/story/shots/shots.test.ts` and `client/scripts/story/shots/usage.ts` (its lock rows 18 and 16); the two are serialized by RULING 200 (b), so no lock change is owed.
 - `story.ts`: never beside GM1d / GM2b / GM3c / GM9p / GM6c1a / GM6c1b.
 - `playthrough.ts`: never beside GM3.
 - `STAGING-DSL.md`: after SH1, before SH3b.

@@ -798,7 +798,7 @@
   control declares its cue`, `client/src/cues/controls.test.ts:141`), and the frame marks follow (`puzzles: every type
   UI marks its parts`, `client/src/puzzles/ui/puzzle-types.svelte.test.ts:179`). Where this section or §8.1 says
   otherwise, or says nothing:
-  - `HOST_WAITS` has **nine** rows (`client/src/requests.test.ts:64-74`): GM3s's optional `LazyChunks.cueStage`
+  - `HOST_WAITS` has **nine** rows (`client/src/requests.test.ts:74-84`): GM3s's optional `LazyChunks.cueStage`
     `import()` is the ninth (RULINGS 233 Q1, §8.1 point 11 as restated).
   - PuzzleHost and ExploreView share one lazy chunk that holds `client/src/cues/root.ts` alone (RULINGS 233 Q2;
     explore-ui 9,721 -> 9,805 B br, the identity rule held). It costs one more serial request on a cold first linear
@@ -828,7 +828,7 @@
   `client/scripts/story/build.test.ts`, `client/src/explore/controller.test.ts`, `client/e2e/mechanics.spec.ts`,
   `story/ch1/world.json` (a drawer state; narrative-designer), `assets/catalog.json` (round 5 m2: one placeholder prop
   `drawer_open` by hue, as `assets/catalog.json:56-60`; the drawer has `prop: null` today, `story/ch1/world.json:109`).
-  A visual state carries no text, so no en table. `client/e2e/puzzles.spec.ts` is a byte-identical pin, not a touch.
+  A visual state carries no text, so no en table. `client/e2e/puzzles.spec.ts` is a byte-identical pin, not a touch - EXCEPT for one line, overturned by RULING 195 (c): `client/e2e/puzzles.spec.ts:145` changes to `.toEqual({ room: 'study', held: ['brass_key', 'medal_sun'] })` when GM9r's C5 lands (ch1's hall gives `brass_key`); the expectation stays EXACT, never an `arrayContaining`. Changed by RULINGS 195 (as of `c56512a`; docs lane `docs-errata-r1`, group D).
 - **Commits:** (1) `visual: a prop's state follows its first matching is` (red: module missing); (2) `yields: a state
   change crossfades the props on screen`; `takeBatch` replaced; pins `yields: a take removes its prop from the stage`
   and e2e `explore: reload resumes in the same room with items` byte-identical; `yields: two placements of one image
