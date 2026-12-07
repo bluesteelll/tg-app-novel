@@ -1806,7 +1806,13 @@ test('shots: a cast-less shot with no ambient of its own lists no sheet in a pai
   // whose bg is an implied placeholder with no ambient, while the catalog lists one on `lighthouse`: this chapter must
   // gain no sheet id. Keying the rule on "cast-less" or on "the catalog has an ambient anywhere" would list one here.
   const list = shotList({ locs: [{ id: 'lamp_room', light: null }], shots: [{ id: 'lamp_lens_insert', loc: 'lamp_room', frame: 'insert', cast: [] }] });
-  const u = usageWith(catalogWithAmbient('lighthouse', ['flicker']), [[CH4, ['-> k', '=== k ===', '# scene: lamp_lens_insert', 'Линза. #id:ch4.k.a001', '-> END']]], list);
+  const catalog = catalogWithAmbient('lighthouse', ['flicker']);
+  // The fixture really carries the ambient the rule must ignore (fix r1 F5): `catalogWithAmbient` falls back to the
+  // plain committed catalog where the decoder refuses its key, and a catalog with no ambient on `lighthouse` at all
+  // would let this falsifier pass without ever exercising the ambient keying.
+  const listed = catalog.bg['lighthouse' as BgId];
+  expect(listed && 'placeholder' in listed ? listed.placeholder.ambient : undefined, "the fixture's own ambient on lighthouse").toEqual(['flicker']);
+  const u = usageWith(catalog, [[CH4, ['-> k', '=== k ===', '# scene: lamp_lens_insert', 'Линза. #id:ch4.k.a001', '-> END']]], list);
   const ch = chapterOf(u, CH4);
   expect(ch.shots['lamp_lens_insert' as BgId]?.cast).toEqual({});
   expect(ch.assets).toEqual(['bg/lamp_lens_insert']);
