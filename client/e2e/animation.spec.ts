@@ -86,6 +86,27 @@ async function sceneOf(page: Page): Promise<FaceStats> {
   return (await debugStats(page)).scene as FaceStats;
 }
 
+/**
+ * The loop's sources once two reads at rest agree: a room's own registration, settled. The release witness reads the
+ * destination twice with the shot staged and left in between, so it never needs a count taken in another room.
+ */
+async function settledSources(page: Page, message: string): Promise<number> {
+  let last = -1;
+  await expect
+    .poll(
+      async () => {
+        await atRest(page);
+        const now = (await sceneOf(page)).ambientSources ?? 0;
+        const same = now === last;
+        last = now;
+        return same;
+      },
+      { timeout: LINE_MS, message },
+    )
+    .toBe(true);
+  return last;
+}
+
 /** Waits `ms` in the page (its own clock, as the scene's loop runs on it). */
 function pause(page: Page, ms: number): Promise<void> {
   return page.evaluate((d) => new Promise<void>((resolve) => setTimeout(resolve, d)), ms);
@@ -654,14 +675,19 @@ test('animation: the lamp flickers in live mode', async ({ page }) => {
   // The shot leaves: the tower's exit into the fog gallery, whose bg lists no ambient kind of its own.
   await enterBeacon(page);
   await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
-  // The release witness is a DROP read in the destination, never an equality with the shore's count (fix r1 F2): two
-  // rooms need not register the same sources once each has a rig of its own (a drive per shot root, executor.ts
-  // `reconcileDrive`), and SH11 does not hold this file. A source that outlived its shot holds the destination at the
-  // shot's own count, so the drop still reddens.
-  await expect
-    .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the ambient sources after the shot left' })
-    .toBeLessThan(up);
-  const gone = (await sceneOf(page)).ambientSources ?? 0;
+  // The release witness is measured IN THE DESTINATION (fix r2 G1): the fog gallery's own count on its first arrival
+  // against its own count on a second one, with the shot staged and left in between. `up` is a GLOBAL counter
+  // (render-loop.ts `sources.size`: a drive, a face and a prop-loop source included), so a drop read against it hides a
+  // leaked source under a large `up` and reddens a destination that registers as many sources of its own - the shape
+  // SH11 builds, in a file SH11 may not edit. Two reads in one room need no `up` at all: a source that outlives its
+  // shot is registered again when the shot is staged again and outlives it again, so the destination's count grows and
+  // the equality reddens.
+  const gone = await settledSources(page, 'the ambient sources after the shot left');
+  await walk(page, 'fog_gallery', 'to_tower', 'tower', 'to_gallery', 'ch3');
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  const again = await settledSources(page, 'the ambient sources on a second arrival in the fog gallery');
+  expect(again, 'the fog gallery registers the same sources on a second arrival').toBe(gone);
+  console.log(`SH9 release: the fog gallery's own sources ${gone} on the first arrival -> ${again} on the second, with the shot staged and left in between`);
   console.log(
     `SH9 flicker: ambient sources ${baseline} on the shore -> ${up} at ${LIGHTHOUSE_LINE} -> ${gone} in the fog gallery; ` +
       `${points.length} points in the member's box ${JSON.stringify(box)} on a ${stage.w}x${stage.h} stage, ${rounds.length} rounds ${FLICKER_GAP_MS} ms apart; ` +
