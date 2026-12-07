@@ -6208,6 +6208,93 @@ test("executor: a shot chapter's ambient draws through the slot that already hol
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// Fix r2 G2: a rig left pending is rebuilt on its own, so a sync point never destroys a live member's sprite or
+// re-registers its source; a file that never lands is given up once, with a diagnostic.
+
+/** A flicker rig of a part's two members, each on a file of its own. */
+const flickerOn = (file: string, at: Box4): AmbientRig => ({ kind: 'flicker', member: mem(file, [0, 0, 100, 100], at), amp: 0.5, hz: 2, z: 'back' });
+/** A two-rig part: `sheet/lamp` is live at its build, `sheet/lamp_cu` is the rig whose file the test holds back. */
+const TWO_RIGS: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([
+  ['lamp' as BgId, [flickerOn('sheet/lamp', [600, 900, 300, 300]), flickerOn('sheet/lamp_cu', [100, 100, 200, 200])]],
+]);
+const twoRigShots = (): NonNullable<ExecutorDeps<Tex>['shots']> => ({ rigs: () => null, half: () => false, ambient: () => TWO_RIGS });
+/** The live member's sprite node, by the frame it draws. */
+const liveMember = (h: ReturnType<typeof harness>): Node | undefined => h.live('bg').find((x) => x.tex?.url === '/assets/sheet_lamp.avif#0,0,100,100');
+
+test('executor: a sync point rebuilds only the rig whose file was not live', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const land = h.deferLoad('sheet/lamp_cu');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect(sprite, 'the live member drawn').toBeDefined();
+  expect(adds.mock.calls.length, 'the live member registered once').toBe(1);
+  // A sync point that leaves the bg alone: the live member keeps its sprite and its source while the other loads.
+  await h.ex.apply([props()], NOW);
+  await flush();
+  expect(adds.mock.calls.length, 'no source re-registered at a sync point').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(sprite?.alive).toBe(true);
+  // The second file lands: only the second rig is built.
+  land();
+  await flush();
+  expect(adds.mock.calls.length, 'the second rig registered').toBe(2);
+  expect(h.live('bg'), 'the first sprite is still the same node').toContain(sprite);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a rig whose file never lands is given up once, and the live rig is left alone', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const errors = spyErrors();
+  h.deferLoad('sheet/lamp_cu'); // never released: the file never lands
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect([adds.mock.calls.length, sprite?.alive]).toEqual([1, true]);
+  // Twelve sync points: the bound is reached, the rig is given up with one diagnostic, and the live rig is untouched.
+  for (let i = 0; i < 12; i += 1) {
+    await h.ex.apply([props()], NOW);
+    await flush();
+  }
+  expect(adds.mock.calls.length, 'the live member was never re-registered').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(errors.errors.length, 'one diagnostic for the rig given up').toBe(1);
+  errors.restore();
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a rig whose file failed to load is given up at its landing', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const errors = spyErrors();
+  h.failLoad('sheet/lamp_cu');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect([adds.mock.calls.length, sprite?.alive]).toEqual([1, true]);
+  for (let i = 0; i < 3; i += 1) {
+    await h.ex.apply([props()], NOW);
+    await flush();
+  }
+  expect(adds.mock.calls.length, 'the live member was never re-registered').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(errors.errors.length, 'one diagnostic for the failed file').toBe(1);
+  errors.restore();
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Loop props (lane SH9, 05a §5.7): a prop whose manifest entry is a loop prop draws the frames of its own atlas,
 // stepped by one source, instead of the atlas whole; the source and the frames leave with the prop's view.
 

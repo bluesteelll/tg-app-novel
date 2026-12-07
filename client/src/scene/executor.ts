@@ -615,12 +615,15 @@ type LiveMember<T> = { readonly p: MotionPlan; readonly slot: string; readonly h
 /** A bg or a CG in its own anchor (a crossfade holds two); a shot's bg is its root, with its parts by key. */
 type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { readonly rig: ShotRig; readonly parts: Map<string, Part<T>>; readonly anims: readonly Anim[] } };
 /**
- * A backdrop's ambient members (SH9, 05a §5.7): the node over its content, the sprites drawn in it, the rigs they were
- * built from and the removers of the sources that write them (the remover is always called, so `ambientSources` is the
- * leak check). `pending`: a rig was left out because its file was not live at this build (r1 F0), so `syncAmbient`
- * builds it when the file lands.
+ * A backdrop's ambient members (SH9, 05a §5.7): the node over its content and one entry per rig, with the sprites that
+ * rig drew and the removers of the sources that write them (the remover is always called, so `ambientSources` is the
+ * leak check). `pending`: a rig was left out because a file it needs was not live at its build, so `syncAmbient`
+ * builds it - and only it - when the file lands (r1 F0, r2 G2): a live rig's sprite and source are never destroyed
+ * for another rig's wait. `tries`: the sync points that re-attempted it; `stuck`: given up, with one diagnostic
+ * (r2 G2's bound for a file that never lands).
  */
-type AmbientPart<T> = { readonly group: GroupRef; readonly views: readonly View<T>[]; readonly rigs: readonly AmbientRig[]; offs: Array<() => void>; readonly pending: boolean };
+type AmbientRigPart<T> = { readonly rig: AmbientRig; views: View<T>[]; offs: Array<() => void>; pending: boolean; tries: number; stuck: boolean };
+type AmbientPart<T> = { readonly group: GroupRef; readonly rigs: readonly AmbientRig[]; readonly built: readonly AmbientRigPart<T>[] };
 /**
  * A loop prop's frames (SH9, 05a §5.7): the node in its anchor's `content`, one sprite per frame box of the prop's own
  * atlas, the rig they were cut from and the remover of the source that steps them (null until the kit has landed).
@@ -848,7 +851,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     const held = holds.get(holderOf(slot))?.get(id);
     void hold.then(() => {
       if (held !== undefined && holds.get(holderOf(slot))?.get(id) === held) {
-        syncMotion();
+        syncMotion(id);
       }
     });
   };
@@ -856,7 +859,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   /** A shot root's part views (none for a legacy backdrop). */
   const partViews = (v: BackdropView<T>): View<T>[] => [...(v.shot?.parts.values() ?? [])].flatMap((p) => p.views);
   /** A backdrop's ambient sprites (SH9, 05a §5.7). */
-  const ambientViews = (v: BackdropView<T>): readonly View<T>[] => ambients.get(v)?.views ?? [];
+  const ambientViews = (v: BackdropView<T>): readonly View<T>[] => ambients.get(v)?.built.flatMap((b) => b.views) ?? [];
   const shownViews = (): View<T>[] => {
     const out: View<T>[] = [];
     if (bg !== null) {
@@ -1056,7 +1059,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     if (a !== undefined) {
       ambients.delete(v);
     }
-    const ambient = a === undefined ? [] : [retire(a.views, a.group)];
+    const ambient = a === undefined ? [] : [retire(a.built.flatMap((b) => b.views), a.group)];
     const root = retire([v], v.node.anchor, [], v.node.content);
     return () => {
       parts.forEach((f) => f());
@@ -1087,10 +1090,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     if (a === undefined) {
       return;
     }
-    for (const off of a.offs) {
-      off();
+    for (const b of a.built) {
+      for (const off of b.offs) {
+        off();
+      }
+      b.offs.length = 0;
     }
-    a.offs.length = 0;
   };
   /** The ambient's sprites and node, with the view (its sources are already gone). */
   const dropAmbientViews = (v: BackdropView<T>): void => {
@@ -1099,7 +1104,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return;
     }
     ambients.delete(v);
-    a.views.forEach(destroyView);
+    for (const b of a.built) {
+      b.views.forEach(destroyView);
+    }
     adapter.dropGroup(a.group);
   };
   const dropMotionOf = (v: BackdropView<T>): void => {
@@ -1302,22 +1309,20 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
   };
   /**
-   * A backdrop's ambient members (SH9, 05a §5.7): one node over its content, a sprite per member drawn at the member's
-   * plate box, and one source per built kind (`sway` is not built, so a rig of that kind draws nothing). A shot root's
-   * content is in plate px; a legacy backdrop's is in stage px, so its boxes take the backdrop's own placement scale.
-   * Nothing is drawn before the kit lands: `syncAmbient` builds it then. `want` is the stage's slot map: a member is
-   * drawn through the slot that holds its file (r1 F1), and a member whose file is not live leaves the part pending.
+   * One rig of an ambient part: its sprites in the part's node and the source that writes them. A rig whose file is
+   * not live draws nothing and is left pending, and whatever it drew on the way is destroyed again, so a pending rig
+   * leaves no sprite on the stage (r2 G2). `sway` is not built: no sprite, no source, nothing pending.
    */
-  const drawAmbient = (v: BackdropView<T>, rigs: readonly AmbientRig[], handleOf: HandleOf<T>, want: ReadonlyMap<string, AssetId>): void => {
-    const k = kit?.ambient;
-    if (k === undefined || rigs.length === 0) {
-      return;
-    }
-    const scale = v.shot === undefined ? backdropPlacement(adapter.size()).scale : 1;
-    const group = adapter.node(v.node.content, 'ambient');
+  const buildRig = (
+    group: GroupRef,
+    r: AmbientRig,
+    scale: number,
+    k: NonNullable<ShotMotionKit['ambient']>,
+    handleOf: HandleOf<T>,
+    want: ReadonlyMap<string, AssetId>,
+  ): { views: View<T>[]; offs: Array<() => void>; pending: boolean } => {
     const views: View<T>[] = [];
     const offs: Array<() => void> = [];
-    /** A rig was left out because its file was not live: `syncAmbient` builds it when the file lands (r1 F0). */
     let pending = false;
     /** A member's sprite, or null when its file is not live. */
     const spriteOf = (m: Member): SpriteRef | null => {
@@ -1336,48 +1341,46 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return sprite;
     };
     try {
-      for (const r of rigs) {
-        if (r.kind === 'flicker') {
-          const sprite = spriteOf(r.member);
-          if (sprite !== null) {
-            offs.push(loop.addAmbient(k.flickerSource(r, (alpha) => adapter.set(sprite, { alpha }), deps.reduced === true)));
+      if (r.kind === 'flicker') {
+        const sprite = spriteOf(r.member);
+        if (sprite !== null) {
+          offs.push(loop.addAmbient(k.flickerSource(r, (alpha) => adapter.set(sprite, { alpha }), deps.reduced === true)));
+        }
+      } else if (r.kind === 'loop') {
+        const sprites = r.frames.map(spriteOf);
+        if (sprites.every((s): s is SpriteRef => s !== null)) {
+          offs.push(loop.addAmbient(k.loopSource(r, (index) => sprites.forEach((s, i) => adapter.set(s, { alpha: i === index ? 1 : 0 })))));
+        }
+      } else if (r.kind === 'particles') {
+        const slot = slotForFile(want, r.sprite.file);
+        const h = handleOf(slot);
+        const f = h === undefined || h.id !== r.sprite.file ? null : registry.frames(h, [r.sprite.frame]);
+        const frame = f?.ok === true ? f.value[0] : undefined;
+        if (h === undefined || frame === undefined) {
+          pending = true;
+        } else {
+          const [, , w, ht] = r.sprite.at;
+          const pool: SpriteRef[] = [];
+          for (let i = 0; i < Math.min(k.MAX_PARTICLES, Math.max(0, Math.floor(r.count))); i += 1) {
+            const sprite = adapter.sprite('bg', { id: h.id, texture: frame, w: w * scale, h: ht * scale }, group);
+            adapter.set(sprite, { alpha: 0 });
+            views.push({ slot, handle: h, sprite });
+            pool.push(sprite);
           }
-        } else if (r.kind === 'loop') {
-          const sprites = r.frames.map(spriteOf);
-          if (sprites.every((s): s is SpriteRef => s !== null)) {
-            offs.push(loop.addAmbient(k.loopSource(r, (index) => sprites.forEach((s, i) => adapter.set(s, { alpha: i === index ? 1 : 0 })))));
-          }
-        } else if (r.kind === 'particles') {
-          const slot = slotForFile(want, r.sprite.file);
-          const h = handleOf(slot);
-          const f = h === undefined || h.id !== r.sprite.file ? null : registry.frames(h, [r.sprite.frame]);
-          const frame = f?.ok === true ? f.value[0] : undefined;
-          if (h === undefined || frame === undefined) {
-            pending = true;
-          } else {
-            const [, , w, ht] = r.sprite.at;
-            const pool: SpriteRef[] = [];
-            for (let i = 0; i < Math.min(k.MAX_PARTICLES, Math.max(0, Math.floor(r.count))); i += 1) {
-              const sprite = adapter.sprite('bg', { id: h.id, texture: frame, w: w * scale, h: ht * scale }, group);
-              adapter.set(sprite, { alpha: 0 });
-              views.push({ slot, handle: h, sprite });
-              pool.push(sprite);
-            }
-            offs.push(
-              loop.addAmbient(
-                k.particlesSource(r, (list) => {
-                  pool.forEach((sprite, i) => {
-                    const at = list[i];
-                    if (at === undefined) {
-                      adapter.set(sprite, { alpha: 0 });
-                      return;
-                    }
-                    adapter.set(sprite, { x: at.x * scale, y: at.y * scale, w: w * scale * at.scale, h: ht * scale * at.scale, alpha: at.alpha });
-                  });
-                }),
-              ),
-            );
-          }
+          offs.push(
+            loop.addAmbient(
+              k.particlesSource(r, (list) => {
+                pool.forEach((sprite, i) => {
+                  const at = list[i];
+                  if (at === undefined) {
+                    adapter.set(sprite, { alpha: 0 });
+                    return;
+                  }
+                  adapter.set(sprite, { x: at.x * scale, y: at.y * scale, w: w * scale * at.scale, h: ht * scale * at.scale, alpha: at.alpha });
+                });
+              }),
+            ),
+          );
         }
       }
     } catch (e) {
@@ -1385,33 +1388,62 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         off();
       }
       views.forEach(destroyView);
+      throw e;
+    }
+    if (pending) {
+      views.forEach(destroyView);
+      return { views: [], offs: [], pending: true };
+    }
+    return { views, offs, pending: false };
+  };
+  /**
+   * A backdrop's ambient members (SH9, 05a §5.7): one node over its content, a sprite per member drawn at the member's
+   * plate box, and one source per built kind. A shot root's content is in plate px; a legacy backdrop's is in stage px,
+   * so its boxes take the backdrop's own placement scale. Nothing is drawn before the kit lands: `syncAmbient` builds
+   * it then. `want` is the stage's slot map: a member is drawn through the slot that holds its file (r1 F1), and a
+   * member whose file is not live leaves its own rig pending - never the part (r2 G2).
+   */
+  const drawAmbient = (v: BackdropView<T>, rigs: readonly AmbientRig[], handleOf: HandleOf<T>, want: ReadonlyMap<string, AssetId>): void => {
+    const k = kit?.ambient;
+    if (k === undefined || rigs.length === 0) {
+      return;
+    }
+    const scale = v.shot === undefined ? backdropPlacement(adapter.size()).scale : 1;
+    const group = adapter.node(v.node.content, 'ambient');
+    const built: AmbientRigPart<T>[] = [];
+    try {
+      for (const r of rigs) {
+        const b = buildRig(group, r, scale, k, handleOf, want);
+        built.push({ rig: r, views: b.views, offs: b.offs, pending: b.pending, tries: 0, stuck: false });
+      }
+    } catch (e) {
+      for (const b of built) {
+        for (const off of b.offs) {
+          off();
+        }
+        b.views.forEach(destroyView);
+      }
       adapter.dropGroup(group);
       throw e;
     }
-    ambients.set(v, { group, views, rigs, offs, pending });
+    ambients.set(v, { group, rigs, built });
   };
+  /** The sync points a rig whose file is not live is re-attempted at before the part gives it up (r2 G2). */
+  const AMBIENT_TRIES = 8;
   /**
    * The ambient of the backdrop on stage, built once the kit has landed and no batch is unfinished: the kit's late
-   * landing and a re-take come back here, and a chapter whose ambient rigs changed rebuilds it.
+   * landing and a re-take come back here, and a chapter whose ambient rigs changed rebuilds it. `landed`: the file a
+   * take's landing has just brought in, so a rig the bound gave up is still built when its own file arrives.
    */
-  const syncAmbient = (): void => {
+  const syncAmbient = (landed?: AssetId): void => {
+    const k = kit?.ambient;
     const v = bg;
-    if (destroyed || kit?.ambient === undefined || unfinished.length > 0 || v === null || v.slot !== 'bg' || logical.bg === null) {
+    if (destroyed || k === undefined || unfinished.length > 0 || v === null || v.slot !== 'bg' || logical.bg === null) {
       return;
     }
     const rigs = logicalAmbient.get(logical.bg);
     if (rigs === undefined || rigs.length === 0) {
       return;
-    }
-    const have = ambients.get(v);
-    if (have !== undefined) {
-      // The same rigs with nothing missing are left alone; a part left pending is rebuilt at the next sync point, which
-      // is the file's landing or the end of the batch that was in flight (r1 F0).
-      if (have.rigs === rigs && !have.pending) {
-        return;
-      }
-      dropAmbientSources(v);
-      dropAmbientViews(v);
     }
     const want = slots(logical, logicalRigs, logicalAmbient);
     const handleOf: HandleOf<T> = (slot) => {
@@ -1419,6 +1451,47 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       const h = id === undefined ? undefined : holds.get(holderOf(slot))?.get(id)?.bound;
       return h === null || h === undefined || ended(h) ? undefined : h;
     };
+    const have = ambients.get(v);
+    if (have !== undefined && have.rigs === rigs) {
+      // The same rigs: only a rig left pending is built again, so a live rig's sprite and source are never destroyed
+      // for another rig's wait (r2 G2). A rig whose file never lands is given up once, with a diagnostic - at once
+      // when its hold has failed, else after AMBIENT_TRIES sync points; the file's own landing always builds it.
+      const scale = v.shot === undefined ? backdropPlacement(adapter.size()).scale : 1;
+      for (const b of have.built) {
+        if (!b.pending) {
+          continue;
+        }
+        const files = rigFiles(b.rig);
+        const failed = files.some((file) => holds.get(holderOf(slotForFile(want, file)))?.get(file)?.failed === true);
+        const own = landed !== undefined && files.includes(landed);
+        if (failed || (!own && (b.stuck || b.tries >= AMBIENT_TRIES))) {
+          if (!b.stuck) {
+            b.stuck = true;
+            console.error('scene: ambient rig never became live', { kind: b.rig.kind, files, tries: b.tries });
+          }
+          continue;
+        }
+        if (!own) {
+          b.tries += 1;
+        }
+        try {
+          const next = buildRig(have.group, b.rig, scale, k, handleOf, want);
+          if (!next.pending) {
+            b.views = next.views;
+            b.offs = next.offs;
+            b.pending = false;
+            b.stuck = false;
+          }
+        } catch (e) {
+          console.error('scene: ambient failed', e);
+        }
+      }
+      return;
+    }
+    if (have !== undefined) {
+      dropAmbientSources(v);
+      dropAmbientViews(v);
+    }
     try {
       drawAmbient(v, rigs, handleOf, want);
     } catch (e) {
@@ -1668,7 +1741,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * batch (W5): `finish` runs it after the last one. Guarded (triage r4 L2): a bug in the motion path is logged and the
    * faces stay as they are, so it never strands a batch end, rejects a landing, or throws out of `setMotion`.
    */
-  const syncMotion = (): void => {
+  const syncMotion = (landed?: AssetId): void => {
     const k = kit;
     if (destroyed || k === null || unfinished.length > 0) {
       return;
@@ -1678,8 +1751,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     } catch (e) {
       console.error('scene: motion failed', e);
     }
-    // The stage's ambient follows its motion: the kit has landed and no batch is unfinished.
-    syncAmbient();
+    // The stage's ambient follows its motion: the kit has landed and no batch is unfinished. `landed`: the file a
+    // take's landing has just brought in, so a rig the bound gave up is built when its own file arrives (r2 G2).
+    syncAmbient(landed);
   };
   const syncGroups = (k: ShotMotionKit): void => {
     const root = bg;
@@ -3641,8 +3715,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       // The old stage's ambient goes with it too: its sources now, its sprites with its Application; the new stage's
       // sync builds it again from the live handles.
       for (const a of ambients.values()) {
-        for (const off of a.offs) {
-          off();
+        for (const b of a.built) {
+          for (const off of b.offs) {
+            off();
+          }
         }
       }
       ambients.clear();
