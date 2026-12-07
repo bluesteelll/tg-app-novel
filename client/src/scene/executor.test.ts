@@ -6159,6 +6159,55 @@ test("executor: a shot's ambient sources leave with the shot", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// Fix r1 F0: the ambient's file is held from the batch on and kept out of the batch's takes, like a talk or a motion
+// file, so a batch whose ambient file is still loading still finishes; the ambient is built when the file lands.
+
+test('executor: an ambient file that is still loading never delays the batch', async () => {
+  const d = drivenLoop();
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const land = h.deferLoad('sheet/lamp');
+  const batch = track(h.ex.apply([scene('lamp', 'cut')], NOW));
+  await flush();
+  // The batch is over while the ambient's file is still loading, and nothing of the ambient is drawn yet.
+  expect([batch.done, d.loop.stats().ambientSources]).toEqual([true, 0]);
+  // The file lands: the ambient is built then, with no batch in flight.
+  land();
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(h.live('bg').map((x) => x.tex?.url)).toContain('/assets/sheet_lamp.avif#0,0,100,100');
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fix r1 F1: a shot chapter whose `sheet` slot already holds the ambient's file. The file is held ONCE, under that
+// slot, and the member is drawn through it.
+
+test("executor: a shot chapter's ambient draws through the slot that already holds its file", async () => {
+  const d = drivenLoop();
+  const FIGURED = shotRig([{ ...castMember('lamp', 'ally', ALLY_AT), figure: mem('sheet/lamp', [0, 0, 200, 120], [200, 520, 160, 200]) }]);
+  const RIGS: ReadonlyMap<BgId, ShotRig> = new Map([['lamp' as BgId, FIGURED]]);
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => RIGS, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // The member is drawn from the sheet the shot already holds, and its source is on the loop.
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(h.live('bg').map((x) => x.tex?.url)).toContain('/assets/sheet_lamp.avif#0,0,100,100');
+  // One file, one hold: the ambient added no second take of it.
+  expect(h.loadsOf('sheet/lamp')).toBe(1);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // Loop props (lane SH9, 05a §5.7): a prop whose manifest entry is a loop prop draws the frames of its own atlas,
 // stepped by one source, instead of the atlas whole; the source and the frames leave with the prop's view.
 

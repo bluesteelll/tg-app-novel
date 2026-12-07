@@ -327,6 +327,19 @@ function ambientFiles(rigs: readonly AmbientRig[] | undefined): readonly AssetId
   return out;
 }
 const ambientSlot = (file: AssetId): string => `ambient:${file}`;
+/**
+ * The slot under which an ambient member's file is held: the one that already names it where the stage has one (a shot
+ * chapter's `sheet`, r1 F1), else the ambient's own. `slotsOf` never maps one file to two slots, so the first hit is
+ * the only one and the member is drawn through the slot that holds its file - never through a second take of it.
+ */
+function slotForFile(want: ReadonlyMap<string, AssetId>, file: AssetId): string {
+  for (const [slot, id] of want) {
+    if (id === file) {
+      return slot;
+    }
+  }
+  return ambientSlot(file);
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The logical stage
@@ -604,9 +617,10 @@ type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { r
 /**
  * A backdrop's ambient members (SH9, 05a §5.7): the node over its content, the sprites drawn in it, the rigs they were
  * built from and the removers of the sources that write them (the remover is always called, so `ambientSources` is the
- * leak check).
+ * leak check). `pending`: a rig was left out because its file was not live at this build (r1 F0), so `syncAmbient`
+ * builds it when the file lands.
  */
-type AmbientPart<T> = { readonly group: GroupRef; readonly views: readonly View<T>[]; readonly rigs: readonly AmbientRig[]; offs: Array<() => void> };
+type AmbientPart<T> = { readonly group: GroupRef; readonly views: readonly View<T>[]; readonly rigs: readonly AmbientRig[]; offs: Array<() => void>; readonly pending: boolean };
 /**
  * A loop prop's frames (SH9, 05a §5.7): the node in its anchor's `content`, one sprite per frame box of the prop's own
  * atlas, the rig they were cut from and the remover of the source that steps them (null until the kit has landed).
@@ -816,13 +830,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     return hold;
   };
   /**
-   * Takes a slot for a batch. A talk file and a motion-only slot are motion, never awaited (shots §5.2, D3): each is held
-   * under its own holder (`scene:talk:<c>`, `scene:motion:<file>`) from the batch on and kept out of `takes`, so its load
-   * never delays a line; its landing builds the motion that waited for it (D5).
+   * Takes a slot for a batch. A talk file, a motion-only slot and an ambient file are motion, never awaited (shots §5.2,
+   * D3; r1 F0): each is held under its own holder (`scene:talk:<c>`, `scene:motion:<file>`, `scene:ambient:<file>`)
+   * from the batch on and kept out of `takes`, so its load never delays a line; its landing builds the motion that
+   * waited for it (D5) - the ambient through `syncAmbient`, which rebuilds a part whose file was not live at its build.
    */
   const takeFor = (takes: Map<string, Hold<T>>, slot: string, id: AssetId): void => {
     const hold = take(slot, id);
-    if (slot.startsWith('talk:') || slot.startsWith('motion:')) {
+    if (slot.startsWith('talk:') || slot.startsWith('motion:') || slot.startsWith('ambient:')) {
       landing(slot, id, hold);
     } else {
       takes.set(slot, hold);
@@ -1290,9 +1305,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * A backdrop's ambient members (SH9, 05a §5.7): one node over its content, a sprite per member drawn at the member's
    * plate box, and one source per built kind (`sway` is not built, so a rig of that kind draws nothing). A shot root's
    * content is in plate px; a legacy backdrop's is in stage px, so its boxes take the backdrop's own placement scale.
-   * Nothing is drawn before the kit lands: `syncAmbient` builds it then.
+   * Nothing is drawn before the kit lands: `syncAmbient` builds it then. `want` is the stage's slot map: a member is
+   * drawn through the slot that holds its file (r1 F1), and a member whose file is not live leaves the part pending.
    */
-  const drawAmbient = (v: BackdropView<T>, rigs: readonly AmbientRig[], handleOf: HandleOf<T>): void => {
+  const drawAmbient = (v: BackdropView<T>, rigs: readonly AmbientRig[], handleOf: HandleOf<T>, want: ReadonlyMap<string, AssetId>): void => {
     const k = kit?.ambient;
     if (k === undefined || rigs.length === 0) {
       return;
@@ -1301,13 +1317,16 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     const group = adapter.node(v.node.content, 'ambient');
     const views: View<T>[] = [];
     const offs: Array<() => void> = [];
+    /** A rig was left out because its file was not live: `syncAmbient` builds it when the file lands (r1 F0). */
+    let pending = false;
     /** A member's sprite, or null when its file is not live. */
     const spriteOf = (m: Member): SpriteRef | null => {
-      const slot = ambientSlot(m.file);
+      const slot = slotForFile(want, m.file);
       const h = handleOf(slot);
       const f = h === undefined || h.id !== m.file ? null : registry.frames(h, [m.frame]);
       const frame = f?.ok === true ? f.value[0] : undefined;
       if (h === undefined || frame === undefined) {
+        pending = true;
         return null;
       }
       const [x, y, w, ht] = m.at;
@@ -1329,11 +1348,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
             offs.push(loop.addAmbient(k.loopSource(r, (index) => sprites.forEach((s, i) => adapter.set(s, { alpha: i === index ? 1 : 0 })))));
           }
         } else if (r.kind === 'particles') {
-          const slot = ambientSlot(r.sprite.file);
+          const slot = slotForFile(want, r.sprite.file);
           const h = handleOf(slot);
           const f = h === undefined || h.id !== r.sprite.file ? null : registry.frames(h, [r.sprite.frame]);
           const frame = f?.ok === true ? f.value[0] : undefined;
-          if (h !== undefined && frame !== undefined) {
+          if (h === undefined || frame === undefined) {
+            pending = true;
+          } else {
             const [, , w, ht] = r.sprite.at;
             const pool: SpriteRef[] = [];
             for (let i = 0; i < Math.min(k.MAX_PARTICLES, Math.max(0, Math.floor(r.count))); i += 1) {
@@ -1367,7 +1388,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.dropGroup(group);
       throw e;
     }
-    ambients.set(v, { group, views, rigs, offs });
+    ambients.set(v, { group, views, rigs, offs, pending });
   };
   /**
    * The ambient of the backdrop on stage, built once the kit has landed and no batch is unfinished: the kit's late
@@ -1384,7 +1405,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
     const have = ambients.get(v);
     if (have !== undefined) {
-      if (have.rigs === rigs) {
+      // The same rigs with nothing missing are left alone; a part left pending is rebuilt at the next sync point, which
+      // is the file's landing or the end of the batch that was in flight (r1 F0).
+      if (have.rigs === rigs && !have.pending) {
         return;
       }
       dropAmbientSources(v);
@@ -1397,7 +1420,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return h === null || h === undefined || ended(h) ? undefined : h;
     };
     try {
-      drawAmbient(v, rigs, handleOf);
+      drawAmbient(v, rigs, handleOf, want);
     } catch (e) {
       console.error('scene: ambient failed', e);
     }
@@ -2080,7 +2103,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     h: TextureHandle<T>,
     alpha: number,
     shot?: { rig: ShotRig; faces: ReadonlyMap<CharId, ExprId>; handleOf: HandleOf<T> },
-    ambient?: { rigs: readonly AmbientRig[]; handleOf: HandleOf<T> },
+    ambient?: { rigs: readonly AmbientRig[]; handleOf: HandleOf<T>; want: ReadonlyMap<string, AssetId> },
   ): BackdropView<T> => {
     if (shot !== undefined && kit === null) {
       deps.wantMotion?.();
@@ -2100,7 +2123,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         drawPlanes(v, shot.handleOf);
       }
       if (ambient !== undefined) {
-        drawAmbient(v, ambient.rigs, ambient.handleOf);
+        drawAmbient(v, ambient.rigs, ambient.handleOf, ambient.want);
       }
     } catch (e) {
       destroyBackdrop(v);
@@ -2712,9 +2735,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return h === null || h === undefined || ended(h) ? undefined : h;
     };
     /** The target's ambient rigs, when its bg has any (SH9, 05a §5.7); their sprites read their file through the batch. */
-    const ambientOf = (): { rigs: readonly AmbientRig[]; handleOf: HandleOf<T> } | undefined => {
+    const ambientOf = (): { rigs: readonly AmbientRig[]; handleOf: HandleOf<T>; want: ReadonlyMap<string, AssetId> } | undefined => {
       const rigs = target.bg === null ? undefined : b.ambient.get(target.bg);
-      return rigs === undefined || rigs.length === 0 ? undefined : { rigs, handleOf: shotHandle };
+      return rigs === undefined || rigs.length === 0 ? undefined : { rigs, handleOf: shotHandle, want };
     };
     /** The target's shot, when its bg has a rig: the root draws its faces. */
     const shotOf = (): Parameters<typeof backdrop>[3] => {
