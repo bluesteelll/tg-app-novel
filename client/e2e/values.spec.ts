@@ -247,5 +247,7 @@ test("values: another player's code does not open the drawer", async ({ page, re
   await expect(frame, 'Back closed the frame').toBeHidden({ timeout: STEP_MS });
   await atRest(page);
   await page.getByRole('button', { name: t('ru', 'explore.bar_inventory') }).tap();
+  // The sheet itself, so the negative below reads an open inventory and not a closed one (openDiary's locator).
+  await expect(page.locator('.sheet[data-cue-panel="inventory"]'), 'the inventory opened').toBeVisible({ timeout: STEP_MS });
   await expect(page.locator('.inventory .name', { hasText: itemName('medal_moon') }), 'the drawer gave nothing').toHaveCount(0, { timeout: STEP_MS });
 });

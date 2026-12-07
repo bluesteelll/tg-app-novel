@@ -271,15 +271,27 @@ test('mechanics: a tap on the room right after a puzzle closes reaches the room'
   // X8: Back closes the exploration puzzle with the answer in flight; the frame goes at once, the room takes taps.
   await pressBack(page);
   await expect(frame).toBeHidden({ timeout: CUE_MS });
-  // A tap on the study (W1: the drawer's own room, so the late answer's cue lands on the shown drawer): the medal is
+  // A tap on the study (W1: the drawer's own room, so the take lands on the room the hidden frame left): the medal is
   // taken while the attempt is still held.
   await take(page, 'study', 'medal');
   await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the take played' }).toContain('fact:held:added');
   // The answer arrives: a wrong attempt on a per-player drawer. The server counts that run, so the world counts no
-  // attempt (the cue belongs to a static session's local count). The answer's own arrival shows in the session Back
-  // deferred: its end runs when the answer settles, and `presence().puzzle` is the only thing that moves.
+  // attempt (the cue belongs to a static session's local count). Two witnesses, in order: the answer itself — only a
+  // 2xx the page decodes reaches `port.answered` (session.ts), so a 409 `value_changed`, a 5xx or the request's own
+  // timeout can never produce it — and then the settle Back deferred (`presence().puzzle` true to false).
   expect((await debugStats(page)).puzzle, 'the held answer keeps the session open').toBe(true);
+  const answered = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/api\/puzzles\/[^/]+\/attempts$/.test(new URL(r.url()).pathname),
+  );
   await attempt.release();
+  const res = await answered;
+  expect(res.status(), "the late answer is the server's own").toBe(200);
+  const body = (await res.json()) as Record<string, unknown>;
+  expect(
+    [typeof body.correct, typeof body.solved, typeof body.spent, body.attemptsLeft === null || typeof body.attemptsLeft === 'number'],
+    'the answer is the shape the page decodes (decode.ts decodeAttemptResponse)',
+  ).toEqual(['boolean', 'boolean', 'boolean', true]);
+  expect([body.correct, body.solved], 'a wrong answer on a per-player drawer').toEqual([false, false]);
   await expect.poll(async () => (await debugStats(page)).puzzle, { timeout: CUE_MS, message: 'the late answer ended the session' }).toBe(false);
   await page.waitForTimeout(ANSWER_SETTLE_MS);
   expect(await played(page), 'the world counts no per-player attempt').not.toContain('fact:attempt:added');

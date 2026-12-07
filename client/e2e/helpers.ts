@@ -153,11 +153,6 @@ export function events(page: Page): Promise<MockEvent[]> {
 }
 
 /**
- * Opens the app as dev user `uid` (server-dev's `/dev/launch`, 302 to the signed hash) and waits for the mock. One uid
- * per test: purchases and saves are server state, and server-dev's database lives for the whole run. `name` is the
- * user's first name in the initData; `startapp` the launch link's start parameter (`f<invite code>`, META M11).
- */
-/**
  * The page's own GET /api/chapters/<ch>/values answers, by page: launch starts the record before the app asks and
  * playerCode reads the last 200 body. A per-player code never comes from the world file (principle 0).
  */
@@ -178,6 +173,11 @@ function recordValues(page: Page): void {
   });
 }
 
+/**
+ * Opens the app as dev user `uid` (server-dev's `/dev/launch`, 302 to the signed hash) and waits for the mock. One uid
+ * per test: purchases and saves are server state, and server-dev's database lives for the whole run. `name` is the
+ * user's first name in the initData; `startapp` the launch link's start parameter (`f<invite code>`, META M11).
+ */
 export async function launch(page: Page, uid: number, o: { lang?: 'ru' | 'en'; name?: string; startapp?: string } = {}): Promise<void> {
   recordValues(page);
   const query = new URLSearchParams({ uid: String(uid) });
