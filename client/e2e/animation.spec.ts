@@ -684,6 +684,12 @@ test('animation: the lamp flickers in live mode', async ({ page }) => {
   // the equality reddens.
   const gone = await settledSources(page, 'the ambient sources after the shot left');
   await walk(page, 'fog_gallery', 'to_tower', 'tower', 'to_gallery', 'ch3');
+  // The shot is staged again on the way back, so its own sources are on the loop again: without this the equality
+  // below could hold with nothing staged in between. A floor on the shot's own registration, never a comparison with
+  // the destination's count.
+  await expect
+    .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the shot staged again on the way back' })
+    .toBeGreaterThanOrEqual(1);
   await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
   const again = await settledSources(page, 'the ambient sources on a second arrival in the fog gallery');
   expect(again, 'the fog gallery registers the same sources on a second arrival').toBe(gone);
