@@ -10,12 +10,13 @@ import type { Page } from '@playwright/test';
 import sharp from 'sharp';
 
 import { t } from '../src/i18n/index.ts';
-import { restFraming } from '../src/scene/shot-view.ts';
+import { propPlacement } from '../src/scene/layout.ts';
+import { chapterRigs, restFraming } from '../src/scene/shot-view.ts';
 import { decodeAssetManifest } from '../src/story/catalog.ts';
 import { decodeShotRigs } from '../src/story/shots.ts';
-import type { Box, ShotRig } from '../src/story/shots.ts';
+import type { AmbientRig, Box, ShotRig } from '../src/story/shots.ts';
 import type { BgId } from '../src/story/staging.ts';
-import { atRest, chunkFile, debugStats, expect, grantChapter, launch, playCh1ToGate, reachLine, solveOrder, stagePixel, tapHotspot, test, worldSolutions, type DebugStats, type NovelDebug } from './helpers.ts';
+import { atRest, chunkFile, debugStats, enterBeacon, expect, grantChapter, launch, playCh1ToGate, reachLine, solveOrder, stagePixel, tapHotspot, test, walk, worldSolutions, type DebugStats, type NovelDebug } from './helpers.ts';
 
 const CLIENT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** A chapter load, the scene mount and the first batch. */
@@ -54,6 +55,14 @@ const BREATHING_MIN = 20;
 const HELD_MAX = 10;
 /** Past IDLE_AFTER_MS (60 s, render-loop.ts) with no input; the breathing window before it already spent RATE_MS. */
 const IDLE_WAIT_MS = 62_000;
+
+/** SH9's dev user: no other spec names it. */
+const UID_FLICKER = 1316;
+/** The tide's lighthouse shot (`# scene: lighthouse`, story/ch3/main.ink:32) and the first line that shows it. */
+const LIGHTHOUSE = 'lighthouse' as BgId;
+const LIGHTHOUSE_LINE = 'ch3.lighthouse.l001';
+/** Between two rounds of samples in the flicker member's box: its noise lattice turns every 500 ms (hz 2). */
+const FLICKER_GAP_MS = 1_500;
 
 /** The scene's SH7 counters (controller.ts SceneStats), beside the fields helpers.ts reads. */
 type FaceStats = DebugStats['scene'] & {
@@ -528,5 +537,131 @@ test('animation: an idle minute holds the breathing', async ({ page, request }) 
   expect(breathing, 'the drive drawing at its cap').toBeGreaterThanOrEqual(BREATHING_MIN);
   expect(held, "only a face's discrete changes while the continuous sources are held").toBeLessThanOrEqual(HELD_MAX);
   expect(back, 'the breathing back at the phase it held').toBeGreaterThanOrEqual(BREATHING_MIN);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lane SH9's e2e (docs/plans/shots 09d): the lamp's light member breathes inside its amplitude on the tide's
+// lighthouse shot, whose built rig lists the flicker, and the shot's ambient sources leave with the shot.
+
+/**
+ * A member's plate box in stage px, the way the executor draws it: a shot root's content is plate px at the rest
+ * framing, a legacy backdrop's is stage px at the backdrop's own cover placement (executor.ts `placeBackdrop` and
+ * `drawAmbient`). `legacy`: the chapter has no cast rig, so `chapterRigs` is null.
+ */
+function memberStageBox(rig: ShotRig, at: Box, stage: { readonly w: number; readonly h: number }, legacy: boolean): { x: number; y: number; w: number; h: number } {
+  if (legacy) {
+    return propPlacement(stage, at);
+  }
+  const f = restFraming(rig, stage, 1, false);
+  return { x: f.x + at[0] * f.k, y: f.y + at[1] * f.k, w: at[2] * f.k, h: at[3] * f.k };
+}
+
+/**
+ * Points inside `box` that the page shows: the box clipped to the canvas, minus what the quick bar's buttons and the
+ * dialogue paint over. Both are DOM above the canvas, so a sample under one reads the overlay and never the stage.
+ */
+async function shownPoints(page: Page, box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number }): Promise<Array<[number, number]>> {
+  const canvas = await page.locator('canvas').boundingBox();
+  if (canvas === null) {
+    throw new Error('no canvas on the page');
+  }
+  const left = Math.max(box.x, 0);
+  const right = Math.min(box.x + box.w, canvas.width);
+  const top = Math.max(box.y, 0);
+  const bottom = Math.min(box.y + box.h, canvas.height);
+  const painted: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const overlay of [...(await page.locator('nav.quick button').all()), ...(await page.locator('.dialogue').all())]) {
+    const r = await overlay.boundingBox();
+    if (r !== null) {
+      painted.push({ x: r.x - canvas.x, y: r.y - canvas.y, w: r.width, h: r.height });
+    }
+  }
+  const clear = (x: number, y: number): boolean => painted.every((r) => x < r.x - 2 || x >= r.x + r.w + 2 || y < r.y - 2 || y >= r.y + r.h + 2);
+  const points: Array<[number, number]> = [];
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      const x = Math.round(left + ((col + 0.5) / 3) * (right - left));
+      const y = Math.round(top + ((row + 0.5) / 3) * (bottom - top));
+      if (clear(x, y)) {
+        points.push([x, y]);
+      }
+    }
+  }
+  if (right - left < 4 || bottom - top < 4 || points.length < 4) {
+    throw new Error(`fixture shape absent: ${points.length} points of the member's box ${JSON.stringify(box)} show on a ${canvas.width}x${canvas.height} stage`);
+  }
+  return points;
+}
+
+test('animation: the lamp flickers in live mode', async ({ page }) => {
+  test.setTimeout(300_000);
+  // Asserted first, in Node (F13): the built lighthouse rig lists a flicker of its own sheet. A tree without SH9's C4
+  // fails here, before a browser is opened.
+  const decoded = decodeAssetManifest(JSON.parse(readFileSync(path.join(CLIENT_DIR, 'src', 'story-gen', 'free', 'ch3.assets.json'), 'utf8')));
+  if (!decoded.ok) {
+    throw new Error("fixture shape absent: ch3's manifest does not decode");
+  }
+  const manifest = decoded.value;
+  const rigs = decodeShotRigs(manifest.shots);
+  const rig = rigs.ok ? rigs.value.get(LIGHTHOUSE) : undefined;
+  if (rig === undefined) {
+    throw new Error(`fixture shape absent: ch3's manifest has no rig ${LIGHTHOUSE}`);
+  }
+  expect(rig.ambient.map((a) => a.kind), "the built lighthouse rig's ambient kinds").toContain('flicker');
+  const flicker = rig.ambient.find((a): a is Extract<AmbientRig, { readonly kind: 'flicker' }> => a.kind === 'flicker');
+  if (flicker === undefined) {
+    throw new Error('fixture shape absent: the flicker member to sample');
+  }
+  expect(flicker.member.file, "the flicker member's own file").toBe('sheet/lighthouse');
+  // How the executor places a member's plate box on this chapter (executor.ts `placeBackdrop` / `drawAmbient`).
+  const legacy = chapterRigs(manifest) === null;
+
+  await launch(page, UID_FLICKER);
+  await start(page);
+  await page.evaluate(() => (window as unknown as AnimationWindow).__novelDebug?.setAnimation('live'));
+  // The baseline is measured, never assumed: once the kit has landed on the shore, nothing is registered there.
+  await expect.poll(async () => (await sceneOf(page)).motion, { timeout: LINE_MS, message: 'the motion kit ready on the shore' }).toBe('ready');
+  const baseline = (await sceneOf(page)).ambientSources ?? 0;
+
+  // `reachLine` keys a pick by the choice set's FIRST option's line id (helpers.ts), so the lighthouse is the second
+  // option of the shore's `c001`.
+  await reachLine(page, LIGHTHOUSE_LINE, { 'ch3.shore.c001': 1 });
+  await atRest(page);
+  await expect
+    .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: "the lamp's flicker registered on the lighthouse shot" })
+    .toBeGreaterThanOrEqual(1);
+  const up = (await sceneOf(page)).ambientSources ?? 0;
+  expect(up, 'the ambient sources the lighthouse shot added').toBeGreaterThan(baseline);
+
+  // Only the flicker may change a sample: no preview left to sharpen, nothing loading or tweening, and every point
+  // inside the member's own box.
+  await expect.poll(async () => (await sceneOf(page)).previews, { timeout: LINE_MS, message: 'no preview left' }).toBe(0);
+  await atRest(page);
+  const stage = await stageBox(page);
+  const box = memberStageBox(rig, flicker.member.at, stage, legacy);
+  const points = await shownPoints(page, box);
+  const frames = (await sceneOf(page)).ambientFrames ?? 0;
+  const rounds: Rgba[][] = [];
+  for (let round = 0; round < 3; round += 1) {
+    if (round > 0) {
+      await pause(page, FLICKER_GAP_MS);
+    }
+    rounds.push(await readPoints(page, points));
+  }
+  const after = await sceneOf(page);
+  expect(movedBetween(rounds), "a pixel inside the flicker member's box changed between two rounds").toBe(true);
+
+  // The shot leaves: the tower's exit into the fog gallery, whose bg lists no ambient kind of its own.
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  await expect
+    .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the ambient sources after the shot left' })
+    .toBe(baseline);
+  const gone = (await sceneOf(page)).ambientSources ?? 0;
+  console.log(
+    `SH9 flicker: ambient sources ${baseline} on the shore -> ${up} at ${LIGHTHOUSE_LINE} -> ${gone} in the fog gallery; ` +
+      `${points.length} points in the member's box ${JSON.stringify(box)} on a ${stage.w}x${stage.h} stage, ${rounds.length} rounds ${FLICKER_GAP_MS} ms apart; ` +
+      `ambient frames ${frames} -> ${after.ambientFrames ?? 'none'} (a witness, never the proof)`,
+  );
 });
 
