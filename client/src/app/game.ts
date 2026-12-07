@@ -1101,7 +1101,7 @@ export function createGame(deps: GameDeps): Game {
     clear: boolean,
     items: SaveBody['chapterStart']['items'],
   ): Promise<Result<void, GameError>> => {
-    await enterChapter(s, ch, clear, chapterStartWorld(ch.world, items));
+    await enterChapter(s, ch, clear, chapterStartWorld(ch.world, items, EMPTY_WORLD_STATE));
     if (session !== s) {
       return err({ kind: 'busy' });
     }

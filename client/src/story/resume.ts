@@ -97,7 +97,7 @@ function chapterStart(body: SaveBody, ch: LoadedChapter, assets: AssetIndex, pen
   if (!at.ok) {
     return { ok: false, error: { kind: 'runner', error: at.error } };
   }
-  const world: World = { world: chapterStartWorld(ch.world, body.chapterStart.items), reset: null, dropped: [] };
+  const world: World = { world: chapterStartWorld(ch.world, body.chapterStart.items, EMPTY_WORLD_STATE), reset: null, dropped: [] };
   return { ok: true, value: { level: 'chapter-start', pendingStart, storyUpdated, ...at.value, staging: EMPTY_SNAPSHOT, ...world } };
 }
 

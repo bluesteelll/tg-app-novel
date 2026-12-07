@@ -5,7 +5,7 @@
 // mechanics/data/index.ts builds the entry from them; it imports nothing from data/conditions.ts, so it is off the
 // registry's load cycle. Its data is plain JSON. Whether a carry holds across the chapters (story/items.json, the giver's
 // paths and leaves) is the story gate's (client/scripts/story/mechanics/carry.ts). It keeps no fact and no slice. Pure.
-import { EMPTY_WORLD_STATE, type WorldState } from '../../explore/state.ts';
+import type { WorldState } from '../../explore/state.ts';
 import type { Result } from '../../story/catalog.ts';
 import type { ItemId } from '../../world/types.ts';
 import type { Issue, KernelWorld, OwnedAt, OwnedRaw } from '../contract.ts';
@@ -95,14 +95,16 @@ export function carriedOut(w: KernelWorld | null, s: WorldState): readonly ItemI
 
 /**
  * The world a receiving chapter starts with: the inherited items that were carried out of the giver, plus every
- * required one, in `inherits` order. Nothing to hold - no world, or no `inherits` - answers the shared frozen
- * `EMPTY_WORLD_STATE` itself, so a start allocates nothing and can never write through the constant.
+ * required one, in `inherits` order. Nothing to hold - no world, or no `inherits` - answers `empty` itself, the
+ * shared frozen constant its caller passes, so a start allocates nothing and can never write through the constant.
+ * The constant is a parameter (fork F12): a value import of `explore/state.ts` here makes the bundler hoist that
+ * module into a chunk of its own, which the engine chunk then imports statically (`scan: engine-static-deps`).
  */
-export function chapterStartWorld(w: KernelWorld | null, carried: readonly ItemId[]): WorldState {
+export function chapterStartWorld(w: KernelWorld | null, carried: readonly ItemId[], empty: WorldState): WorldState {
   if (w === null || w.mods.carry.inherits.length === 0) {
-    return EMPTY_WORLD_STATE;
+    return empty;
   }
-  return { ...EMPTY_WORLD_STATE, held: w.mods.carry.inherits.filter((e) => e.required || carried.includes(e.id)).map((e) => e.id) };
+  return { ...empty, held: w.mods.carry.inherits.filter((e) => e.required || carried.includes(e.id)).map((e) => e.id) };
 }
 
 /**

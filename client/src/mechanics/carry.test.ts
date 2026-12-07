@@ -54,13 +54,13 @@ test('carry: the start world holds the required items and the carried optional o
     { id: 'coin', required: false },
   ]);
   // (carried ∩ inherits) ∪ required(inherits), in `inherits` order: the carried lamp, then the required key.
-  expect(chapterStartWorld(w, [it('lamp')])).toEqual({ ...EMPTY_WORLD_STATE, held: ['lamp', 'key'] });
+  expect(chapterStartWorld(w, [it('lamp')], EMPTY_WORLD_STATE)).toEqual({ ...EMPTY_WORLD_STATE, held: ['lamp', 'key'] });
   // Nothing carried: the required key alone, so a new game at this chapter still holds it.
-  expect(chapterStartWorld(w, []).held).toEqual(['key']);
+  expect(chapterStartWorld(w, [], EMPTY_WORLD_STATE).held).toEqual(['key']);
   // An item the receiver does not inherit is not held, whoever carried it.
-  expect(chapterStartWorld(w, [it('lamp'), it('ghost')]).held).toEqual(['lamp', 'key']);
+  expect(chapterStartWorld(w, [it('lamp'), it('ghost')], EMPTY_WORLD_STATE).held).toEqual(['lamp', 'key']);
   // A start world is a fresh object: the shared frozen constant is never written through.
-  expect(chapterStartWorld(w, [it('lamp')])).not.toBe(EMPTY_WORLD_STATE);
+  expect(chapterStartWorld(w, [it('lamp')], EMPTY_WORLD_STATE)).not.toBe(EMPTY_WORLD_STATE);
 });
 
 test('carry: a receiver without inherits, or a chapter without a world, starts empty', () => {
@@ -69,8 +69,8 @@ test('carry: a receiver without inherits, or a chapter without a world, starts e
   expect(bare.mods.carry.marks).toEqual(['key']);
   expect(bare.mods.carry.inherits).toEqual([]);
   // The constant itself, not a copy of it: nothing to hold, so nothing is allocated and nothing can be written through.
-  expect(chapterStartWorld(bare, [it('key')])).toBe(EMPTY_WORLD_STATE);
-  expect(chapterStartWorld(null, [it('key')])).toBe(EMPTY_WORLD_STATE);
+  expect(chapterStartWorld(bare, [it('key')], EMPTY_WORLD_STATE)).toBe(EMPTY_WORLD_STATE);
+  expect(chapterStartWorld(null, [it('key')], EMPTY_WORLD_STATE)).toBe(EMPTY_WORLD_STATE);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
