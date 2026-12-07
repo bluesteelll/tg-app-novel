@@ -71,6 +71,113 @@
       "loc": "lamp_room",
       "frame": "insert",
       "cast": []
+    },
+    {
+      "id": "street_wide",
+      "loc": "street",
+      "frame": "wide",
+      "cast": [
+        {
+          "char": "ally",
+          "view": "face",
+          "rest": "neutral"
+        },
+        {
+          "char": "stranger",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "street_stranger_cu",
+      "loc": "street",
+      "frame": "close",
+      "cast": [
+        {
+          "char": "stranger",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "street_ally_cu",
+      "loc": "street",
+      "frame": "close",
+      "cast": [
+        {
+          "char": "ally",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "hall_gate_ally_cu",
+      "loc": "hall",
+      "frame": "close",
+      "cast": [
+        {
+          "char": "ally",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "hall_gate_breach_cu",
+      "loc": "hall",
+      "frame": "close",
+      "cast": [
+        {
+          "char": "ally",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "hall_gate_wide",
+      "loc": "hall",
+      "frame": "wide",
+      "cast": [
+        {
+          "char": "ally",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
+    },
+    {
+      "id": "cellar_grate",
+      "loc": "cellar",
+      "frame": "close",
+      "cast": []
+    },
+    {
+      "id": "hall",
+      "loc": "hall",
+      "frame": "room",
+      "cast": []
+    },
+    {
+      "id": "study",
+      "loc": "study",
+      "frame": "room",
+      "cast": []
+    },
+    {
+      "id": "cellar",
+      "loc": "cellar",
+      "frame": "room",
+      "cast": []
+    },
+    {
+      "id": "room",
+      "loc": "room",
+      "frame": "room",
+      "cast": []
     }
   ]
 }

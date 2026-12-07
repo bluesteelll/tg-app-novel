@@ -22,6 +22,7 @@ import type { Box, LookIndex, Member, ShotRig } from '../src/story/shots.ts';
 import type { AssetId, BgId, CamState, CharId, ExprId } from '../src/story/staging.ts';
 import {
   ANSWER_SETTLE_MS,
+  arrangeOrder,
   atRest,
   debugStats,
   devToken,
@@ -30,8 +31,11 @@ import {
   grantChapter,
   holdRequests,
   hotspot,
+  hotspotLabel,
   launch,
+  playCh1ToGate,
   playerCode,
+  puzzleFrame,
   reachLine,
   solveCode,
   stagePixel,
@@ -61,6 +65,10 @@ const UID_PUSH = 1209;
 const UID_WINDOW = 1210;
 /** Fresh dev user of the drawer's cue (lane SH10): the solve's writer cue reaches the scene. */
 const UID_CUE = 1211;
+/** Fresh dev users of the three moved tests (lane SH11, 09e:68-86): F16, F17 and F18. */
+const UID_WIDE = 1212;
+const UID_CHOICE = 1213;
+const UID_ROOM_EVENT = 1214;
 const CLOSE_UP = 'lamp_keeper_cu' as BgId; // a shot id of story/shots.json
 const KEEPER = 'keeper' as CharId; // a cast id of story/cast.json
 const SMILE = 'smile' as ExprId; // an expression of assets/catalog.json
@@ -1109,4 +1117,242 @@ test('shots: opening the drawer moves its prop anchor', async ({ page }) => {
       message: 'a cue tween started on prop:study.drawer (the cue reached the scene and no tween started)',
     })
     .toBeGreaterThan(started);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The three tests SH5a designed and SH11's restage creates the shapes of (09e:68-86; 10-budgets-and-validation.md F16-F18).
+// Each reads its shape in Node from the built manifest and look first and fails "fixture shape absent" without it.
+
+/** ch1's free manifest as the build under test writes it (the public story-gen manifest). */
+function ch1Manifest(): AssetManifest {
+  const m = decodeAssetManifest(JSON.parse(readFileSync(path.join(CLIENT_DIR, 'src', 'story-gen', 'free', 'ch1.assets.json'), 'utf8')));
+  if (!m.ok) {
+    throw new Error(`fixture shape absent: ch1's assets.json does not decode: ${JSON.stringify(m.error)}`);
+  }
+  return m.value;
+}
+
+/** Every image id of a shot: its plate, its sheet and its face and talk files. */
+function shotFileIds(manifest: AssetManifest, shot: string): AssetId[] {
+  return (Object.keys(manifest.assets) as AssetId[]).filter(
+    (id) => id === `bg/${shot}` || id === `sheet/${shot}` || id.startsWith(`face/${shot}/`) || id.startsWith(`talk/${shot}/`),
+  );
+}
+
+/**
+ * The ids at the budget's full price (`budget.ts` windowSum: the decoded bytes plus the larger file); an id that is
+ * no image of the manifest is a missing shape, not a zero.
+ */
+function fullPrice(manifest: AssetManifest, ids: readonly AssetId[]): number {
+  let total = 0;
+  for (const id of ids) {
+    const e = manifest.assets[id];
+    if (e?.kind !== 'image') {
+      throw new Error(`fixture shape absent: ch1's manifest has no image ${id}`);
+    }
+    total += e.decodedBytes + Math.max(e.avif.bytes, e.webp.bytes);
+  }
+  return total;
+}
+
+/** The scheduler idle before a tap: the window's need live, nothing loading, no preview (the plan's 5 s bound). */
+async function windowLive(page: Page): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const s = await windowScene(page);
+        return s.window.pending + s.pendingLoads + s.previews;
+      },
+      { timeout: 5_000, message: 'the window live before the tap' },
+    )
+    .toBe(0);
+}
+
+/**
+ * Stamps in the page the first moment `want` holds after `tap` - a line id on the dialogue, a choice set, or a room's
+ * hotspot by its label - and returns the ms from the tap to that stamp (F2's observer, widened to the three things a
+ * cut or a return shows).
+ */
+async function tapTimed(page: Page, want: { line?: string; choices?: boolean; label?: string }, tap: () => Promise<void>): Promise<number> {
+  await page.evaluate((w) => {
+    const win = window as unknown as { __cutShownAt?: number };
+    delete win.__cutShownAt;
+    const holds = (): boolean => {
+      if (w.label !== undefined) {
+        return [...document.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === w.label);
+      }
+      if (w.choices === true) {
+        return document.querySelectorAll('.choices button').length > 0;
+      }
+      const box = document.querySelector<HTMLElement>('.dialogue');
+      return box !== null && !box.hidden && box.getAttribute('data-line-id') === w.line;
+    };
+    if (holds()) {
+      win.__cutShownAt = performance.now();
+      return;
+    }
+    const obs = new MutationObserver(() => {
+      if (holds()) {
+        win.__cutShownAt = performance.now();
+        obs.disconnect();
+      }
+    });
+    obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-line-id', 'hidden', 'aria-label'] });
+  }, want);
+  const tappedAt = await page.evaluate(() => performance.now());
+  await tap();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __cutShownAt?: number }).__cutShownAt ?? null), {
+      timeout: LINE_MS,
+      message: `the step after the tap (${JSON.stringify(want)})`,
+    })
+    .not.toBeNull();
+  const shownAt = await page.evaluate(() => (window as unknown as { __cutShownAt?: number }).__cutShownAt ?? null);
+  return (shownAt ?? Number.POSITIVE_INFINITY) - tappedAt;
+}
+
+test('shots: wide, close-up, reverse close-up, wide never waits', async ({ page }) => {
+  // F16 (shots §5.8, 09e:33-42): ch1's arrival as wide -> CU A -> CU B -> wide, whose three shots' full files cross
+  // STEADY, so the window cannot hold all three. Every bg after the first is answered 1.5 s late and the cuts still
+  // show at once, the last from the bytes the choice's window held.
+  test.setTimeout(300_000);
+  const look = ch1Look();
+  const manifest = ch1Manifest();
+  const sum = fullPrice(manifest, [...shotFileIds(manifest, 'street_wide'), ...shotFileIds(manifest, 'street_stranger_cu'), ...shotFileIds(manifest, 'street_ally_cu')]);
+  console.log(`shots F16: full(street_wide) + full(street_stranger_cu) + full(street_ally_cu) = ${sum} B (STEADY ${STEADY_BYTES} B)`);
+  if (sum <= STEADY_BYTES) {
+    throw new Error(`fixture shape absent: the three shots' full files (${sum} B) do not cross ${STEADY_BYTES} B`);
+  }
+  const a006 = stepWindow(look, 'ch1.arrival.a006');
+  if (a006 === null || !a006.need.includes('bg/street_ally_cu' as AssetId) || !a006.hope.includes('bg/street_wide' as AssetId)) {
+    throw new Error("fixture shape absent: ch1.arrival.a006's window does not need bg/street_ally_cu and hope bg/street_wide");
+  }
+  let first: string | null = null;
+  await page.route(/\/assets\/bg-[^/]+\.(?:avif|webp)$/, async (route) => {
+    const url = route.request().url();
+    first ??= url;
+    if (url !== first) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    await route.fallback();
+  });
+  await launch(page, UID_WIDE);
+  await play(page, 'stories.start', 'manor');
+  await reachLine(page, 'ch1.arrival.a005');
+  await windowLive(page);
+  const cuA = await tapTimed(page, { line: 'ch1.arrival.a006' }, () => page.locator('.dialogue .tap').tap());
+  await reachLine(page, 'ch1.arrival.a008');
+  await windowLive(page);
+  const cuB = await tapTimed(page, { choices: true }, () => page.locator('.dialogue .tap').tap());
+  await windowLive(page);
+  const wide = await tapTimed(page, { line: 'ch1.arrival.a009' }, () => page.locator('.choices button').nth(0).tap());
+  console.log(`shots F16: CU A ${cuA.toFixed(0)} ms, CU B ${cuB.toFixed(0)} ms, the wide from held bytes ${wide.toFixed(0)} ms after their taps`);
+  expect(cuB, 'the cut to CU B after its tap, in ms').toBeLessThanOrEqual(300);
+  expect(wide, "the cut back to the wide (c001's) after its tap, in ms").toBeLessThanOrEqual(300);
+});
+
+test('shots: a choice cut decodes from bytes held since the choice', async ({ page }) => {
+  // F17 (shots §5.8, 09e:45-54): the choice's window holds both reply openers warm and the second is refused under
+  // STEADY, so tapping c001 shows its line from bytes the window held: no request for the wide's files after the tap.
+  test.setTimeout(300_000);
+  const look = ch1Look();
+  const manifest = ch1Manifest();
+  const choice = stepWindow(look, 'ch1.arrival.c001');
+  if (choice === null || !choice.warm.includes('bg/street_wide' as AssetId) || !choice.warm.includes('bg/street_stranger_cu' as AssetId)) {
+    throw new Error("fixture shape absent: the choice's window does not hold both reply openers warm");
+  }
+  const sum = fullPrice(manifest, [...shotFileIds(manifest, 'street_ally_cu'), ...shotFileIds(manifest, 'street_wide'), ...shotFileIds(manifest, 'street_stranger_cu')]);
+  console.log(`shots F17: full(choice CU) + full(opener 1) + full(opener 2) = ${sum} B (STEADY ${STEADY_BYTES} B)`);
+  if (sum <= STEADY_BYTES) {
+    throw new Error(`fixture shape absent: the choice CU and its two openers (${sum} B) do not cross ${STEADY_BYTES} B`);
+  }
+  const wideUrls = shotFileIds(manifest, 'street_wide').flatMap((id) => {
+    const e = manifest.assets[id];
+    return e?.kind === 'image' ? [e.avif.url, e.webp.url, ...(e.half === undefined ? [] : [e.half.avif.url, e.half.webp.url])] : [];
+  });
+  let armed = false;
+  await page.route(/\/assets\/bg-[^/]+\.(?:avif|webp)$/, async (route) => {
+    if (armed) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    await route.fallback();
+  });
+  await launch(page, UID_CHOICE);
+  await play(page, 'stories.start', 'manor');
+  await reachLine(page, 'ch1.arrival.a008');
+  await page.locator('.dialogue .tap').tap();
+  await expect.poll(async () => (await shownNow(page)).choices.length, { timeout: LINE_MS, message: 'the choice set' }).toBeGreaterThan(0);
+  armed = true;
+  await windowLive(page);
+  const at = await windowScene(page);
+  console.log(`shots F17: at the choice warm ${at.warm} (${at.warmBytes} B), live ${at.liveBytes} B, ids ${at.window.ids.join(',')}`);
+  const asked: string[] = [];
+  const onRequest = (r: { url(): string }): void => {
+    const p = new URL(r.url()).pathname;
+    if (wideUrls.includes(p)) {
+      asked.push(p);
+    }
+  };
+  page.on('request', onRequest);
+  const ms = await tapTimed(page, { line: 'ch1.arrival.a009' }, () => page.locator('.choices button').nth(0).tap());
+  page.off('request', onRequest);
+  console.log(`shots F17: ch1.arrival.a009 shown ${ms.toFixed(0)} ms after the tap; requests for the wide's files after it: ${asked.join(', ') || 'none'}`);
+  expect(ms, "the reply's line after the tap, in ms").toBeLessThan(1000);
+  expect(asked, "no request for the wide's files after the tap").toEqual([]);
+});
+
+test('shots: an exchange inside a room event never waits', async ({ page }) => {
+  // F18 (shots §5.8, 09e:55-66): manor_gate_forced's two CU shots and its 1080 last shot, with EN's room:hall and
+  // room:study resident (the gate has no close-up, so releaseHolders releases nothing): full(CU A) + full(CU B) +
+  // full(room:hall) crosses STEADY, every image fetch from the third wrong Try's tap is 1.5 s late, and no cut waits.
+  test.setTimeout(300_000);
+  const look = ch1Look();
+  const manifest = ch1Manifest();
+  const hall = stepWindow(look, 'r:hall');
+  const sum = fullPrice(manifest, [...shotFileIds(manifest, 'hall_gate_ally_cu'), ...shotFileIds(manifest, 'hall_gate_breach_cu'), ...(hall?.need ?? [])]);
+  console.log(`shots F18: full(hall_gate_ally_cu) + full(hall_gate_breach_cu) + full(r:hall) = ${sum} B (STEADY ${STEADY_BYTES} B)`);
+  if (hall === null || sum <= STEADY_BYTES) {
+    throw new Error(`fixture shape absent: the two gate close-ups and room:hall (${sum} B) do not cross ${STEADY_BYTES} B`);
+  }
+  let armed = false;
+  await page.route(/\/assets\/[^/]+\.(?:avif|webp)$/, async (route) => {
+    if (armed) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    await route.fallback();
+  });
+  await launch(page, UID_ROOM_EVENT);
+  await play(page, 'stories.start', 'manor');
+  await playCh1ToGate(page);
+  const { gate } = worldSolutions();
+  const wrong = [gate[1] ?? 0, gate[0] ?? 0, ...gate.slice(2)]; // two pieces swapped: never the solution
+  const frame = puzzleFrame(page, 'gate');
+  for (const left of [2, 1]) {
+    await arrangeOrder(page, 'gate', wrong);
+    await frame.getByRole('button', { name: t('ru', 'puzzle.try') }).tap();
+    await expect(frame.getByText(t('ru', 'puzzle.attempts_left', { n: left }))).toBeVisible({ timeout: LINE_MS });
+  }
+  await arrangeOrder(page, 'gate', wrong);
+  const rooms = (await windowScene(page)).rooms;
+  console.log(`shots F18: rooms before the third wrong Try: ${rooms.join(', ')}`);
+  if (!rooms.includes('room:hall') || !rooms.includes('room:study')) {
+    throw new Error(`fixture shape absent: room:hall and room:study are not resident before the third wrong Try (${rooms.join(', ')})`);
+  }
+  await windowLive(page);
+  armed = true;
+  const f002 = await tapTimed(page, { line: 'ch1.manor_gate_forced.f002' }, () => frame.getByRole('button', { name: t('ru', 'puzzle.try') }).tap());
+  await windowLive(page);
+  const f001 = await tapTimed(page, { line: 'ch1.manor_gate_forced.f001' }, () => page.locator('.dialogue .tap').tap());
+  await windowLive(page);
+  const f003 = await tapTimed(page, { line: 'ch1.manor_gate_forced.f003' }, () => page.locator('.dialogue .tap').tap());
+  await windowLive(page);
+  const back = await tapTimed(page, { label: hotspotLabel('hall', 'to_study') }, () => page.locator('.dialogue .tap').tap());
+  await atRest(page);
+  const after = (await windowScene(page)).rooms;
+  console.log(`shots F18: f002 ${f002.toFixed(0)} ms, f001 ${f001.toFixed(0)} ms, f003 ${f003.toFixed(0)} ms, the return ${back.toFixed(0)} ms; rooms after it ${after.join(', ')}`);
+  expect(f002, 'the first cut (f002) after the Try, in ms').toBeLessThanOrEqual(300);
+  expect(f001, 'the second cut (f001) after its tap, in ms').toBeLessThanOrEqual(300);
+  expect(f003, 'the last cut (f003) after its tap, in ms').toBeLessThanOrEqual(300);
+  expect(back, 'the return to the hall after its tap, in ms').toBeLessThanOrEqual(300);
+  expect(after, 'the study is resident again after the return').toContain('room:study');
 });
