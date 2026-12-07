@@ -143,6 +143,11 @@
   `room` has no rig, no planes and no cast at `c56512a`; the overlap check must be recorded as VACUOUS, never as green,
   and the rect goes to the narrative-designer with the binding constraint that it must clear the view's `at` boxes once
   SH11 restages ch1. Changed by RULINGS 206 (as of `c56512a`; docs lane `docs-errata-r1`, group I).
+  **Erratum 2026-12-07 (RULING 216 (b)):** the label no longer goes on `desk_view` - it moves into the `cellar` room
+  (`bg: "cellar"`, `on: 'bg'`), so the rect is re-measured against the cellar's hotspots, not the view's `at` boxes. The
+  overlap check stays VACUOUS, never green: `cellar` has no rig planes and no cast on the launch base, and SH11's §1.7
+  keeps it that way. The former text above stays as the record. Changed by RULING 216 (as of `e49d3b4`; docs lane
+  `docs-errata-r3`, group B).
 - **Lock (14; round 6 +1, r5 W1; round 7 -1, E-P16 (a)):** `client/src/mechanics/data/labels.ts` (new), `client/src/mechanics/data/index.ts`,
   `client/scripts/story/mechanics/labels.ts` (new, node-free: the rules, `LABEL_CODES`, `LABELS_LINT`, `LABELS_TEXTS:
   TextWalker<LabelsData>` with the reach of §6.2),
@@ -249,7 +254,14 @@
   labels-only batch after the teardown); (4) the story label (narrative-designer): one label holding
   `$code(drawer)` on a view room of the manor section (GM4's demo view), declared as a second clue of the drawer in its
   `clues` (`{visited: <view>}`, the label's reach), and its en entry in `story/locales/en/ch1.json`; placement within
-  the lints, look per OQ7. **The texts carrier (RULING 206 (e)):** the narrative-designer writes ONLY the read-only
+  the lints, look per OQ7. **Erratum 2026-12-07 (RULING 216 (b)):** the placement is no longer a view room of the manor
+  section - the label MOVES into the `cellar` room (`bg: "cellar"`, `on: 'bg'`), the `desk_view` entry is removed, the
+  rect is re-measured against the cellar's hotspots and the clue / reach is re-read for the cellar by a second
+  narrative-designer pass (`C:/tmp/novel-orch/gm6d2/texts_r2.md`: the rect, the ru / en strings carrying
+  `$code(drawer)`, the exact JSON snippets and the reach reading). The label's own id stays `drawer_code` and its text
+  id stays `ch1.manor.l013`; the GM6d2 developer applies the snippets verbatim and stays the single writer of
+  `story/ch1/world.json` and `story/locales/en/ch1.json`. The former text above stays as the record. Changed by RULING
+  216 (as of `e49d3b4`; docs lane `docs-errata-r3`, group B). **The texts carrier (RULING 206 (e)):** the narrative-designer writes ONLY the read-only
   report `C:/tmp/novel-orch/gm6d2/texts_r1.md` - the label's line ID, its ru and en strings carrying the `$code(drawer)`
   placeholder, its rect under R-S2, and the exact JSON snippets to apply - and does NOT touch the repository; the GM6d2
   developer applies the strings VERBATIM and is the SINGLE WRITER of `story/ch1/world.json` and
