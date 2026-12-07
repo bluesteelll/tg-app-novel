@@ -174,14 +174,20 @@ test("values: the diary shows the player's own code and it opens the drawer", as
 
 test('values: a failing values route masks the code and Retry shows it', async ({ page }) => {
   test.setTimeout(240_000);
-  // Every values request fails until the Retry is tapped, so no automatic refetch can settle the entry first.
+  // Every values request fails until the Retry is tapped, so no automatic refetch can settle the entry first. The
+  // first one is HELD until the diary is open: the prompt follows the store's own `failing()` (yields.ts `syncPrompt`)
+  // and its toast band covers the inventory's tab row, so the documents tab answers only while no prompt is up. The
+  // hold stays far inside the app's own request timeout (api/http.ts REQUEST_TIMEOUT_MS = 20 s).
   let failing = true;
+  let fail: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (fail = resolve));
   await page.route(VALUES_URL, async (route) => {
-    if (failing) {
-      await route.abort('failed');
+    if (!failing) {
+      await route.fallback();
       return;
     }
-    await route.fallback();
+    await held;
+    await route.abort('failed');
   });
   await launch(page, UID_FAILING);
   await startManor(page);
@@ -190,9 +196,12 @@ test('values: a failing values route masks the code and Retry shows it', async (
   const spans = reader.locator('p span[data-value]');
   await expect(spans, 'the masked code is still one value run').toHaveCount(1);
   await expect(spans).toHaveText(VALUE_MASK.repeat(dials()));
+  // The held request fails: the entry is failed, the prompt goes up, and the open diary keeps the mask.
+  fail();
   const prompt = page.locator('.toast[data-variant="prompt"]');
   await expect(prompt, 'the Retry prompt').toBeVisible({ timeout: STEP_MS });
   await expect(prompt.locator('[data-toast-text]')).toHaveText(vt('ru', 'values.failed'));
+  await expect(spans, 'the failing route masks the code').toHaveText(VALUE_MASK.repeat(dials()));
   // Retry re-issues the failed request; the route answers now, and the open diary shows this player's code.
   failing = false;
   await prompt.getByRole('button', { name: vt('ru', 'values.retry') }).tap();
@@ -232,6 +241,10 @@ test("values: another player's code does not open the drawer", async ({ page, re
   const body = (await res.json()) as { correct: boolean; solved: boolean };
   expect([body.correct, body.solved], "another player's code solves nothing here").toEqual([false, false]);
   await expect(frame, 'the drawer stays locked').toBeVisible({ timeout: STEP_MS });
+  // The frame covers the room, so the bar's inventory button is inert under it (App.svelte:75 `ui.puzzle.covers`).
+  // Back closes the exploration puzzle (mechanics.spec.ts's X8), and the room answers again.
+  await page.evaluate(() => (window as unknown as E2eWindow).__tgMock.pressBack());
+  await expect(frame, 'Back closed the frame').toBeHidden({ timeout: STEP_MS });
   await atRest(page);
   await page.getByRole('button', { name: t('ru', 'explore.bar_inventory') }).tap();
   await expect(page.locator('.inventory .name', { hasText: itemName('medal_moon') }), 'the drawer gave nothing').toHaveCount(0, { timeout: STEP_MS });
