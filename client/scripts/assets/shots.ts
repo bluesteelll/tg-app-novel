@@ -3,8 +3,8 @@
 // kind packs into (§2.6: the sheet, a face file per non-rest expression, a talk file per spoken one), their placeholder
 // SVGs or raster px, and what a chapter manifest carries of them (its rigs and its look). No node:*, no sharp: the
 // encoders and IO stay in assets.ts.
-import type { AssetCatalog } from '../../src/story/catalog.ts';
-import type { Box, CastRig, FaceRig, Frame, LookIndex, LoopRig, Member, MotionSet, ShotRig, ShotWindow } from '../../src/story/shots.ts';
+import type { AmbientKind, AssetCatalog } from '../../src/story/catalog.ts';
+import type { AmbientRig, Box, CastRig, FaceRig, Frame, LookIndex, LoopRig, Member, MotionSet, ShotRig, ShotWindow } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../../src/story/staging.ts';
 import type { Shot } from '../story/shots/list.ts';
 import { SHOT_USAGE_FILE } from '../story/shots/usage.ts';
@@ -55,9 +55,12 @@ export type CastLayers<F = string> = {
 };
 /** A plane cut out of a `src` shot's original (§4.1 `layers`, kind `plane`): drawn at `depth`, in front or behind. */
 export type PlaneLayer<F = string> = { readonly layer: Layer<F>; readonly depth: number; readonly pivot: readonly [number, number]; readonly front: boolean };
+/** One synthesized ambient state (SH9, shots §5.7): the kind its catalog bg lists and its flat rect on the plate. */
+export type AmbientLayer<F = string> = { readonly kind: AmbientKind; readonly layer: Layer<F> };
 /**
  * A shot's layer set on its plate; `cast` back to front. `planes` and `focus` come from a `src` shot's shot.json; a
- * placeholder has neither (no planes, the focus at the plate's centre).
+ * placeholder has neither (no planes, the focus at the plate's centre). `ambient` (SH9): the states its catalog bg's
+ * ambient kinds ask for, absent where it lists none.
  */
 export type ShotLayers<F = string> = {
   readonly shot: BgId;
@@ -67,6 +70,7 @@ export type ShotLayers<F = string> = {
   readonly cast: readonly CastLayers<F>[];
   readonly planes?: readonly PlaneLayer<F>[];
   readonly focus?: readonly [number, number];
+  readonly ambient?: readonly AmbientLayer<F>[];
 };
 
 /** Per character, every expression some chapter shows it in, and whether it speaks in it (the union of the needs). */
@@ -178,6 +182,27 @@ function exprHue(catalog: AssetCatalog, char: CharId, expr: ExprId): number {
  * and (where spoken) talk states: the upper bound. Each state is a flat rect in the expression's vocabulary hue, the
  * motion states lighter or darker tints; hair locks and the figure plane in the rest hue, darker.
  */
+/** A synthesized ambient state's side, and the step along the plate's top edge between two of them (SH9). */
+const AMBIENT_SIDE = 200;
+const AMBIENT_STEP = 240;
+
+/**
+ * SH9 (shots §5.7): one flat rect per ambient kind the shot's OWN catalog bg lists, in that bg's vocabulary hue, even
+ * sized and inside the plate (the runtime's `member()` checks `at` against the plate, `packFile` refuses an odd or
+ * over-2048 state). A bg that lists none yields none, so a shot without ambient keeps the layer set it had.
+ */
+function ambientLayers(shot: Shot, catalog: AssetCatalog, plate: { readonly w: number; readonly h: number }): AmbientLayer[] {
+  const bg = Object.hasOwn(catalog.bg, shot.id) ? catalog.bg[shot.id] : undefined;
+  const params = bg !== undefined && 'placeholder' in bg ? bg.placeholder : undefined;
+  if (params === undefined) {
+    return [];
+  }
+  return (params.ambient ?? []).map((kind, i): AmbientLayer => {
+    const box: Box = [evenIn(40 + i * AMBIENT_STEP, plate.w - AMBIENT_SIDE), 40, AMBIENT_SIDE, AMBIENT_SIDE];
+    return { kind, layer: { box, fill: hsl(params.hue, 55, 78) } };
+  });
+}
+
 export function placeholderLayers(shot: Shot, faces: ShotFaces, catalog: AssetCatalog, plate: { readonly w: number; readonly h: number }): ShotLayers {
   const s = FRAME_SCALE[shot.frame];
   const cast = shot.cast.map((m, i): CastLayers => {
@@ -209,7 +234,8 @@ export function placeholderLayers(shot: Shot, faces: ShotFaces, catalog: AssetCa
       exprs,
     };
   });
-  return { shot: shot.id, frame: shot.frame, w: plate.w, h: plate.h, cast };
+  const ambient = ambientLayers(shot, catalog, plate);
+  return { shot: shot.id, frame: shot.frame, w: plate.w, h: plate.h, cast, ...(ambient.length > 0 ? { ambient } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -253,6 +279,7 @@ function fileItems<F>(layers: ShotLayers<F>): Map<AssetId, Item<F>[]> {
     }
   }
   (layers.planes ?? []).forEach((p, i) => add(sheet, planeKey(i), p.layer));
+  (layers.ambient ?? []).forEach((a, i) => add(sheet, `ambient/${i}`, a.layer));
   for (const m of layers.cast) {
     for (const [x, e] of m.exprs) {
       const face = `face/${layers.shot}/${m.char}/${x}`;
@@ -359,6 +386,8 @@ export type ShotPack<F = string> = {
   readonly files: ReadonlyMap<AssetId, PackedFile<F>>;
   readonly cast: readonly MemberPack[];
   readonly planes: ShotRig['planes'];
+  /** SH9: the packed ambient states, one member per kind; absent where the layer set has none. */
+  readonly ambient?: readonly { readonly kind: AmbientKind; readonly member: Member }[];
 };
 
 /**
@@ -401,7 +430,8 @@ export function packShot<F>(layers: ShotLayers<F>): ShotPack<F> {
     };
   });
   const planes = (layers.planes ?? []).map((p, i) => ({ member: get(planeKey(i)), depth: p.depth, pivot: p.pivot, front: p.front }));
-  return { files, cast, planes };
+  const ambient = (layers.ambient ?? []).map((a, i) => ({ kind: a.kind, member: get(`ambient/${i}`) }));
+  return { files, cast, planes, ...(ambient.length > 0 ? { ambient } : {}) };
 }
 
 /** A loop prop's frame side (shots §4.4: frames at most 512 × 512; a placeholder's fill the prop canvas). */
@@ -687,10 +717,28 @@ function castRig<F>(
 }
 
 /**
+ * SH9 (shots §5.7), a synthesized ambient state's rig entry: the kind's own fields with the defaults this tool picks for
+ * a placeholder - a flicker breathing at 2 Hz within half its amplitude behind the plate's members, a loop of its one
+ * packed state at 6 fps behind them, dust inside the state's own box. `sway` is not a catalog kind, so it never reaches
+ * here (`decodeShotRigs` still accepts a sway rig written by hand).
+ */
+function ambientRigOf(kind: AmbientKind, member: Member): AmbientRig {
+  switch (kind) {
+    case 'flicker':
+      return { kind, member, amp: 0.5, hz: 2, z: 'back' };
+    case 'loop':
+      return { kind, frames: [member], fps: 6, z: 'back' };
+    case 'particles':
+      return { kind, preset: 'dust', sprite: member, rect: member.at, count: 12 };
+  }
+}
+
+/**
  * §4.5, one chapter's rig of one shot it shows (CH D5): the plate's size, the chapter's frame for it, the focus (a `src`
  * shot's from shot.json, else the plate's centre), its cast back to front with only the expressions and talk the chapter
- * needs (`need.faces`), its planes (a `src` shot's; none for a placeholder), no ambient (SH9), the depth grid. Every
- * member names a file of the chapter's own when the story tool's `assets` list agrees (the planner checks it).
+ * needs (`need.faces`), its planes (a `src` shot's; none for a placeholder), its ambient states (SH9's synthesized
+ * ones; none where its bg lists no kind), the depth grid. Every member names a file of the chapter's own when the story
+ * tool's `assets` list agrees (the planner checks it).
  */
 export function shotRig<F>(layers: ShotLayers<F>, pack: ShotPack<F>, need: ShotNeed, depth: Uint8Array): ShotRig {
   const plate = { w: layers.w, h: layers.h };
@@ -705,7 +753,8 @@ export function shotRig<F>(layers: ShotLayers<F>, pack: ShotPack<F>, need: ShotN
   });
   const frame: Frame = need.frame;
   const focus = layers.focus ?? [layers.w / 2, layers.h / 2];
-  return { w: layers.w, h: layers.h, frame, focus, cast, planes: pack.planes, ambient: [], depth: depthBase64(depth) };
+  const ambient = (pack.ambient ?? []).map((a) => ambientRigOf(a.kind, a.member));
+  return { w: layers.w, h: layers.h, frame, focus, cast, planes: pack.planes, ambient, depth: depthBase64(depth) };
 }
 
 const unique = <T>(xs: readonly T[]): T[] => [...new Set(xs)];

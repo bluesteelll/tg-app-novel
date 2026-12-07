@@ -8,8 +8,8 @@
     "study": { "placeholder": { "hue": 95 } },
     "cellar": { "placeholder": { "hue": 265 } },
     "shore": { "placeholder": { "hue": 190 } },
-    "lighthouse": { "placeholder": { "hue": 345 } },
-    "lamp_room": { "placeholder": { "hue": 55 } },
+    "lighthouse": { "placeholder": { "hue": 345, "ambient": ["flicker"] } },
+    "lamp_room": { "placeholder": { "hue": 55, "ambient": ["flicker"] } },
     "fog_gallery": { "placeholder": { "hue": 205 } }
   },
   "chars": {
@@ -63,7 +63,8 @@
     "lever_down": { "placeholder": { "hue": 30 } },
     "bell": { "placeholder": { "hue": 45 } },
     "bell_lit": { "placeholder": { "hue": 60 } },
-    "dial_mark": { "placeholder": { "hue": 300 } }
+    "dial_mark": { "placeholder": { "hue": 300 } },
+    "hearth_fire": { "loop": { "placeholder": { "hue": 25, "frames": 4 }, "fps": 6 } }
   },
   "cover": {
     "manor": { "placeholder": { "hue": 35 } },

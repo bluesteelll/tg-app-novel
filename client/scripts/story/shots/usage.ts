@@ -87,7 +87,10 @@ export function shotUsage(chapters: readonly UsageChapter[], shots: ReadonlyMap<
         continue; // no catalog bg and not declared: the parse refused its tag, the world lint its room
       }
       assets.add(`bg/${s}`);
-      if (shot.cast.length > 0) {
+      // A shot with a cast, or one whose OWN catalog bg lists an ambient kind (shots §5.7): its sheet holds the states
+      // its rig names. Never keyed on "cast-less" or on the catalog as a whole: a paid chapter's CAST-LESS shot that
+      // lists no ambient of its own gains no sheet id (the cast disjunct is the pre-existing rule, RULING 215 (e)).
+      if (shot.cast.length > 0 || (shot.ambient ?? []).length > 0) {
         assets.add(`sheet/${s}`);
       }
       const faces: Record<string, Array<{ expr: ExprId; talk: boolean; lines: readonly LineId[] }>> = {};

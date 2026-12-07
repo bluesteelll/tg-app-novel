@@ -45,10 +45,18 @@ export type AudioPlaceholder = { readonly hz: number };
 /** An image entry (bg, a character expression, cg, prop, cover); its canonical size is its namespace's. */
 export type CatalogImage = { readonly placeholder: ImagePlaceholder };
 /**
+ * The ambient kinds a shot's rig can carry (shots §5.7): the built ones. `sway` is not built, so the catalog refuses it
+ * by name instead of writing a rig entry the scene would ignore.
+ */
+export const AMBIENT_KINDS = ['flicker', 'loop', 'particles'] as const;
+export type AmbientKind = (typeof AMBIENT_KINDS)[number];
+/** A bg's placeholder: the image placeholder plus the ambient kinds its shot's rig holds (shots §5.7). */
+export type BgPlaceholder = ImagePlaceholder & { readonly ambient?: readonly AmbientKind[] };
+/**
  * A bg entry (shots §2.4, §4.1): its placeholder, or `src: "shot/<own id>"`, its shot's source directory
  * (`assets/src/shot/<id>/`), which SH3c's extraction turns into the plate and its shot files.
  */
-export type CatalogBg = CatalogImage | { readonly src: string };
+export type CatalogBg = { readonly placeholder: BgPlaceholder } | { readonly src: string };
 /**
  * A loop prop's frames (shots §2.4, rev. 2 W10): a placeholder's hue and frame count, or `src: "loop/<own id>"`, its
  * frames' source directory (SH3c); stepped at `fps`.
@@ -157,10 +165,41 @@ const imageEntry: EntryDecoder<CatalogImage> = (entry, path, report) => {
   return hue === null ? null : { placeholder: { hue } };
 };
 
+/**
+ * A bg's placeholder (shots §2.4, §5.7): the image placeholder plus an optional `ambient` list of built kinds. The hue
+ * is decoded by `imageEntry`, untouched, on the params without that key, so every other namespace and every bg that
+ * lists no ambient decode exactly as they did; a kind that is not built is reported by name, never dropped.
+ */
+const bgPlaceholderEntry: EntryDecoder<CatalogBg> = (entry, path, report) => {
+  const params = entry['placeholder'];
+  if (!isObject(params) || !Object.hasOwn(params, 'ambient')) {
+    return imageEntry(entry, path, report);
+  }
+  const { ambient: raw, ...hueParams } = params;
+  const image = imageEntry({ ...entry, placeholder: hueParams }, path, report);
+  const kinds: AmbientKind[] = [];
+  let ok = true;
+  if (!Array.isArray(raw)) {
+    report(`${path}.placeholder.ambient`, 'not an array');
+    ok = false;
+  } else {
+    raw.forEach((kind: unknown, i: number) => {
+      const built = AMBIENT_KINDS.find((k) => k === kind);
+      if (built === undefined) {
+        report(`${path}.placeholder.ambient.${i}`, `${JSON.stringify(kind) ?? 'undefined'} is not a built ambient kind (${AMBIENT_KINDS.join(', ')})`);
+        ok = false;
+      } else {
+        kinds.push(built);
+      }
+    });
+  }
+  return image === null || !ok ? null : { placeholder: { ...image.placeholder, ambient: kinds } };
+};
+
 /** A bg: exactly one of its placeholder and its own shot directory; a `src` beside a placeholder is one issue, there. */
 const bgEntry: EntryDecoder<CatalogBg> = (entry, path, report) => {
   if (!Object.hasOwn(entry, 'src')) {
-    return imageEntry(entry, path, report);
+    return bgPlaceholderEntry(entry, path, report);
   }
   if (Object.hasOwn(entry, 'placeholder')) {
     report(`${path}.src`, "beside 'placeholder' (a bg holds one of 'placeholder' and 'src')");

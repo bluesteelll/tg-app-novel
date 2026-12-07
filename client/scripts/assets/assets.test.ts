@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { ASSET_ID_RE, decodeAssetCatalog, decodeAssetManifest, decodeCoverManifest } from '../../src/story/catalog.ts';
-import type { CatalogImage, CatalogIssue, ChapterListEntry, Trim } from '../../src/story/catalog.ts';
+import type { AssetCatalog, CatalogImage, CatalogIssue, ChapterListEntry, Trim } from '../../src/story/catalog.ts';
 import { decodeLook, decodeLoops, decodeShotRigs, stepWindow } from '../../src/story/shots.ts';
 import type { FaceRig, ShotRig } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId, PropId } from '../../src/story/staging.ts';
@@ -30,7 +30,7 @@ import { ASSET_FILE_RE, ASSET_OUT, assetFileName, assetUsage, catalogImage, deco
 import type { AssetUsage } from './manifest.ts';
 import { CANONICAL_SIZE, imageKind, renderPlaceholder } from './placeholder.ts';
 import type { ImageKind } from './placeholder.ts';
-import { packShot, shotFileRaster } from './shots.ts';
+import { packShot, placeholderDepth, placeholderLayers, shotFileRaster, shotRig } from './shots.ts';
 import type { ChapterNeed, Raster } from './shots.ts';
 import { synthWav } from './synth.ts';
 
@@ -63,6 +63,22 @@ function issues(r: { ok: true } | { ok: false; error: CatalogIssue[] }): Catalog
 
 function at(path: string): CatalogIssue {
   return { file: 'assets/catalog.json', path, detail: expect.any(String) as string };
+}
+
+/**
+ * A decoded catalog whose bg `cafe` lists `kinds` as its ambient; the plain fixture catalog where the decoder refuses
+ * that key, so a red in the ambient packing test is the packing's and never the catalog's.
+ */
+function catalogWithAmbient(kinds: readonly string[]): AssetCatalog {
+  const raw = rawCatalog();
+  raw.bg = { cafe: { placeholder: { hue: 30, ambient: kinds } } };
+  for (const candidate of [raw, rawCatalog()]) {
+    const r = decodeAssetCatalog(candidate);
+    if (r.ok) {
+      return r.value;
+    }
+  }
+  throw new Error('invariant: the fixture catalog decodes');
 }
 
 describe('catalog', () => {
@@ -197,6 +213,49 @@ describe('catalog', () => {
     const bg = rawCatalog();
     bg.bg = { cafe: { loop: { src: 'loop/cafe', fps: 8 } } };
     expect(issues(decodeAssetCatalog(bg))).toEqual([at('bg.cafe.loop'), at('bg.cafe.placeholder')]);
+  });
+
+  test('catalog: a bg placeholder decodes with its ambient kinds', () => {
+    // SH9 (05a §5.7): a bg's placeholder carries the ambient kinds its shot's rig holds, beside its hue; every other
+    // image namespace keeps the one-key image placeholder.
+    const raw = rawCatalog();
+    raw.bg = { cafe: { placeholder: { hue: 30, ambient: ['flicker', 'loop', 'particles'] } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.bg).toEqual({ cafe: { placeholder: { hue: 30, ambient: ['flicker', 'loop', 'particles'] } } });
+    // Without the key the entry is exactly the image placeholder it was.
+    const plain = decodeAssetCatalog(rawCatalog());
+    expect(plain.ok && plain.value.bg).toEqual({ cafe: { placeholder: { hue: 30 } } });
+    // `ambient` is a bg's key only: every other image namespace keeps `placeholderParam`'s one key.
+    const others: ReadonlyArray<readonly [string, (c: RawCatalog) => void]> = [
+      ['chars.ally.exprs.neutral.placeholder.ambient', (c) => (c.chars = { ally: { exprs: { neutral: { placeholder: { hue: 200, ambient: ['flicker'] } } } } })],
+      ['cg.letter.placeholder.ambient', (c) => (c.cg = { letter: { placeholder: { hue: 50, ambient: ['flicker'] } } })],
+      ['prop.note.placeholder.ambient', (c) => (c.prop = { note: { placeholder: { hue: 120, ambient: ['flicker'] } } })],
+      ['cover.manor.placeholder.ambient', (c) => (c.cover = { manor: { placeholder: { hue: 15, ambient: ['flicker'] } } })],
+    ];
+    for (const [path, mutate] of others) {
+      const c = rawCatalog();
+      mutate(c);
+      expect(issues(decodeAssetCatalog(c)).map((i) => i.path), path).toEqual([path]);
+    }
+  });
+
+  test("catalog: a bg placeholder's unbuilt ambient kind is refused by name", () => {
+    // `sway` is not built (RULING 201 (d) Q5): the catalog refuses it by name, so no entry can ask for a rig the
+    // executor does not build. `decodeShotRigs` (story/shots.ts) is not this decoder and keeps accepting a sway rig.
+    const raw = rawCatalog();
+    raw.bg = { cafe: { placeholder: { hue: 30, ambient: ['sway'] } } };
+    const found = issues(decodeAssetCatalog(raw));
+    expect(found.map((i) => i.path)).toEqual(['bg.cafe.placeholder.ambient.0']);
+    expect(found[0]?.detail).toContain('sway');
+    // A kind list that is not an array is refused at the key.
+    const notAList = rawCatalog();
+    notAList.bg = { cafe: { placeholder: { hue: 30, ambient: 'flicker' } } };
+    expect(issues(decodeAssetCatalog(notAList)).map((i) => i.path)).toEqual(['bg.cafe.placeholder.ambient']);
+    // A built kind beside an unbuilt one: the unbuilt one is still named.
+    const mixed = rawCatalog();
+    mixed.bg = { cafe: { placeholder: { hue: 30, ambient: ['flicker', 'sway'] } } };
+    expect(issues(decodeAssetCatalog(mixed)).map((i) => i.path)).toEqual(['bg.cafe.placeholder.ambient.1']);
   });
 });
 
@@ -1420,6 +1479,46 @@ describe('assets', () => {
   });
   afterEach(() => {
     rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("assets: a placeholder bg's ambient is packed into its shot's sheet and its rig", () => {
+    // SH9 (shots §5.7): a placeholder shot whose catalog bg lists an ambient kind gets one flat rect per kind in its own
+    // sheet and one rig entry of that kind, so a cast-less room shot can carry an ambient source. A bg that lists none
+    // stays inert: no sheet file at all, and an empty ambient list in its rig.
+    const catalog = catalogWithAmbient(['flicker']);
+    const shot: Shot = { id: 'cafe' as BgId, loc: 'cafe' as Shot['loc'], frame: 'wide', cast: [] };
+    const need: ShotNeed = { cast: {}, faces: {}, frame: 'wide', loc: 'cafe' as Shot['loc'], camTargets: [], motions: [], room: null };
+    const faces = new Map<CharId, ReadonlyMap<ExprId, boolean>>();
+    const layers = placeholderLayers(shot, faces, catalog, CANONICAL_SIZE.bg);
+    const pack = packShot(layers);
+    const rig = shotRig(layers, pack, need, placeholderDepth());
+    expect(rig.ambient).toHaveLength(1);
+    const flicker = rig.ambient[0];
+    if (flicker === undefined || flicker.kind !== 'flicker') {
+      throw new Error('invariant: the rig holds one flicker entry');
+    }
+    expect(flicker.member.file).toBe('sheet/cafe');
+    // The state sits in the shot's own sheet under its index, even-sized and inside the plate, in the bg's hue.
+    expect([...pack.files.keys()]).toEqual(['sheet/cafe']);
+    const item = pack.files.get('sheet/cafe' as AssetId)?.items[0];
+    expect(item?.key).toBe('ambient/0');
+    expect(item?.at).toEqual(flicker.member.at);
+    expect(item?.fill).toContain('hsl(30 ');
+    expect([item?.at[2], item?.at[3]].map((side) => side !== undefined && side % 2 === 0)).toEqual([true, true]);
+    expect((item?.at[0] ?? 0) + (item?.at[2] ?? 0)).toBeLessThanOrEqual(CANONICAL_SIZE.bg.w);
+    expect((item?.at[1] ?? 0) + (item?.at[3] ?? 0)).toBeLessThanOrEqual(CANONICAL_SIZE.bg.h);
+    // The rig the tool writes is one the runtime decodes (C5 reads the built manifest through `decodeShotRigs`).
+    const back = decodeShotRigs({ cafe: rig });
+    expect(back.ok, back.ok ? '' : back.error.join('; ')).toBe(true);
+    expect(back.ok ? back.value.get('cafe' as BgId)?.ambient : null).toEqual(rig.ambient);
+    // Inert without the key: the plain catalog's cast-less shot packs no file and its rig holds no ambient.
+    const plain = decodeAssetCatalog(rawCatalog());
+    if (!plain.ok) {
+      throw new Error('invariant: the fixture catalog decodes');
+    }
+    const still = placeholderLayers(shot, faces, plain.value, CANONICAL_SIZE.bg);
+    expect([...packShot(still).files.keys()]).toEqual([]);
+    expect(shotRig(still, packShot(still), need, placeholderDepth()).ambient).toEqual([]);
   });
 
   test('assets: paid-only asset is never routed public', async () => {

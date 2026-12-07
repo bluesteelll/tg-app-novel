@@ -6,13 +6,14 @@ import type { CueEvent } from '../cues/types.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
-import type { Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
+import type { AmbientRig, Box as Box4, CastRig, LoopRig, Member, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
 import { SHIMMER_MS, createExecutor } from './executor.ts';
 import type { ExecutorDeps, GroupRef, LabelPlacement, LabelsCommand, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, patchPlan } from './flatten.ts';
+import * as ambient from './motion/ambient.ts';
 import { TALK_MAX_MS, createFaceAnimator } from './motion/animator.ts';
 import type { FaceState, MotionKit } from './motion/animator.ts';
 import * as hair from './motion/hair-mesh.ts';
@@ -5967,12 +5968,13 @@ const TWO_PLANES = shotsOf(TWO_PLANES_RIG);
 /** The depth node a bg label made. */
 const labelDepth = (s: { liveNodes(): Node[] }, key: string): Node | undefined => s.liveNodes().find((x) => x.role === 'node' && x.key === `label-depth:${key}`);
 /**
- * The wide with a depth grid that steps across the plate's columns instead of its rows: the left six columns are the
- * far half (0) and the right seven the near one (255). A label rect's centre at x = 540 sits exactly on column 6 of
- * the grid's 13 and reads n = 1, while the same rect's origin at x = 420 lies in columns 4-5 and reads n = 0 - so the
- * x of the depth read is observable here, which the row-stepped HALF_DEPTH grid cannot show.
+ * The wide with a depth grid that steps on BOTH axes: only column 6 from row 10 down is the near half (255), every
+ * other vertex the far one (0). A label rect's centre (540, 908) sits exactly on column 6, between rows 10 and 11, and
+ * reads n = 1 exactly; its origin (420, 860) lies in columns 4-5 and rows 9-10 and reads n = 0 on both axes, and its
+ * max corner (660, 956) reads n = 0 too - so the x AND the y of the depth read are observable here, which a grid that
+ * is constant along the rows (or along the columns) cannot show.
  */
-const STEP_DEPTH = gridOf((c, _r) => (c < 6 ? 0 : 255));
+const STEP_DEPTH = gridOf((c, r) => (c === 6 && r >= 10 ? 255 : 0));
 const STEP_RIG: ShotRig = { ...wide().rig, depth: STEP_DEPTH };
 const STEP = shotsOf(STEP_RIG);
 
@@ -6132,6 +6134,222 @@ test("executor: a labels command for another room fades the old room's labels", 
   expect(h.ex.stats().labels).toBe(1);
   h.ex.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// A shot's ambient (lane SH9, 05a §5.7): its sources are registered on the backdrop while the shot is up and leave with
+// it, so `ambientSources` is the leak check. A legacy chapter has no motion group and no drive, so its baseline is 0.
+
+test("executor: a shot's ambient sources leave with the shot", async () => {
+  const d = drivenLoop();
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // Up: the flicker is on the loop while the shot is on stage.
+  expect(d.loop.stats().ambientSources).toBeGreaterThan(0);
+  // Gone: the shot leaves and its source goes with it (M-SH9a).
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(0);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fix r1 F0: the ambient's file is held from the batch on and kept out of the batch's takes, like a talk or a motion
+// file, so a batch whose ambient file is still loading still finishes; the ambient is built when the file lands.
+
+test('executor: an ambient file that is still loading never delays the batch', async () => {
+  const d = drivenLoop();
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const land = h.deferLoad('sheet/lamp');
+  const batch = track(h.ex.apply([scene('lamp', 'cut')], NOW));
+  await flush();
+  // The batch is over while the ambient's file is still loading, and nothing of the ambient is drawn yet.
+  expect([batch.done, d.loop.stats().ambientSources]).toEqual([true, 0]);
+  // The file lands: the ambient is built then, with no batch in flight.
+  land();
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(h.live('bg').map((x) => x.tex?.url)).toContain('/assets/sheet_lamp.avif#0,0,100,100');
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fix r1 F1: a shot chapter whose `sheet` slot already holds the ambient's file. The file is held ONCE, under that
+// slot, and the member is drawn through it.
+
+test("executor: a shot chapter's ambient draws through the slot that already holds its file", async () => {
+  const d = drivenLoop();
+  const FIGURED = shotRig([{ ...castMember('lamp', 'ally', ALLY_AT), figure: mem('sheet/lamp', [0, 0, 200, 120], [200, 520, 160, 200]) }]);
+  const RIGS: ReadonlyMap<BgId, ShotRig> = new Map([['lamp' as BgId, FIGURED]]);
+  const flicker: AmbientRig = { kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z: 'back' };
+  const AMBIENT: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([['lamp' as BgId, [flicker]]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => RIGS, half: () => false, ambient: () => AMBIENT };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  // The member is drawn from the sheet the shot already holds, and its source is on the loop.
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(h.live('bg').map((x) => x.tex?.url)).toContain('/assets/sheet_lamp.avif#0,0,100,100');
+  // One file, one hold: the ambient added no second take of it.
+  expect(h.loadsOf('sheet/lamp')).toBe(1);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fix r2 G2: a rig left pending is rebuilt on its own, so a sync point never destroys a live member's sprite or
+// re-registers its source; a file that never lands is given up once, with a diagnostic.
+
+/** A flicker rig of a part's two members, each on a file of its own. */
+const flickerOn = (file: string, at: Box4): AmbientRig => ({ kind: 'flicker', member: mem(file, [0, 0, 100, 100], at), amp: 0.5, hz: 2, z: 'back' });
+/** A two-rig part: `sheet/lamp` is live at its build, `sheet/lamp_cu` is the rig whose file the test holds back. */
+const TWO_RIGS: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map([
+  ['lamp' as BgId, [flickerOn('sheet/lamp', [600, 900, 300, 300]), flickerOn('sheet/lamp_cu', [100, 100, 200, 200])]],
+]);
+const twoRigShots = (): NonNullable<ExecutorDeps<Tex>['shots']> => ({ rigs: () => null, half: () => false, ambient: () => TWO_RIGS });
+/** The live member's sprite node, by the frame it draws. */
+const liveMember = (h: ReturnType<typeof harness>): Node | undefined => h.live('bg').find((x) => x.tex?.url === '/assets/sheet_lamp.avif#0,0,100,100');
+
+test('executor: a sync point rebuilds only the rig whose file was not live', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const land = h.deferLoad('sheet/lamp_cu');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect(sprite, 'the live member drawn').toBeDefined();
+  expect(adds.mock.calls.length, 'the live member registered once').toBe(1);
+  // A sync point that leaves the bg alone: the live member keeps its sprite and its source while the other loads.
+  await h.ex.apply([props()], NOW);
+  await flush();
+  expect(adds.mock.calls.length, 'no source re-registered at a sync point').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(sprite?.alive).toBe(true);
+  // The second file lands: only the second rig is built.
+  land();
+  await flush();
+  expect(adds.mock.calls.length, 'the second rig registered').toBe(2);
+  expect(h.live('bg'), 'the first sprite is still the same node').toContain(sprite);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a rig whose file never lands is given up once, and the live rig is left alone', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const errors = spyErrors();
+  h.deferLoad('sheet/lamp_cu'); // never released: the file never lands
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect([adds.mock.calls.length, sprite?.alive]).toEqual([1, true]);
+  // Twelve sync points: the bound is reached, the rig is given up with one diagnostic, and the live rig is untouched.
+  for (let i = 0; i < 12; i += 1) {
+    await h.ex.apply([props()], NOW);
+    await flush();
+  }
+  expect(adds.mock.calls.length, 'the live member was never re-registered').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(errors.errors.length, 'one diagnostic for the rig given up').toBe(1);
+  errors.restore();
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a rig whose file failed to load is given up at its landing', async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, twoRigShots());
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  const adds = vi.spyOn(d.loop, 'addAmbient');
+  const errors = spyErrors();
+  h.failLoad('sheet/lamp_cu');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const sprite = liveMember(h);
+  expect([adds.mock.calls.length, sprite?.alive]).toEqual([1, true]);
+  for (let i = 0; i < 3; i += 1) {
+    await h.ex.apply([props()], NOW);
+    await flush();
+  }
+  expect(adds.mock.calls.length, 'the live member was never re-registered').toBe(1);
+  expect(h.live('bg'), 'the same sprite node').toContain(sprite);
+  expect(errors.errors.length, 'one diagnostic for the failed file').toBe(1);
+  errors.restore();
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Loop props (lane SH9, 05a §5.7): a prop whose manifest entry is a loop prop draws the frames of its own atlas,
+// stepped by one source, instead of the atlas whole; the source and the frames leave with the prop's view.
+
+/** The prop sprites that draw: `<file>#<box>` for a frame of an atlas, `<file>` for a whole image (an unwritten alpha is 1). */
+const drawnProps = (h: ReturnType<typeof harness>): string[] =>
+  h
+    .live('props')
+    .filter((x) => x.p.alpha !== 0)
+    .map((x) => (x.tex?.url ?? '').replace('/assets/', ''));
+
+test('executor: a prop anchor whose image is a loop prop steps its frames', async () => {
+  const d = drivenLoop();
+  const LOOPS: ReadonlyMap<PropId, LoopRig> = new Map([
+    ['lamp' as PropId, { frames: [[0, 0, 256, 256], [256, 0, 256, 256], [0, 256, 256, 256], [256, 256, 256, 256]], fps: 6 }],
+  ]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, loops: () => LOOPS };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  // The prop's own sprite is hidden, frame 0 of its atlas is drawn at build, and one source steps the frames.
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#0,0,256,256']);
+  d.run(200);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#256,0,256,256']);
+  d.run(170);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#0,256,256,256']);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a decor state swap from a loop prop to a still image removes the loop source', async () => {
+  const d = drivenLoop();
+  const LOOPS: ReadonlyMap<PropId, LoopRig> = new Map([['drawer' as PropId, { frames: [[0, 0, 150, 200], [150, 0, 150, 200]], fps: 6 }]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, loops: () => LOOPS };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(1);
+  // The same anchor shows another image: the loop prop's source and frames go with its view (M-SH9b).
+  await h.ex.apply([props(['drawer_open', DRAWER_OPEN, 'room.drawer'])], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(0);
+  // The draw is read after one tick of each clock, never after microtasks alone (fix r1 F4): the swap's own writes are
+  // the clocks' business, and a microtask flush once read the retiring frames before they went (gate-c3-test). The
+  // assertions are untouched, so a wrong source or a wrong draw still fails.
+  advance(1);
+  d.run(1);
+  expect(drawnProps(h)).toEqual(['prop_drawer_open.avif']);
+  expect(h.live('props').map((x) => x.key)).toEqual(['drawer_open']);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
 
 
 
