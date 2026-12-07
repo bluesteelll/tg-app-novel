@@ -13,7 +13,7 @@ import { ROOM_SOURCE } from '../geom/cover.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
-import type { AmbientRig, Box as Box4, Member, ShotRig } from '../story/shots.ts';
+import type { AmbientRig, Box as Box4, LoopRig as PropLoopRig, Member, ShotRig } from '../story/shots.ts';
 import type { RoomId } from '../world/types.ts';
 import type { AssetId, BgId, CamState, CharId, ExprId, Motion, PropId, PropPlacement, PropsCommand, Rect, Slot, StagingCommand, StagingSnapshot } from '../story/staging.ts';
 import { patchPlan, snapshotPlan } from './flatten.ts';
@@ -263,9 +263,9 @@ export type ExecutorDeps<T> = {
   /**
    * A shot chapter's rigs (shots §5.1; null: a legacy chapter, drawn on sprites), whether new records load the half
    * tier (the overscan's k_dev) and - SH9, 05a §5.7 - the chapter's ambient rigs by bg, which a legacy chapter has
-   * too. Absent: every chapter is legacy.
+   * too, and its loop props by prop id. Absent: every chapter is legacy.
    */
-  shots?: { rigs(): Rigs; half(): boolean; ambient?(): AmbientMap };
+  shots?: { rigs(): Rigs; half(): boolean; ambient?(): AmbientMap; loops?(): LoopMap };
   /**
    * A batch's window at its swap point (shots §5.8): the sweep that releases the old shot's holders has run. The swap
    * point is at black for `scene:` and `bg t=fade`, when the old root retires for a container-alpha `bg t=crossfade`,
@@ -298,6 +298,9 @@ type Rigs = ReadonlyMap<BgId, ShotRig> | null;
 /** A chapter's ambient rigs by bg (SH9, 05a §5.7): only the bgs whose own list is non-empty. */
 type AmbientMap = ReadonlyMap<BgId, readonly AmbientRig[]>;
 const EMPTY_AMBIENT: AmbientMap = new Map();
+/** A chapter's loop props by prop id (SH9, 05a §5.7): the frame boxes of each prop's own atlas and its fps. */
+type LoopMap = ReadonlyMap<PropId, PropLoopRig>;
+const EMPTY_LOOPS: LoopMap = new Map();
 /** The files an ambient rig's members sit in; `sway` is not built and names none. */
 function rigFiles(r: AmbientRig): readonly AssetId[] {
   switch (r.kind) {
@@ -604,6 +607,11 @@ type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { r
  * leak check).
  */
 type AmbientPart<T> = { readonly group: GroupRef; readonly views: readonly View<T>[]; readonly rigs: readonly AmbientRig[]; offs: Array<() => void> };
+/**
+ * A loop prop's frames (SH9, 05a §5.7): the node in its anchor's `content`, one sprite per frame box of the prop's own
+ * atlas, the rig they were cut from and the remover of the source that steps them (null until the kit has landed).
+ */
+type PropLoop = { readonly node: GroupRef; readonly sprites: readonly SpriteRef[]; readonly rig: PropLoopRig; off: (() => void) | null };
 /** The slot's live handle for a shot part, or undefined (its record is not live: the part is not drawn). */
 type HandleOf<T> = (slot: string) => TextureHandle<T> | undefined;
 type Fade = (on: GroupRef, from: number, to: number, ms: number, onEnd?: () => void) => void;
@@ -715,6 +723,19 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const holds = new Map<string, Map<AssetId, Held<T>>>();
   /** The ambient members of the backdrops that carry them (SH9, 05a §5.7). */
   const ambients = new Map<BackdropView<T>, AmbientPart<T>>();
+  /** The loop props' frames and sources, by the view whose prop they draw (SH9, 05a §5.7). */
+  const propLoops = new Map<View<T>, PropLoop>();
+  /** A loop prop's source leaves the loop and its frames go with the view (SH9). */
+  const dropPropLoop = (v: View<T>): void => {
+    const l = propLoops.get(v);
+    if (l === undefined) {
+      return;
+    }
+    propLoops.delete(v);
+    l.off?.();
+    l.sprites.forEach((s) => adapter.destroy(s));
+    adapter.dropGroup(l.node);
+  };
   const unfinished: Batch<T>[] = [];
   const active = new Set<Timeline>();
   const retiring = new Set<Retiree<T>>();
@@ -949,6 +970,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
 
   /** The sprite only: its texture stays held until sweep() finds the (holder, id) unused. */
   const destroyView = (v: View<T>): void => {
+    dropPropLoop(v);
     adapter.destroy(v.sprite);
   };
   /** A part's lock meshes, off the adapter that made them (the ledger counts the mesh family down on that). */
@@ -1378,6 +1400,93 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       drawAmbient(v, rigs, handleOf);
     } catch (e) {
       console.error('scene: ambient failed', e);
+    }
+  };
+
+  // Loop props (SH9, 05a §5.7): a prop whose manifest entry names frames of its own atlas draws those frames - one
+  // sprite each, in a node of its anchor's `content`, stepped by the kit's loop source. The prop's own sprite would
+  // draw the atlas whole, so it is hidden while the frames are attached. The frames are cut through the registry, which
+  // disposes them with the prop's record.
+  /** The chapter's loop props; none without the dep. */
+  const loopsOf = (): LoopMap => deps.shots?.loops?.() ?? EMPTY_LOOPS;
+  /** A view's frame node at its sprite's place in the anchor, each frame at the node's origin with the view's box. */
+  const placePropLoop = (a: PropAnchor<T>, v: PropView<T>): void => {
+    const l = propLoops.get(v);
+    if (l === undefined) {
+      return;
+    }
+    const o = propPlacement(adapter.size(), a.rect);
+    adapter.set(l.node, { x: v.box.x - o.x, y: v.box.y - o.y });
+    for (const s of l.sprites) {
+      adapter.set(s, { x: 0, y: 0, w: v.box.w, h: v.box.h });
+    }
+  };
+  /** The frames of `v`'s prop in its anchor, frame 0 showing; nothing when the prop is not a loop prop. */
+  const attachPropLoop = (a: PropAnchor<T>, v: PropView<T>): void => {
+    const rig = loopsOf().get(v.prop);
+    if (rig === undefined || rig.frames.length === 0) {
+      return;
+    }
+    const cut = registry.frames(v.handle, rig.frames);
+    if (!cut.ok) {
+      return;
+    }
+    const frames = rig.frames.flatMap((box, i) => {
+      const texture = cut.value[i];
+      return texture === undefined ? [] : [{ box, texture }];
+    });
+    if (frames.length !== rig.frames.length) {
+      return;
+    }
+    const node = adapter.node(a.node.content, `loop:${v.prop}`);
+    const sprites: SpriteRef[] = [];
+    try {
+      frames.forEach((f, i) => {
+        const sprite = adapter.sprite('props', { id: v.handle.id, texture: f.texture, w: f.box[2], h: f.box[3] }, node);
+        adapter.set(sprite, { alpha: i === 0 ? 1 : 0 });
+        sprites.push(sprite);
+      });
+    } catch (e) {
+      sprites.forEach((s) => adapter.destroy(s));
+      adapter.dropGroup(node);
+      throw e;
+    }
+    adapter.set(v.sprite, { alpha: 0 });
+    propLoops.set(v, { node, sprites, rig, off: null });
+  };
+  /**
+   * Every loop prop on stage: a view whose frames are missing gains them (a prop built before the kit landed, a
+   * re-bound stage, a chapter whose loop rigs changed), and a view whose source is not registered yet registers it.
+   */
+  const syncPropLoops = (): void => {
+    if (destroyed) {
+      return;
+    }
+    const k = kit?.ambient;
+    for (const a of anchors.values()) {
+      for (const v of a.views) {
+        if (propLoops.get(v)?.rig !== loopsOf().get(v.prop)) {
+          dropPropLoop(v);
+        }
+        if (!propLoops.has(v)) {
+          attachPropLoop(a, v);
+          placePropLoop(a, v);
+        }
+        const l = propLoops.get(v);
+        if (l !== undefined && l.off === null && k !== undefined) {
+          const rig: AmbientRig = {
+            kind: 'loop',
+            frames: l.rig.frames.map((box) => ({ file: v.handle.id, frame: box, at: [0, 0, box[2], box[3]] })),
+            fps: l.rig.fps,
+            z: 'back',
+          };
+          l.off = loop.addAmbient(
+            k.loopSource(rig, (index) => {
+              l.sprites.forEach((s, i) => adapter.set(s, { alpha: i === index ? 1 : 0 }));
+            }),
+          );
+        }
+      }
     }
   };
 
@@ -2008,6 +2117,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     for (const v of a.views) {
       v.box = propPlacement(adapter.size(), v.rect);
       adapter.set(v.sprite, { ...v.box, x: v.box.x - o.x, y: v.box.y - o.y });
+      placePropLoop(a, v);
     }
   };
   /**
@@ -2019,7 +2129,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       adapter.set(a.node.anchor, { z });
       let patch = 2;
       for (const v of a.views) {
-        adapter.set(v.sprite, { z: v.part === 'base' ? 0 : patch++ });
+        const z = v.part === 'base' ? 0 : patch++;
+        adapter.set(v.sprite, { z });
+        // A loop prop's frames sit where its sprite would (SH9).
+        const l = propLoops.get(v);
+        if (l !== undefined) {
+          adapter.set(l.node, { z });
+        }
       }
       // A label is written on the art: above its anchor's base and every patch (per-player §6.1).
       for (const e of labels.values()) {
@@ -2723,6 +2839,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       const p = { a: from };
       tl.to(p, { a: to, duration: d, onUpdate: () => adapter.set(on, { alpha: p.a }), onComplete: onEnd }, 0);
     };
+    /** A prop view's art: its own sprite, or - a loop prop (SH9) - the node its frames sit in (its sprite stays hidden). */
+    const fadeView = (v: PropView<T>, from: number, to: number, ms: number, onEnd?: () => void): void => {
+      const l = propLoops.get(v);
+      fade(l === undefined ? v.sprite : l.node, from, to, ms, onEnd);
+    };
     const move = (g: GroupRef, from: { x: number; y: number }, to: { x: number; y: number }, ms: number): void => {
       const d = sec(ms);
       if (d === 0) {
@@ -2850,8 +2971,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
               if (v.part === 'base') {
                 baseLeaves = true;
                 adapter.set(v.sprite, { z: 1 });
+                const l = propLoops.get(v);
+                if (l !== undefined) {
+                  adapter.set(l.node, { z: 1 });
+                }
               }
-              fade(v.sprite, 1, 0, ms, retire([v], null));
+              fadeView(v, 1, 0, ms, retire([v], null));
             } else {
               v.rect = p.rect;
               views.push(v);
@@ -2874,8 +2999,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
               };
               views.push(v);
               made.push(v);
+              attachPropLoop(a, v);
               if (kept !== undefined && (v.part === 'patch' || !baseLeaves)) {
-                fade(v.sprite, 0, 1, ms);
+                fadeView(v, 0, 1, ms);
               }
             }
           }
@@ -2898,6 +3024,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         anchors.set(k, a);
         placeAnchor(a);
       }
+      syncPropLoops();
       orderProps();
       // D10: the pending cues meet the anchors this pass made final; the list is empty after it.
       drainCues();
@@ -3496,6 +3623,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
       }
       ambients.clear();
+      // The old stage's loop props go with it too: their sources now, their frames with its Application.
+      for (const l of propLoops.values()) {
+        l.off?.();
+      }
+      propLoops.clear();
       // The old stage's hair-lock meshes go with it, on the adapter that made them (the ledger outlives a rebuild).
       for (const p of bg?.shot?.parts.values() ?? []) {
         dropLocks(p.group, p.locks);
@@ -3569,6 +3701,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         placeAnchor(next);
         adapter.set(node.anchor, { alpha: 1 });
       }
+      syncPropLoops();
       orderProps();
       attachLabelsNow();
       // D4: the held move on the new stage, framed for its size.
@@ -3703,6 +3836,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
       }
       syncMotion();
+      // A loop prop built before the kit landed steps now.
+      syncPropLoops();
     },
     cue(e) {
       // D12 (a): read before the kit's early return, so a frame that opens before the motion kit lands still holds

@@ -6,7 +6,7 @@ import type { CueEvent } from '../cues/types.ts';
 import type { Box, Size } from '../geom/cover.ts';
 import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
-import type { AmbientRig, Box as Box4, CastRig, Member, ShotRig } from '../story/shots.ts';
+import type { AmbientRig, Box as Box4, CastRig, LoopRig, Member, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
@@ -6154,6 +6154,57 @@ test("executor: a shot's ambient sources leave with the shot", async () => {
   await h.ex.apply([scene('cafe', 'cut')], NOW);
   await flush();
   expect(d.loop.stats().ambientSources).toBe(0);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Loop props (lane SH9, 05a §5.7): a prop whose manifest entry is a loop prop draws the frames of its own atlas,
+// stepped by one source, instead of the atlas whole; the source and the frames leave with the prop's view.
+
+/** The prop sprites that draw: `<file>#<box>` for a frame of an atlas, `<file>` for a whole image (an unwritten alpha is 1). */
+const drawnProps = (h: ReturnType<typeof harness>): string[] =>
+  h
+    .live('props')
+    .filter((x) => x.p.alpha !== 0)
+    .map((x) => (x.tex?.url ?? '').replace('/assets/', ''));
+
+test('executor: a prop anchor whose image is a loop prop steps its frames', async () => {
+  const d = drivenLoop();
+  const LOOPS: ReadonlyMap<PropId, LoopRig> = new Map([
+    ['lamp' as PropId, { frames: [[0, 0, 256, 256], [256, 0, 256, 256], [0, 256, 256, 256], [256, 256, 256, 256]], fps: 6 }],
+  ]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, loops: () => LOOPS };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([bg('room', 'cut'), props(['lamp', LAMP])], NOW);
+  await flush();
+  // The prop's own sprite is hidden, frame 0 of its atlas is drawn at build, and one source steps the frames.
+  expect(d.loop.stats().ambientSources).toBe(1);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#0,0,256,256']);
+  d.run(200);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#256,0,256,256']);
+  d.run(170);
+  expect(drawnProps(h)).toEqual(['prop_lamp.avif#0,256,256,256']);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test('executor: a decor state swap from a loop prop to a still image removes the loop source', async () => {
+  const d = drivenLoop();
+  const LOOPS: ReadonlyMap<PropId, LoopRig> = new Map([['drawer' as PropId, { frames: [[0, 0, 150, 200], [150, 0, 150, 200]], fps: 6 }]]);
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, loops: () => LOOPS };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([bg('room', 'cut'), props(['drawer', DRAWER, 'room.drawer'])], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(1);
+  // The same anchor shows another image: the loop prop's source and frames go with its view (M-SH9b).
+  await h.ex.apply([props(['drawer_open', DRAWER_OPEN, 'room.drawer'])], NOW);
+  await flush();
+  expect(d.loop.stats().ambientSources).toBe(0);
+  expect(drawnProps(h)).toEqual(['prop_drawer_open.avif']);
+  expect(h.live('props').map((x) => x.key)).toEqual(['drawer_open']);
   h.ex.destroy();
   d.loop.destroy();
 });

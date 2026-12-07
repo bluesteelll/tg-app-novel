@@ -11,7 +11,8 @@ import type { ApplicationOptions, ImageSource } from 'pixi.js';
 import type { CueBus } from '../cues/bus.ts';
 import type { Size } from '../geom/cover.ts';
 import type { AssetManifest, FetchAsset, Result, SizeTier } from '../story/catalog.ts';
-import type { AmbientRig, ShotRig } from '../story/shots.ts';
+import { decodeLoops } from '../story/shots.ts';
+import type { AmbientRig, LoopRig, ShotRig } from '../story/shots.ts';
 import type { AssetId, BgId, CharId, PropId } from '../story/staging.ts';
 import { createExecutor, gsapTicker, pauseAll, resumeAll } from './executor.ts';
 import type { Executor, GroupRef, Layer, SceneSnapshot, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
@@ -520,6 +521,23 @@ const report = (e: AssetError): void => {
   console.warn('scene: asset skipped', e);
 };
 
+/**
+ * A chapter's loop props (SH9, 05a §5.7): the frame boxes of each loop prop's own atlas and its fps. A manifest without
+ * `loops` has none; one whose `loops` do not decode is reported once and yields none (the props then draw their atlas
+ * whole, as a still image).
+ */
+function chapterLoops(m: AssetManifest): ReadonlyMap<PropId, LoopRig> {
+  if (m.loops === undefined) {
+    return new Map();
+  }
+  const r = decodeLoops(m.loops);
+  if (!r.ok) {
+    console.error(`scene: ${m.chapterId}'s loop rigs do not decode`, r.error);
+    return new Map();
+  }
+  return r.value;
+}
+
 /** The mounted parts a step runs over: what `apply` and `restore` touch (a test builds them without a renderer). */
 type StageParts<T> = {
   readonly registry: Pick<AssetRegistry<T>, 'previewing' | 'releaseHolder'>;
@@ -738,6 +756,8 @@ export function createSceneController(): SceneController {
   let rigs: ReadonlyMap<BgId, ShotRig> | null = null;
   /** The current chapter's ambient rigs by bg (shot-view.ts, SH9); a legacy chapter has them too. */
   let ambient: ReadonlyMap<BgId, readonly AmbientRig[]> = new Map();
+  /** The current chapter's loop props by prop id (SH9); none while its manifest names none. */
+  let loops: ReadonlyMap<PropId, LoopRig> = new Map();
   /** The pause, the covers and the animation, kept across the mount (E6). */
   const holds = createSceneHolds();
   /** The canvas reported webglcontextlost and no webglcontextrestored since. */
@@ -998,7 +1018,7 @@ export function createSceneController(): SceneController {
         onSkip: report,
         gen: () => gen,
         // A demoted session's new records are full (MEMORY-PLAN 4.C), so the overscan reads the tier as it is now.
-        shots: { rigs: () => rigs, half: () => core?.tier === 'half', ambient: () => ambient },
+        shots: { rigs: () => rigs, half: () => core?.tier === 'half', ambient: () => ambient, loops: () => loops },
         // The swap point wants the step's window; a release retries what the window was refused (shots §5.8).
         ...windowDeps(scheduler),
         wantMotion: () => loader.want(),
@@ -1042,6 +1062,7 @@ export function createSceneController(): SceneController {
       if (state !== 'destroyed') {
         rigs = chapterRigs(m);
         ambient = chapterAmbient(m);
+        loops = chapterLoops(m);
         loader.chapter();
       }
       if (core !== null) {
