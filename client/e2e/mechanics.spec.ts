@@ -588,6 +588,15 @@ function beacon(id: string) {
   return p;
 }
 
+/** A ch3 puzzle's static solution: a per-player puzzle carries none, so a missing one here is a bug in the world file. */
+function solutionOf(puzzle: WorldJson['puzzles'][string]): number[] {
+  const solution = puzzle.solution;
+  if (solution === undefined) {
+    throw new Error('ch3/world.json carries no solution for a puzzle this spec solves');
+  }
+  return solution;
+}
+
 /** A hotspot of ch3's world, in whichever section holds its room. */
 function hotspotOf(room: string, id: string) {
   for (const section of Object.values(ch3World().sections)) {
@@ -693,7 +702,7 @@ test('mechanics: draw the fuse path', async ({ page }) => {
     y: box.y + (Math.floor(cell / cols) + 0.5) * (box.height / rows),
   });
   // One stroke from the line's first cell to its last: a down on that cell, a move through every cell of the solution.
-  const line = beacon('fuse_box').solution;
+  const line = solutionOf(beacon('fuse_box'));
   const first = centre(line[0] ?? 0);
   await page.mouse.move(first.x, first.y);
   await page.mouse.down();
@@ -719,7 +728,7 @@ test('mechanics: fill the signal chart', async ({ page }) => {
   await expect(frame).toBeVisible({ timeout: LINE_MS });
   const puzzle = beacon('chart');
   const given = puzzle.params.given ?? [];
-  for (const [cell, want] of puzzle.solution.entries()) {
+  for (const [cell, want] of solutionOf(puzzle).entries()) {
     if ((given[cell] ?? 0) !== 0) {
       continue; // a given cell keeps its symbol
     }
@@ -859,7 +868,7 @@ test('mechanics: the shrine bells post at full length, and a rate-limited sequen
   const shrinePosts = requests(page, /\/api\/puzzles\/ch3\.shrine_bells\/attempts/);
   const shrine = await intoDevice(page, 'fog_gallery', 'to_shrine', 'shrine_bells');
   // A ritual reports no reach: its fourth press posts the whole list.
-  for (const i of beacon('shrine_bells').solution) {
+  for (const i of solutionOf(beacon('shrine_bells'))) {
     await part(shrine, i).tap();
   }
   await expect.poll(() => shrinePosts.urls.length, { timeout: CUE_MS, message: 'the full list posted once' }).toBe(1);
