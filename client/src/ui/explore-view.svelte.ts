@@ -10,6 +10,7 @@ import type { CueEvent } from '../cues/types.ts';
 import type { Box } from '../geom/cover.ts';
 import type { Lang } from '../i18n/index.ts';
 import type { DocId, Glyph, Hotspot, HotspotKey, ItemId } from '../world/types.ts';
+import type { ShownText } from '../world/values.ts';
 import type { PuzzleHostCallbacks, PuzzleView } from './puzzle-view.svelte.ts';
 
 /** One hotspot button: `css` is its box in stage-host px, already cover-mapped and grown to the minimum target. */
@@ -24,11 +25,11 @@ export type HotspotView = {
   locked: boolean;
 };
 
-/** A held item, in the UI language. */
-export type ItemView = { id: ItemId; name: string; desc: string; glyph: Glyph };
+/** A held item, in the UI language; `desc` is what the values store shows of its description (GM6c4 C1). */
+export type ItemView = { id: ItemId; name: string; desc: ShownText; glyph: Glyph };
 
-/** A found document, in the UI language: one string per paragraph. */
-export type DocView = { id: DocId; title: string; body: readonly string[] };
+/** A found document, in the UI language: one shown text per paragraph. */
+export type DocView = { id: DocId; title: string; body: readonly ShownText[] };
 
 /** The lock panel of one locked hotspot: a filled slot shows its item, an empty one is null. */
 export type LockView = {

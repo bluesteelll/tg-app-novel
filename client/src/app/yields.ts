@@ -152,6 +152,9 @@ export type YieldsHost = {
   frameShown?: (f: ShownFrame | null) => void;
 };
 
+/** The optional members of `YieldsHost`: a caller's host may not hold one yet, so a derived host forwards them by name. */
+type OptionalHostKey = { [K in keyof YieldsHost]-?: undefined extends YieldsHost[K] ? K : never }[keyof YieldsHost];
+
 export interface Yields {
   /** A yield step's pictures are loaded and its transition starts; `onYield` follows once the step is on screen. */
   ahead(y: YieldCommand): void;
@@ -313,6 +316,18 @@ export function createYields(h: YieldsHost): Yields {
     syncPrompt();
   });
   /**
+   * The views again in the UI language, and after a store change (K49; GM6c4 C1): the runtime's, so none before it.
+   * The world surfaces' half of a store change is this: an open document and the inventory re-render through the
+   * controller's own `relabel()`, the one writer of those views. The store's teardown clears its listeners
+   * (`values.dispose()`), so this second registration needs no unsubscribe of its own.
+   */
+  const relabelViews = (): void => {
+    runtime?.relabel(); // no controller to relabel before the runtime, and a replay could relabel a later one
+  };
+  values.onChange(() => {
+    relabelViews();
+  });
+  /**
    * The one wrapper every value surface renders through (per-player §5.2): the store's render, and the Retry prompt's
    * scheduling when a text of the current chapter names a placeholder over a failing state. A microtask, never a call:
    * a view may render while Svelte evaluates a `$derived`, where a state write is refused.
@@ -331,9 +346,110 @@ export function createYields(h: YieldsHost): Yields {
     return out;
   };
 
+  /**
+   * The explore chunk the runtime gets (GM6c4 C1): its `create` injects the facade's `render` as the controller's
+   * `shownText`, so a document paragraph and an item description show per-player values and a value change
+   * re-renders them. `shownText` is optional, so the wrapped factory is type-identical to the one it wraps, and the
+   * module-level `LAZY_CHUNKS` is never touched.
+   */
+  const wrap = (create: ExploreChunk['create']): ExploreChunk['create'] => (deps) =>
+    create({ ...deps, shownText: (t) => render(deps.text(t), null) });
+  const wrappedExplore: LazyChunks['explore'] = async () => {
+    const chunk = await h.chunks.explore();
+    return chunk.ok ? { ok: true, value: { ...chunk.value, create: wrap(chunk.value.create) } } : chunk;
+  };
+  /**
+   * The host the runtime is made with (GM6c4 C1): the caller's own, every member read through to it at call time - a
+   * caller replaces members once the session exists (`apply`, `tap`, `queue`, `stageHost`) and adds `frameShown` when
+   * its frame layer mounts - so only `chunks.explore` is the wrapped loader. Every read is a named one: a copy would
+   * freeze those members, and a `Proxy`, a prototype chain or a computed key would reach a port or the batch member
+   * where the request walk cannot see it (`requests.test.ts`). `Record<OptionalHostKey, unknown>` makes an optional
+   * member without a getter here a type error.
+   */
+  const derived: YieldsHost & Record<OptionalHostKey, unknown> = {
+    get vm() {
+      return h.vm;
+    },
+    get screens() {
+      return h.screens;
+    },
+    get tg() {
+      return h.tg;
+    },
+    get api() {
+      return h.api;
+    },
+    get scene() {
+      return h.scene;
+    },
+    get explore() {
+      return h.explore;
+    },
+    get puzzle() {
+      return h.puzzle;
+    },
+    get reporter() {
+      return h.reporter;
+    },
+    get clock() {
+      return h.clock;
+    },
+    get chunks() {
+      return { ...h.chunks, explore: wrappedExplore };
+    },
+    get hints() {
+      return h.hints;
+    },
+    get puzzleTypes() {
+      return h.puzzleTypes;
+    },
+    get stageHost() {
+      return h.stageHost;
+    },
+    get chapter() {
+      return h.chapter;
+    },
+    get runner() {
+      return h.runner;
+    },
+    get text() {
+      return h.text;
+    },
+    // The batch member stays behind its one site: `heldBy`'s `held` reads the caller's own at call time, and the hold
+    // here is a cue pair nobody hears, with `started` run from `h.apply`'s own `started`.
+    apply: (visual, audio, started) => heldBy(h, () => {})(visual, audio, { box: null, atStart: started }),
+    get bgm() {
+      return h.bgm;
+    },
+    get continueStory() {
+      return h.continueStory;
+    },
+    get storyError() {
+      return h.storyError;
+    },
+    get autosave() {
+      return h.autosave;
+    },
+    get notice() {
+      return h.notice;
+    },
+    get tap() {
+      return h.tap;
+    },
+    get queue() {
+      return h.queue;
+    },
+    get sceneCues() {
+      return h.sceneCues;
+    },
+    get frameShown() {
+      return h.frameShown;
+    },
+  };
+
   const loadRuntime = (): Promise<void> =>
     import('./yield-runtime.ts').then((m) => {
-      const r = m.createYieldRuntime(h, mirror, values);
+      const r = m.createYieldRuntime(derived, mirror, values);
       if (dead) {
         r.dispose(); // the session ended while the chunk was in flight: nothing of it survives
         return;
@@ -526,7 +642,7 @@ export function createYields(h: YieldsHost): Yields {
       call((r) => r.screensChanged(v));
     },
     relabel() {
-      runtime?.relabel(); // no controller to relabel before the runtime, and a replay could relabel a later one
+      relabelViews();
     },
     disposePuzzle() {
       runtime?.disposePuzzle(); // `dropPuzzle('closed')` with no open puzzle returns after its retry timer

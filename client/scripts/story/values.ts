@@ -27,7 +27,6 @@ export const VALUES_CODES = {
   'world/per-player-type': 'E',
   'world/per-player-domain': 'E',
   'world/entropy-floor': 'E',
-  'world/per-player-runtime': 'E',
 } as const satisfies Readonly<Record<string, Severity>>;
 export type ValuesCode = keyof typeof VALUES_CODES;
 
@@ -43,10 +42,10 @@ export type ValueTextCode = keyof typeof VALUE_TEXT_CODES;
 export const ENTROPY_FLOOR = 1000n;
 
 /**
- * The rules on the mark, per world: every `perPlayer` mark is refused until the runtime ships (GM6c4); its type must
- * be able to judge a domain; the emitted domain (the source's positions resolved, the type's start shown folded into
- * `exclude`) must fit the answer shape and the server's acceptance bound; and it must hold at least ENTROPY_FLOOR
- * values. The floor is read only over a domain that fits: the server refuses a malformed one before it counts it.
+ * The rules on the mark, per world: its type must be able to judge a domain; the emitted domain (the source's
+ * positions resolved, the type's start shown folded into `exclude`) must fit the answer shape and the server's
+ * acceptance bound; and it must hold at least ENTROPY_FLOOR values. The floor is read only over a domain that fits:
+ * the server refuses a malformed one before it counts it.
  */
 export function valuesFindings(input: WorldLintInput): Finding[] {
   const out: Finding[] = [];
@@ -58,9 +57,6 @@ export function valuesFindings(input: WorldLintInput): Finding[] {
       continue;
     }
     const at = `puzzles.${pid}.perPlayer`;
-    // The story tool lints listed chapters only, and `WorldLintInput` carries no chapter list, so the rule reads
-    // none: a mark reaching this lint is a listed chapter's, and is refused until GM6c4 lifts it.
-    report('world/per-player-runtime', at, `puzzle '${pid}' is per-player: the mark is refused until the runtime ships (GM6c4)`);
     // `PUZZLE_LINTS[p.type]` is a union of the halves; through `PuzzleTypeLint<unknown>` each half's methods take any
     // params (method bivariance), which is what a per-type call needs.
     const half: PuzzleTypeLint<unknown> = PUZZLE_LINTS[p.type];

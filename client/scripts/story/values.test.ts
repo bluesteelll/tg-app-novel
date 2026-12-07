@@ -104,8 +104,8 @@ const UNLISTED: SourceChapter = { id: 'ch9' as ChapterId, paid: false, entry: 'c
 type Mark = { readonly positions?: ReadonlyArray<readonly [number, number]>; readonly distinct?: boolean; readonly exclude?: ReadonlyArray<readonly number[]> };
 
 /**
- * A world whose one puzzle `drawer` is a per-player puzzle of `type` with `params`, as the values lint's input. Every
- * assertion below filters its findings by code: a marked puzzle is always refused by `world/per-player-runtime`.
+ * A world whose one puzzle `drawer` is a per-player puzzle of `type` with `params`, as the values lint's input. A
+ * 4-dial `code` mark passes every rule, so the assertions below filter their findings by code or read the whole list.
  */
 function markInput(type: string, params: unknown, mark: Mark = {}, chapter: SourceChapter = LISTED, types: PuzzleTypes = PUZZLE_TYPES): WorldLintInput {
   const drawer = {
@@ -140,13 +140,12 @@ function wideInput(distinct: boolean): WorldLintInput {
   return markInput('code', { dials: 17 }, { positions, distinct }, LISTED, [WIDE_CODE, ...PUZZLE_TYPES]);
 }
 
-test('story: a per-player mark in a listed chapter is refused until the runtime', () => {
-  // A listed chapter's mark is refused until GM6c4 ships the runtime. The rule reads no chapter list, so a fixture
-  // chapter no list holds is refused the same way (the declared deviation, §3.2).
-  const listed = VALUES_LINT.lint(markInput('code', { dials: 4 })).filter((f) => f.code === 'world/per-player-runtime');
-  expect(listed).toHaveLength(1);
-  expect(listed[0]?.message).toContain("puzzle 'drawer' is per-player");
-  expect(VALUES_LINT.lint(markInput('code', { dials: 4 }, {}, UNLISTED)).filter((f) => f.code === 'world/per-player-runtime')).toHaveLength(1);
+test('story: a per-player mark is accepted in a listed chapter', () => {
+  // GM6c4 lifted the refusal: a listed chapter's mark passes the per-world rules, the runtime having shipped. The rules
+  // read no chapter list, so a fixture chapter no list holds passes the same way.
+  const found = VALUES_LINT.lint(markInput('code', { dials: 4 }));
+  expect(found).toHaveLength(0);
+  expect(VALUES_LINT.lint(markInput('code', { dials: 4 }, {}, UNLISTED))).toHaveLength(0);
 });
 
 test('story: a 3-dial per-player code is refused', () => {

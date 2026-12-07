@@ -2554,6 +2554,43 @@ function valuesWorld(): WorldPublic {
   return pub.value;
 }
 
+/** The manor whose item description and document paragraph name the per-player puzzle `safe` (GM6c4 C1). */
+function worldTextValuesWorld(): WorldPublic {
+  const raw = {
+    format: 1,
+    items: { medal: { name: txt('Медаль'), desc: txt('Код: $code(safe).'), glyph: 'sun' } },
+    docs: { diary: { title: txt('Дневник'), body: [txt('Код: $code(safe).'), txt('Без значения.')] } },
+    puzzles: { safe: perPlayerCode(null) },
+    sections: {
+      manor: {
+        start: 'hall',
+        bgm: null,
+        rooms: {
+          hall: {
+            bg: 'hall',
+            title: txt('Hall'),
+            onEnter: [],
+            hotspots: [
+              take('medal', 'medal', null),
+              { id: 'diary', kind: 'take', rect: RECT, label: txt('diary'), gives: { doc: 'diary' }, prop: null, then: [] },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const r = decodeWorldSource(raw);
+  if (!r.ok) {
+    throw new Error(`invariant: the world-text fixture decodes: ${JSON.stringify(r.error)}`);
+  }
+  // As `valuesWorld`: the runtime loads a DECODED public world, which is where a per-player answer shape is computed.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '4444444444444444' });
+  if (!pub.ok) {
+    throw new Error(`invariant: the world-text fixture decodes as public: ${JSON.stringify(pub.error)}`);
+  }
+  return pub.value;
+}
+
 /** The server's body of one per-player value: `1847` unless `over` says otherwise. */
 const body = (run: number, over: Partial<PlayerValue> = {}): PlayerValue => ({ value: [1, 8, 4, 7], run, attemptsLeft: null, spent: false, ...over });
 /** A `getValues` answer. */
@@ -4449,6 +4486,50 @@ test('yields: a render that meets a puzzle the store does not hold shows the Ret
   await settle();
   expect(r.yields.render('$code(safe)', null).text).toBe('1847');
   expect(r.vm.toasts.map((t) => t.key)).toEqual([]);
+  r.yields.dispose();
+});
+
+test('yields: a document that meets a puzzle the store does not hold shows the Retry prompt', async () => {
+  const r = rig({ world: worldTextValuesWorld() });
+  // No generation: `safe` is unheld, so the diary's paragraph masks it - and the Retry prompt comes up through the
+  // same `render` the facade wraps the explore chunk's `shownText` with (GM6c4 C1).
+  await inHall(r);
+  r.yields.layer.ontap(key('hall.diary'));
+  await settle();
+  expect(r.explore.docs[0]?.body[0]?.text).toBe('Код: ····.');
+  // The take's own note aside, the one prompt on screen is the Retry one.
+  expect(r.vm.toasts.filter((t) => t.kind === 'prompt').map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+});
+
+test('yields: an item description that meets a puzzle the store does not hold shows the Retry prompt', async () => {
+  const r = rig({ world: worldTextValuesWorld() });
+  // The second world surface: a held item's description routes through the same wrapper.
+  await inHall(r);
+  r.yields.layer.ontap(key('hall.medal'));
+  await settle();
+  expect(r.explore.items[0]?.desc.text).toBe('Код: ····.');
+  expect(r.vm.toasts.filter((t) => t.kind === 'prompt').map((t) => t.key)).toEqual(['values_failed']);
+  r.yields.dispose();
+});
+
+test('yields: a value change re-renders the open document only where it holds the value', async () => {
+  const r = rig({ world: worldTextValuesWorld() });
+  r.yields.chapterEntered();
+  r.values[0]?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  await inHall(r);
+  r.yields.layer.ontap(key('hall.diary'));
+  await settle();
+  r.yields.layer.onread('diary' as DocId);
+  expect(r.explore.panel).toEqual({ kind: 'doc', doc: 'diary' });
+  expect(r.explore.docs.map((d) => d.body.map((p) => p.text))).toEqual([['Код: 1847.', 'Без значения.']]);
+  // A refetch brings another run's value: the facade's own store listener relabels the views, so the paragraph that
+  // holds the value re-renders and the one that does not is untouched.
+  r.yields.activated();
+  r.values[1]?.answer(valuesOf({ safe: body(2, { value: [2, 0, 2, 4] }) }));
+  await settle();
+  expect(r.explore.docs.map((d) => d.body.map((p) => p.text))).toEqual([['Код: 2024.', 'Без значения.']]);
   r.yields.dispose();
 });
 

@@ -31,6 +31,7 @@ import {
   holdRequests,
   hotspot,
   launch,
+  playerCode,
   reachLine,
   solveCode,
   stagePixel,
@@ -1091,7 +1092,7 @@ test('shots: opening the drawer moves its prop anchor', async ({ page }) => {
   // `cueTweens` counts every tween started since the executor was made (RULING 124 (b)), so the walk's own cues are
   // counted here and the drawer's is the growth.
   const started = (await windowScene(page)).cueTweens ?? 0;
-  await solveCode(page, 'drawer', worldSolutions().drawer);
+  await solveCode(page, 'drawer', await playerCode(page, 'drawer'));
   // The state batch builds the anchor and the drain at the end of its `syncProps` starts the tween; at rest, then the
   // two reads the discriminator separates: a cue that never reached the scene names no target (M-SH10f), one that
   // reached it and started no tween is pending or its next build never produced the anchor.

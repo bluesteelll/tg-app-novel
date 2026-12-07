@@ -349,10 +349,10 @@ test("explore: the view bar's leave control leaves the view", async () => {
 // ---------------------------------------------------------------------------------------------------------------
 // C6: the panels over the rooms (X16, F7 step 5)
 
-const SUN: ItemView = { id: 'medal_sun' as ItemId, name: 'Sun medal', desc: 'Warm to the touch', glyph: 'sun' };
-const COIN: ItemView = { id: 'coin' as ItemId, name: 'Old coin', desc: 'Worn smooth', glyph: 'coin' };
-const LETTER: DocView = { id: 'letter' as DocId, title: 'A letter', body: ['Dear friend,', 'the key is under the clock.'] };
-const DIARY: DocView = { id: 'diary' as DocId, title: 'The diary', body: ['Day one.'] };
+const SUN: ItemView = { id: 'medal_sun' as ItemId, name: 'Sun medal', desc: { text: 'Warm to the touch' }, glyph: 'sun' };
+const COIN: ItemView = { id: 'coin' as ItemId, name: 'Old coin', desc: { text: 'Worn smooth' }, glyph: 'coin' };
+const LETTER: DocView = { id: 'letter' as DocId, title: 'A letter', body: [{ text: 'Dear friend,' }, { text: 'the key is under the clock.' }] };
+const DIARY: DocView = { id: 'diary' as DocId, title: 'The diary', body: [{ text: 'Day one.' }] };
 
 /** The `d` of each glyph path inside `el`, in document order. */
 const glyphsIn = (el: Element): string[] => [...el.querySelectorAll('svg.glyph path')].map((p) => p.getAttribute('d') ?? '');
@@ -378,7 +378,7 @@ test('inventory: documents re-readable', async () => {
     flushSync();
     const reader = container.querySelector('.reader');
     expect(reader?.querySelector('h2')?.textContent, lang).toBe(LETTER.title);
-    expect([...(reader?.querySelectorAll('p') ?? [])].map((p) => p.textContent), lang).toEqual(LETTER.body);
+    expect([...(reader?.querySelectorAll('p') ?? [])].map((p) => p.textContent), lang).toEqual(LETTER.body.map((b) => b.text));
     await fireEvent.click(getByRole('button', { name: t(lang, 'doc.close') }));
     expect(onclose, lang).toHaveBeenCalledTimes(1);
     // Back in the inventory the document is still there, on the same tab, and reads again.
@@ -396,6 +396,55 @@ test('inventory: documents re-readable', async () => {
     expect(getByRole('tabpanel').textContent?.trim(), lang).toBe(t(lang, 'inv.empty'));
     unmount();
   }
+});
+
+test('explore: a document paragraph holding a value renders its span', () => {
+  // GM6c4 C1: a paragraph is a shown text; the reader draws its value run as its own span, and the runs' texts
+  // concatenate to the paragraph's own text.
+  const doc: DocView = {
+    id: 'diary' as DocId,
+    title: 'The diary',
+    body: [
+      {
+        text: 'The code is 1847.',
+        runs: [
+          { kind: 'text', text: 'The code is ' },
+          { kind: 'value', puzzle: 'drawer' as PuzzleLocalId, index: null, text: '1847', state: 'shown' },
+          { kind: 'text', text: '.' },
+        ],
+      },
+      { text: 'No value here.' },
+    ],
+  };
+  const props = layerProps({ lang: 'en', docs: [doc], panel: { kind: 'doc', doc: doc.id } });
+  const { container, unmount } = render(ExploreView, props);
+  const paragraphs = [...container.querySelectorAll('.reader p')];
+  expect(paragraphs.map((p) => p.textContent)).toEqual(['The code is 1847.', 'No value here.']);
+  expect([...(paragraphs[0]?.querySelectorAll('span[data-value]') ?? [])].map((s) => s.textContent)).toEqual(['1847']);
+  expect([...(paragraphs[1]?.querySelectorAll('span[data-value]') ?? [])]).toEqual([]);
+  unmount();
+});
+
+test('explore: an item description holding a value renders its span', () => {
+  const item: ItemView = {
+    id: 'medal_sun' as ItemId,
+    name: 'Sun medal',
+    desc: {
+      text: 'The code is 1847.',
+      runs: [
+        { kind: 'text', text: 'The code is ' },
+        { kind: 'value', puzzle: 'drawer' as PuzzleLocalId, index: null, text: '1847', state: 'shown' },
+        { kind: 'text', text: '.' },
+      ],
+    },
+    glyph: 'sun',
+  };
+  const props = layerProps({ lang: 'en', items: [item], panel: { kind: 'inventory' } });
+  const { container, unmount } = render(ExploreView, props);
+  const desc = container.querySelector('.item .desc');
+  expect(desc?.textContent).toBe('The code is 1847.');
+  expect([...(desc?.querySelectorAll('span[data-value]') ?? [])].map((s) => s.textContent)).toEqual(['1847']);
+  unmount();
 });
 
 test('lock panel: wrong item refused right item inserts', async () => {
@@ -1052,8 +1101,8 @@ test('explore: every declared control emits its cue', async () => {
 // The ribbon (engine plan §6.1 UI, §8.1 point 9; GM3u): the held items, the selection, the use dispatch, and the
 // real-flush rows of §8.5 "Cue targets" (08c) for a take and a use
 
-const KEY: ItemView = { id: 'key' as ItemId, name: 'Iron key', desc: 'Heavy', glyph: 'key' };
-const GEM: ItemView = { id: 'gem' as ItemId, name: 'Star gem', desc: 'Cold', glyph: 'star' };
+const KEY: ItemView = { id: 'key' as ItemId, name: 'Iron key', desc: { text: 'Heavy' }, glyph: 'key' };
+const GEM: ItemView = { id: 'gem' as ItemId, name: 'Star gem', desc: { text: 'Cold' }, glyph: 'star' };
 
 /** The live ribbon's slot of `item`, or null. */
 const slotOf = (item: ItemView): HTMLElement | null => document.querySelector(`[data-cue-ribbon] [data-cue-item="${item.id}"]`);

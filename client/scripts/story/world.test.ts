@@ -1041,7 +1041,6 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/per-player-type E',
     'world/per-player-domain E',
     'world/entropy-floor E',
-    'world/per-player-runtime E',
     'world/placeholder E',
     'story/placeholder E',
     'world/clue-shows-value E',
@@ -3667,14 +3666,14 @@ function markedDrawer(): Json {
   return p;
 }
 
-test('story: a marked world is refused by the per-world rule', () => {
+test('story: a marked world is accepted by the per-world rule', () => {
   // `lint` runs `lintWorld` with the default MECHANIC_LINTS: the registry `npm run story` runs, so this is the path
-  // that gates play (§3.2 Q8). Assertions filter by code, never by position: the runner sorts its findings.
-  const found = of(lint(mini({ puzzles: { drawer: markedDrawer() }, sections: {} })), 'world/per-player-runtime');
-  expect(found).toHaveLength(1);
-  expect(found[0]?.message).toContain("puzzle 'drawer' is per-player");
-  // Its control: the same world with no mark is not refused by that rule.
-  expect(of(lint(mini({ puzzles: { drawer: codePuzzle() }, sections: {} })), 'world/per-player-runtime')).toEqual([]);
+  // that gates play (§3.2 Q8). GM6c4 lifted `world/per-player-runtime`, so no rule on the mark refuses the drawer.
+  // Assertions filter by code, never by position: the runner sorts its findings.
+  const onMark = (findings: readonly Finding[]): Finding[] => findings.filter((f) => f.code.startsWith('world/per-player') || f.code === 'world/entropy-floor');
+  expect(onMark(lint(mini({ puzzles: { drawer: markedDrawer() }, sections: {} })))).toHaveLength(0);
+  // Its control: the same world with no mark is not refused by those rules.
+  expect(onMark(lint(mini({ puzzles: { drawer: codePuzzle() }, sections: {} })))).toHaveLength(0);
 });
 
 test('story: a per-player puzzle is not judged by the solution rules', () => {

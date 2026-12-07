@@ -10,6 +10,7 @@ import { cover, ROOM_SOURCE, toStage } from '../src/geom/cover.ts';
 import { t } from '../src/i18n/index.ts';
 import { decodeSave } from '../src/story/save-codec.ts';
 import {
+  ANSWER_SETTLE_MS,
   atRest,
   catalogTitle,
   chunkFile,
@@ -27,6 +28,7 @@ import {
   launch,
   plantPending,
   playCh1ToGate,
+  playerCode,
   puzzleFrame,
   reachLine,
   requests,
@@ -269,13 +271,30 @@ test('mechanics: a tap on the room right after a puzzle closes reaches the room'
   // X8: Back closes the exploration puzzle with the answer in flight; the frame goes at once, the room takes taps.
   await pressBack(page);
   await expect(frame).toBeHidden({ timeout: CUE_MS });
-  // A tap on the study (W1: the drawer's own room, so the late answer's cue lands on the shown drawer): the medal is
+  // A tap on the study (W1: the drawer's own room, so the take lands on the room the hidden frame left): the medal is
   // taken while the attempt is still held.
   await take(page, 'study', 'medal');
   await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the take played' }).toContain('fact:held:added');
-  // The answer arrives: a wrong attempt, its world cue on the drawer's hotspot.
+  // The answer arrives: a wrong attempt on a per-player drawer. The server counts that run, so the world counts no
+  // attempt (the cue belongs to a static session's local count). Two witnesses, in order: the answer itself — only a
+  // 2xx the page decodes reaches `port.answered` (session.ts), so a 409 `value_changed`, a 5xx or the request's own
+  // timeout can never produce it — and then the settle Back deferred (`presence().puzzle` true to false).
+  expect((await debugStats(page)).puzzle, 'the held answer keeps the session open').toBe(true);
+  const answered = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/api\/puzzles\/[^/]+\/attempts$/.test(new URL(r.url()).pathname),
+  );
   await attempt.release();
-  await expect.poll(() => played(page), { timeout: CUE_MS, message: 'the late attempt played' }).toContain('fact:attempt:added');
+  const res = await answered;
+  expect(res.status(), "the late answer is the server's own").toBe(200);
+  const body = (await res.json()) as Record<string, unknown>;
+  expect(
+    [typeof body.correct, typeof body.solved, typeof body.spent, body.attemptsLeft === null || typeof body.attemptsLeft === 'number'],
+    'the answer is the shape the page decodes (decode.ts decodeAttemptResponse)',
+  ).toEqual(['boolean', 'boolean', 'boolean', true]);
+  expect([body.correct, body.solved], 'a wrong answer on a per-player drawer').toEqual([false, false]);
+  await expect.poll(async () => (await debugStats(page)).puzzle, { timeout: CUE_MS, message: 'the late answer ended the session' }).toBe(false);
+  await page.waitForTimeout(ANSWER_SETTLE_MS);
+  expect(await played(page), 'the world counts no per-player attempt').not.toContain('fact:attempt:added');
   await expect(frame, 'no second frame').toBeHidden();
   expect([await counter(page, 'data-cue-orphans'), await counter(page, 'data-cue-fallbacks')], 'orphans, fallbacks').toEqual([0, 0]);
 });
@@ -367,7 +386,7 @@ async function settledWith(page: Page, held: () => number): Promise<void> {
 async function solveDrawer(page: Page): Promise<void> {
   const frame = puzzleFrame(page, 'drawer');
   await expect(frame).toBeVisible({ timeout: STEP_MS });
-  for (const [i, want] of worldSolutions().drawer.entries()) {
+  for (const [i, want] of (await playerCode(page, 'drawer')).entries()) {
     const dial = frame.locator('.dial').nth(i);
     const digit = dial.locator('.digit');
     await expect(digit).toBeVisible({ timeout: STEP_MS });
@@ -587,6 +606,15 @@ function beacon(id: string) {
   return p;
 }
 
+/** A ch3 puzzle's static solution: a per-player puzzle carries none, so a missing one here is a bug in the world file. */
+function solutionOf(puzzle: WorldJson['puzzles'][string]): number[] {
+  const solution = puzzle.solution;
+  if (solution === undefined) {
+    throw new Error('ch3/world.json carries no solution for a puzzle this spec solves');
+  }
+  return solution;
+}
+
 /** A hotspot of ch3's world, in whichever section holds its room. */
 function hotspotOf(room: string, id: string) {
   for (const section of Object.values(ch3World().sections)) {
@@ -692,7 +720,7 @@ test('mechanics: draw the fuse path', async ({ page }) => {
     y: box.y + (Math.floor(cell / cols) + 0.5) * (box.height / rows),
   });
   // One stroke from the line's first cell to its last: a down on that cell, a move through every cell of the solution.
-  const line = beacon('fuse_box').solution;
+  const line = solutionOf(beacon('fuse_box'));
   const first = centre(line[0] ?? 0);
   await page.mouse.move(first.x, first.y);
   await page.mouse.down();
@@ -718,7 +746,7 @@ test('mechanics: fill the signal chart', async ({ page }) => {
   await expect(frame).toBeVisible({ timeout: LINE_MS });
   const puzzle = beacon('chart');
   const given = puzzle.params.given ?? [];
-  for (const [cell, want] of puzzle.solution.entries()) {
+  for (const [cell, want] of solutionOf(puzzle).entries()) {
     if ((given[cell] ?? 0) !== 0) {
       continue; // a given cell keeps its symbol
     }
@@ -858,7 +886,7 @@ test('mechanics: the shrine bells post at full length, and a rate-limited sequen
   const shrinePosts = requests(page, /\/api\/puzzles\/ch3\.shrine_bells\/attempts/);
   const shrine = await intoDevice(page, 'fog_gallery', 'to_shrine', 'shrine_bells');
   // A ritual reports no reach: its fourth press posts the whole list.
-  for (const i of beacon('shrine_bells').solution) {
+  for (const i of solutionOf(beacon('shrine_bells'))) {
     await part(shrine, i).tap();
   }
   await expect.poll(() => shrinePosts.urls.length, { timeout: CUE_MS, message: 'the full list posted once' }).toBe(1);

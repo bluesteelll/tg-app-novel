@@ -13,7 +13,8 @@
 <article class="reader">
   <h2 class="title">{doc.title}</h2>
   {#each doc.body as paragraph, i (i)}
-    <p>{paragraph}</p>
+    <!-- One line: the runs' texts must concatenate to the paragraph's own text. -->
+    <p>{#each paragraph.runs ?? [{ kind: 'text', text: paragraph.text }] as run, j (j)}{#if run.kind === 'value'}<span data-value>{run.text}</span>{:else}{run.text}{/if}{/each}</p>
   {/each}
   <button type="button" class="close" data-cue="doc-close" onclick={onclose}>{t(lang, 'doc.close')}</button>
 </article>

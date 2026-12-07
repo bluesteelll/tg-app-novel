@@ -153,11 +153,33 @@ export function events(page: Page): Promise<MockEvent[]> {
 }
 
 /**
+ * The page's own GET /api/chapters/<ch>/values answers, by page: launch starts the record before the app asks and
+ * playerCode reads the last 200 body. A per-player code never comes from the world file (principle 0).
+ */
+const valuesBodies = new WeakMap<Page, Promise<unknown>[]>();
+
+/** The values route's path, as a page's response url carries it. */
+const VALUES_ROUTE = new RegExp('^/api/chapters/[^/]+/values$');
+
+/** Records every 200 answer of the page's own values route from now on; a later launch of the same page starts over. */
+function recordValues(page: Page): void {
+  const bodies: Promise<unknown>[] = [];
+  valuesBodies.set(page, bodies);
+  page.on('response', (response) => {
+    if (response.request().method() !== 'GET' || response.status() !== 200 || !VALUES_ROUTE.test(new URL(response.url()).pathname)) {
+      return;
+    }
+    bodies.push(response.json().catch(() => null));
+  });
+}
+
+/**
  * Opens the app as dev user `uid` (server-dev's `/dev/launch`, 302 to the signed hash) and waits for the mock. One uid
  * per test: purchases and saves are server state, and server-dev's database lives for the whole run. `name` is the
  * user's first name in the initData; `startapp` the launch link's start parameter (`f<invite code>`, META M11).
  */
 export async function launch(page: Page, uid: number, o: { lang?: 'ru' | 'en'; name?: string; startapp?: string } = {}): Promise<void> {
+  recordValues(page);
   const query = new URLSearchParams({ uid: String(uid) });
   for (const [key, value] of [
     ['lang', o.lang],
@@ -171,6 +193,25 @@ export async function launch(page: Page, uid: number, o: { lang?: 'ru' | 'en'; n
   await page.goto(`/dev/launch?${query.toString()}`, { waitUntil: 'commit' });
   await page.waitForURL(/#tgWebAppData=/);
   await page.waitForFunction(() => '__tgMock' in window);
+}
+
+/**
+ * The player's own code of a per-player puzzle: the last values answer the page received. The world file carries no
+ * code for such a puzzle, so this is the only reader (principle 1: the server is the source of truth).
+ */
+export async function playerCode(page: Page, puzzle: string): Promise<number[]> {
+  const last = valuesBodies.get(page)?.at(-1);
+  if (last === undefined) {
+    throw new Error('the page answered no GET /api/chapters/<ch>/values, so ' + puzzle + ' has no code');
+  }
+  const body: unknown = await last;
+  const values: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'values') : undefined;
+  const entry: unknown = typeof values === 'object' && values !== null ? Reflect.get(values, puzzle) : undefined;
+  const code: unknown = typeof entry === 'object' && entry !== null ? Reflect.get(entry, 'value') : undefined;
+  if (!Array.isArray(code) || !code.every((digit) => typeof digit === 'number')) {
+    throw new Error('the values answer holds no code for ' + puzzle);
+  }
+  return code as number[];
 }
 
 /** The server's own token for dev user `uid`, through the real exchange: `/dev/launch`'s signed initData, `POST /api/auth`. */
@@ -449,7 +490,7 @@ export type WorldJson = {
         order?: number[];
         length?: number;
       };
-      solution: number[];
+      solution?: number[];
     }
   >;
   sections: Record<string, { rooms: Record<string, { hotspots: Array<{ id: string; label: { ru: string }; look?: { ru: string } | null }> }> }>;
@@ -472,17 +513,21 @@ function roomOf(w: WorldJson, room: string): { hotspots: Array<{ id: string; lab
   return undefined;
 }
 
-/** The demo's solutions: the gate's order and the drawer's code. */
-export function worldSolutions(): { gate: number[]; drawer: number[] } {
+/** The demo's gate order: a per-player puzzle's code is the player's own (playerCode), never the world's. */
+export function worldSolutions(): { gate: number[] } {
   const w = worldOf();
   const of = (id: string): number[] => {
     const p = w.puzzles[id];
     if (p === undefined) {
       throw new Error(`world.json has no puzzle ${id}`);
     }
-    return p.solution;
+    const solution = p.solution;
+    if (solution === undefined) {
+      throw new Error('world.json has no solution for ' + id);
+    }
+    return solution;
   };
-  return { gate: of('gate'), drawer: of('drawer') };
+  return { gate: of('gate') };
 }
 
 /** A hotspot's label in Russian: its button's `aria-label`. */
@@ -654,7 +699,7 @@ export async function playCh1ToGate(
   await tapHotspot(page, 'study', 'drawer');
   await expect(puzzleFrame(page, 'drawer')).toBeVisible({ timeout: STEP_MS });
   await o.inDrawer?.();
-  await solveCode(page, 'drawer', worldSolutions().drawer);
+  await solveCode(page, 'drawer', await playerCode(page, 'drawer'));
   await walk(page, 'study', 'to_hall', 'hall', 'to_cellar');
   await tapHotspot(page, 'hall', 'to_cellar'); // the cellar's onEnter: the voice
   await reachLine(page, 'ch1.manor_cellar_voice.v007', picks);
