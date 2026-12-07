@@ -41,5 +41,7 @@
   "ch2.cabinet.p001": { "ru": "Три медных диска. Табличка: «Открою в наш день».", "en": "Three brass dials. The label reads: \"I will open on our day.\"" },
   "ch2.cabinet.h001": { "ru": "«Наш день» — так они называли одну дату. Она была на фотографии.", "en": "\"Our day\" was what they called one date. It was on the photograph." },
   "ch2.cabinet.h002": { "ru": "Двенадцатое мая: сначала число, потом месяц.", "en": "The twelfth of May: first the day, then the month." },
-  "ch2.cabinet.h003": { "ru": "Код: 1-2-5.", "en": "The code is 1-2-5." }
+  "ch2.cabinet.h003": { "ru": "Код: 1-2-5.", "en": "The code is 1-2-5." },
+  "ch2.brass_key.n001": { "ru": "Латунный ключ", "en": "Brass key" },
+  "ch2.brass_key.d001": { "ru": "Остыл в кармане за ночь. На латуни чужие отпечатки пальцев.", "en": "Cold from a night in the pocket. Other people's prints on the brass." }
 }

@@ -83,3 +83,36 @@ export function encodeCarry(d: CarryData): OwnedRaw {
 export function normalizeCarry(_w: KernelWorld, s: WorldState): WorldState {
   return s;
 }
+
+/**
+ * The items a chapter carries out of its world: the ones it holds that the world marks `carry: true`, in held order. A
+ * chapter without a world carries nothing. An item the chapter itself inherited and re-marks is included: the decoder
+ * puts every marked item place into `marks`, so a chain keeps its item.
+ */
+export function carriedOut(w: KernelWorld | null, s: WorldState): readonly ItemId[] {
+  return w === null ? [] : s.held.filter((id) => w.mods.carry.marks.includes(id));
+}
+
+/**
+ * The world a receiving chapter starts with: the inherited items that were carried out of the giver, plus every
+ * required one, in `inherits` order. Nothing to hold - no world, or no `inherits` - answers `empty` itself, the
+ * shared frozen constant its caller passes, so a start allocates nothing and can never write through the constant.
+ * The constant is a parameter (fork F12): a value import of `explore/state.ts` here makes the bundler hoist that
+ * module into a chunk of its own, which the engine chunk then imports statically (`scan: engine-static-deps`).
+ */
+export function chapterStartWorld(w: KernelWorld | null, carried: readonly ItemId[], empty: WorldState): WorldState {
+  if (w === null || w.mods.carry.inherits.length === 0) {
+    return empty;
+  }
+  return { ...empty, held: w.mods.carry.inherits.filter((e) => e.required || carried.includes(e.id)).map((e) => e.id) };
+}
+
+/**
+ * A required inherited item a save lacks joins `held`, whatever the world's version: the save is one play produced
+ * before the item became required, or one that dropped it. A spent item (in `used`) never comes back, and an optional
+ * one is never forced on a save. Nothing to add answers `s` itself, so a resume allocates nothing and cannot double-add.
+ */
+export function rearmCarried(w: KernelWorld, s: WorldState): WorldState {
+  const add = w.mods.carry.inherits.filter((e) => e.required && !s.held.includes(e.id) && !s.used.includes(e.id)).map((e) => e.id);
+  return add.length === 0 ? s : { ...s, held: [...s.held, ...add] };
+}

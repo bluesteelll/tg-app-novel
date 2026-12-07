@@ -11,7 +11,6 @@ import type { ExploreController } from '../explore/controller.ts';
 import { project } from '../explore/project.ts';
 import { hotspotKey, own, runReduce, worldIndex } from '../explore/reduce.ts';
 import type { ExploreEffect } from '../explore/reduce.ts';
-import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { PuzzleOutcome, PuzzleRun, WorldState } from '../explore/state.ts';
 import type { Box } from '../geom/cover.ts';
 import { t } from '../i18n/index.ts';
@@ -351,6 +350,8 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
   let shown: RoomId | null = null;
   /** The next section entry is the resume onto its yield. */
   let resumed = false;
+  /** §6.6: the items the chapter start gave, still to fly in on its first room batch; a resume or the end drops them. */
+  let carried: readonly ItemId[] = [];
   /**
    * GM8h2 D1 (Q65): a world cue plays only while its subject is on screen: a cue with no subject (`cueSubject`) always,
    * a subject cue when its hotspot's room is one of `rooms`. No world, or a key the world does not hold: not on screen.
@@ -667,6 +668,16 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         bus.emit(e);
       }
     };
+    /**
+     * §6.6: the items the chapter start gave fly in on its first room batch that shows a room, each with the carry's own
+     * cause, and only then: a batch with no room to show leaves them for the first one that has.
+     */
+    const emitCarry = (): void => {
+      for (const id of carried) {
+        bus.emit(cueEvent({ kind: 'fact', fact: { kind: 'held', id }, change: 'added', cause: cause('carry', null, id) }, null));
+      }
+      carried = [];
+    };
     const ch = h.chapter();
     const w = ch?.world ?? null;
     const entry = w === null ? undefined : indexOf(w).rooms.get(room);
@@ -699,7 +710,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
     // The flag ends with this batch even when `held` rejects (a throw in the scene's apply), so no later intent
     // swallows a bar tap.
     try {
-      await held(visual, audio, { box: j.move.box, atStart });
+      await held(visual, audio, { box: j.move.box, atStart: () => { atStart(); emitCarry(); } });
     } finally {
       if (barShift === j) {
         barShift = null;
@@ -1784,6 +1795,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
       screens.setRootBack(null);
       world = next;
       shown = null;
+      carried = []; // a resume shows the room as it stands: the items are already there
       resumed = at?.kind === 'explore';
       if (reset !== null) {
         vm.showToast({ kind: 'note', key: 'area_reset', message: t(vm.lang, 'explore.area_reset'), sticky: false });
@@ -1792,11 +1804,12 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         prefetch(); // no line shows before the resumed yield
       }
     },
-    chapterChanged() {
+    chapterChanged(start: WorldState) {
       dropPuzzle('closed');
       disposeController();
       jobs.length = 0;
-      world = EMPTY_WORLD_STATE;
+      world = start;
+      carried = start.held;
       shown = null;
       resumed = false;
       prefetched = false;
@@ -1861,6 +1874,7 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
       dead = true;
       offValues(); // the store outlives this runtime: the facade disposes it
       jobs.length = 0;
+      carried = [];
       bus.dispose();
       if (slot !== null && vm.cueStage === slot) {
         vm.cueStage = null;

@@ -142,7 +142,7 @@ test('explore: reload resumes in the same room with items', async ({ page, reque
   await mock(page, 'minimize'); // `deactivated` writes the autosave (F3)
   await expect
     .poll(() => autoWorld(request, token), { timeout: 10_000, message: "the server's auto: the study, the sun medal held" })
-    .toEqual({ room: 'study', held: ['medal_sun'] });
+    .toEqual({ room: 'study', held: ['brass_key', 'medal_sun'] });
   await mock(page, 'restore');
 
   await page.reload();
