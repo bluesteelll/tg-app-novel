@@ -5,7 +5,7 @@ import { ImageSource, Rectangle, Texture } from 'pixi.js';
 
 import type { Box } from '../geom/cover.ts';
 import type { FetchAsset } from '../story/catalog.ts';
-import type { Decoded, HeldFile, HoldImage, LoadError } from './registry.ts';
+import type { Decoded, GenerateLabel, HeldFile, HoldImage, LabelSpec, LoadError } from './registry.ts';
 
 // Pixi 8.22's own AVIF detection image (pixi.js/lib/assets/detections/parsers/detectAvif.mjs:12): 2×2 px, as sharp
 // decodes it; the probe asks only that it decodes to a non-empty bitmap.
@@ -200,6 +200,158 @@ export function createImageLoader(deps: { fetchAsset: FetchAsset; upload: Upload
       },
     };
     return { ok: true, value: file };
+  };
+}
+
+/**
+ * A label style's paint: generic CSS families only (`serif`, `sans-serif`, `monospace`), always present, synchronous,
+ * 0 bytes and no `document.fonts.load` to wait for. The fills, strokes and shadows are CLAIM defaults for
+ * design-animation; the style ids are the design's own.
+ */
+type LabelPaint = { readonly family: string; readonly fill: string; readonly stroke: string; readonly shadow: string };
+const LABEL_PAINT: Readonly<Record<string, LabelPaint>> = {
+  brass: { family: 'serif', fill: '#e3c06a', stroke: '#2b1d09', shadow: 'rgba(0, 0, 0, 0.55)' },
+  ink: { family: 'serif', fill: '#1c1c20', stroke: '#f2ede0', shadow: 'rgba(255, 255, 255, 0.3)' },
+  chalk: { family: 'monospace', fill: '#f3f3ee', stroke: '#25252a', shadow: 'rgba(0, 0, 0, 0.5)' },
+};
+
+/**
+ * Draws `spec` at `res` into a fresh canvas and returns its bitmap. The canvas is created at call time (never captured
+ * at module load: the e2e wraps it) and NO Pixi object ever holds it - the source's resource is the bitmap - so this
+ * function is the canvas size's only owner: it is emptied and dropped the moment the bitmap exists (fork F13).
+ */
+async function labelBitmap(spec: LabelSpec, res: number, paint: LabelPaint): Promise<ImageBitmap> {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(spec.w * res));
+  canvas.height = Math.max(1, Math.round(spec.h * res));
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) {
+    throw new Error('no 2d context');
+  }
+  // The font size is the rect height at this resolution; a text wider than its rect is scaled down to fit it.
+  let size = canvas.height;
+  ctx.font = `${size}px ${paint.family}`;
+  const measured = ctx.measureText(spec.text).width;
+  if (measured > canvas.width) {
+    size = (size * canvas.width) / measured;
+    ctx.font = `${size}px ${paint.family}`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = paint.shadow;
+  ctx.shadowBlur = size * 0.12;
+  ctx.shadowOffsetY = size * 0.06;
+  ctx.lineWidth = Math.max(1, size * 0.08);
+  ctx.strokeStyle = paint.stroke;
+  ctx.strokeText(spec.text, canvas.width / 2, canvas.height / 2);
+  ctx.fillStyle = paint.fill;
+  ctx.fillText(spec.text, canvas.width / 2, canvas.height / 2);
+  try {
+    // `createImageBitmap` is read at call time, never captured (the e2e wraps it).
+    return await createImageBitmap(canvas);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * The label loader (labels on the art, lane GM6d1): the image loader's own path with a canvas where the image loader
+ * has a Blob - `createImageBitmap(canvas)` -> `ImageSource` -> `Texture` -> `upload` -> `bitmap.close()`. The spec is the
+ * record's CPU copy (a generated record keeps no file, so `keptBytes` is 0): `revive(gen)` redraws a FRESH canvas from
+ * the spec and re-uploads it into the same texture and source. The `gen === null` branch of the image loader is taken
+ * too: a refused upload leaves the bitmap open as the texture's resource, and a later revive would otherwise orphan it.
+ * `release()` destroys the texture and closes the bitmap.
+ */
+export function createLabelLoader(upload: Upload): GenerateLabel<Texture> {
+  return async (spec, res, signal) => {
+    if (signal.aborted) {
+      return aborted;
+    }
+    const paint = LABEL_PAINT[spec.style];
+    if (paint === undefined) {
+      return { ok: false, error: { kind: 'decode', detail: `no label style ${spec.style}` } };
+    }
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await labelBitmap(spec, res, paint);
+    } catch (e) {
+      return { ok: false, error: { kind: 'decode', detail: detail(e) } };
+    }
+    if (signal.aborted) {
+      bitmap.close();
+      return aborted;
+    }
+    // Read before the bitmap closes: a closed bitmap reports 0 x 0.
+    const { width: w, height: h } = bitmap;
+    const source = new ImageSource({ resource: bitmap, alphaMode: 'premultiply-alpha-on-upload', label: spec.text, resolution: res });
+    // Never collected by Pixi's GC: it would re-upload from a closed bitmap. The registry owns the lifetime.
+    source.autoGarbageCollect = false;
+    const texture = new Texture({ source, label: spec.text, orig: rect({ x: 0, y: 0, w: spec.w, h: spec.h }) });
+    let alive = true;
+    let gen = upload(source);
+    if (gen !== null) {
+      bitmap.close();
+    }
+    const decoded: Decoded<Texture> = {
+      texture,
+      get w() {
+        return w;
+      },
+      get h() {
+        return h;
+      },
+      get keptBytes() {
+        return 0;
+      },
+      get gen() {
+        return gen;
+      },
+      open: () => alive && bitmap.width > 0,
+      async revive(to, rs) {
+        if (!alive || rs.aborted) {
+          return aborted;
+        }
+        if (gen === null) {
+          // Kept open: an upload, no decode.
+          gen = upload(source);
+          if (gen !== null) {
+            bitmap.close();
+          }
+          return { ok: true, value: undefined };
+        }
+        if (gen >= to) {
+          return { ok: true, value: undefined };
+        }
+        // Redrawn from the spec on a fresh canvas - never the one the first draw emptied.
+        let next: ImageBitmap;
+        try {
+          next = await labelBitmap(spec, res, paint);
+        } catch (e) {
+          return { ok: false, error: { kind: 'decode', detail: detail(e) } };
+        }
+        if (!alive || rs.aborted) {
+          next.close();
+          return aborted;
+        }
+        bitmap = next;
+        source.resource = next;
+        gen = upload(source);
+        if (gen !== null) {
+          next.close();
+        }
+        return { ok: true, value: undefined };
+      },
+      release() {
+        if (!alive) {
+          return;
+        }
+        alive = false;
+        texture.destroy(true);
+        bitmap.close();
+      },
+    };
+    return { ok: true, value: decoded };
   };
 }
 

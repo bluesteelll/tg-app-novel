@@ -124,6 +124,22 @@ export type RegistryStats = {
   stale: number;
   reviveFailed: number;
 };
+/**
+ * A generated record's id (labels on the art, lane GM6d1): `gen/label/<style>/<w>x<h>@<res>/<text>`, the text at most
+ * 64 chars - no hash, so two labels of one text and size are one record. An `AssetId`, so the handle, `current`,
+ * `release` and `releaseHolder` answer it as they answer any other id.
+ */
+export type GeneratedId = AssetId & { readonly __generated: 'GeneratedId' };
+/** What a generated record draws: the text, the style, and the canvas in canonical px. */
+export type LabelSpec = { readonly text: string; readonly style: string; readonly w: number; readonly h: number };
+/** The generated records' own figures: how many are live, and the bytes the caps count for them (inside `stats().bytes`). */
+export type GeneratedStats = { live: number; bytes: number };
+/**
+ * Draws a generated record's texture from its spec at `res` (the registry's tier resolution, so a label is as sharp as
+ * the art under it); the `Decoded`'s own `revive` redraws it in place from the spec, which is the record's CPU copy.
+ * `scene/loader.ts`'s `createLabelLoader` is the real one; a registry made without it refuses `acquireGenerated`.
+ */
+export type GenerateLabel<T> = (spec: LabelSpec, res: number, signal: AbortSignal) => Promise<Result<Decoded<T>, LoadError>>;
 /** The warm form's counts (shots §5.8): records with a warm holder, and the file bytes of those held with no texture. */
 export type WarmStats = { warm: number; warmBytes: number };
 /** A live transient reservation (`reserve`). */
@@ -177,6 +193,13 @@ export interface AssetRegistry<T> {
    * Runs `run` with every new visible record it starts made a preview, as `preview` does (the stage's takes inside the
    * scene's apply / restore of a chapter entry's first step); returns what `run` returns.
    */
+  /**
+   * A generated record (lane GM6d1): draws `o.spec` under `holder`, admitted under the same caps as an image record for
+   * its decoded canvas (`w * h * 4`) and keeping no file. Joining a record of the same id costs no byte and is never
+   * refused. Refused `decode` by a registry made without a generator, `too-large` past MAX_TEXTURE_PX, `over-cap` past
+   * the cap, `aborted` once destroyed.
+   */
+  acquireGenerated(id: GeneratedId, holder: string, o: { spec: LabelSpec; priority: Priority }): Promise<Result<TextureHandle<T>, AssetError>>;
   previewing<R>(run: () => R): R;
   /**
    * Shots §5.8 step 3: brings a live preview record to its full file in place (the same handle and texture), resolving
@@ -227,6 +250,11 @@ export interface AssetRegistry<T> {
   tier(): SizeTier;
   stats(): RegistryStats;
   warmStats(): WarmStats;
+  /**
+   * The generated records' share of the caps: how many are live, and the bytes counted for them (inside
+   * `stats().bytes`, so inside the controller's `liveBytes`). `RegistryStats` keeps its own nine fields.
+   */
+  generated(): GeneratedStats;
   /**
    * A transition target's GPU bytes held outside the records (CH D14 / D15, shots §5.5 step 1), under `holder`
    * (`flat:dissolve`, `flat:patch`): admitted inside the band (`TRANSIENT_CAP_BYTES`, which no eviction can cure) and
@@ -285,6 +313,23 @@ type Rec<T> = {
   readonly frames: Map<string, T>;
 };
 type Told<T> = (r: Result<TextureHandle<T> | null, AssetError>) => void;
+/**
+ * A generated record (lane GM6d1): the spec it draws, the resolution it was admitted at, its holders, the draw in
+ * flight under its own controller, the acquires waiting for the texture, and the texture once it is there. No file,
+ * no ref, no geometry, no upgrade - which is why it is its own type and `Rec<T>` keeps its file and ref sites.
+ */
+type GenRec<T> = {
+  readonly id: GeneratedId;
+  readonly spec: LabelSpec;
+  readonly res: number;
+  readonly holders: Map<string, Priority>;
+  /** The draw's own controller: aborted only when the record ends. */
+  readonly controller: AbortController;
+  readonly waiting: Set<Told<T>>;
+  dead: boolean;
+  decoded: Decoded<T> | null;
+  handle: TextureHandle<T> | null;
+};
 
 const fail = <E>(error: E): { ok: false; error: E } => ({ ok: false, error });
 
@@ -319,11 +364,19 @@ function deadline(): { late: Promise<'late'>; clear(): void } {
  * for its load, so it holds no bytes and refuses `warm`.
  */
 export function createAssetRegistry<T>(
-  deps: { variant: 'avif' | 'webp'; tier: SizeTier; frames?: FrameCut<T> } & ({ hold: HoldImage<T> } | { load: LoadImage<T> }),
+  deps: { variant: 'avif' | 'webp'; tier: SizeTier; frames?: FrameCut<T>; generate?: GenerateLabel<T> } & ({ hold: HoldImage<T> } | { load: LoadImage<T> }),
 ): AssetRegistry<T> {
   // Every record in the map is fetching, held, decoding or live; a record leaves the map exactly once, so its bytes
   // are returned exactly once whatever order abort, release, a shed and a late settle come in.
   const records = new Map<AssetId, Rec<T>>();
+  /** The generated records, beside `records` (fork F2): keyed by an `AssetId`, so `current` / `release` answer them. */
+  const generated = new Map<AssetId, GenRec<T>>();
+  /** A live generated record whose texture is not at `gen`: kept open (never uploaded) or uploaded under an older one. */
+  const genIsStale = (g: GenRec<T>, gen: number | null): boolean => {
+    const at = g.decoded?.gen;
+    return gen !== null && at !== undefined && (at === null || at < gen);
+  };
+  const genHasVisible = (g: GenRec<T>): boolean => [...g.holders.values()].includes('visible');
   /** URLs whose file failed to decode: a background ask of one is refused, a visible ask tries it again. */
   const undecodable = new Set<string>();
   /** The tier of records started from now on; only `demote()` changes it, to 'full'. */
@@ -355,6 +408,10 @@ export function createAssetRegistry<T>(
     let bytes = 0;
     for (const rec of records.values()) {
       bytes += (rec.decoded?.keptBytes ?? rec.held?.bytes ?? rec.ref.bytes) + (decodes(rec) ? rec.file.decodedBytes : 0) + (rec.upgrading?.bytes ?? 0);
+    }
+    // A generated record counts its decoded canvas from admission until it ends, as an image record counts its decode.
+    for (const g of generated.values()) {
+      bytes += g.spec.w * g.spec.h * 4;
     }
     return bytes;
   };
@@ -564,11 +621,19 @@ export function createAssetRegistry<T>(
   };
 
   /** Drops every holder of `priority`, on every record but `self`. */
-  const evict = (priority: Priority, self: Rec<T> | undefined): void => {
+  const evict = (priority: Priority, self: Rec<T> | GenRec<T> | undefined): void => {
     for (const rec of [...records.values()]) {
       for (const [holder, p] of [...rec.holders]) {
         if (p === priority && rec !== self) {
           drop(rec, holder);
+        }
+      }
+    }
+    // A generated record is admitted under the same caps, so a preload-priority one is evicted by them as well.
+    for (const g of [...generated.values()]) {
+      for (const [holder, p] of [...g.holders]) {
+        if (p === priority && g !== self) {
+          genDrop(g, holder);
         }
       }
     }
@@ -665,6 +730,160 @@ export function createAssetRegistry<T>(
     }
     return waitFor(start(id, entry, file, ref, holder, o.priority, preview), holder, o.signal, warm);
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Generated records (lane GM6d1): drawn from a spec, with no file to fetch and none to keep.
+
+  /** Ends a generated record whatever its holders: it leaves the map, its draw is aborted, its texture freed, every waiter told. */
+  const genEnd = (g: GenRec<T>, error: AssetError): void => {
+    if (g.dead) {
+      return;
+    }
+    g.dead = true;
+    if (generated.get(g.id) === g) {
+      generated.delete(g.id);
+    }
+    g.controller.abort();
+    g.decoded?.release();
+    g.decoded = null;
+    g.handle = null;
+    tell(g.waiting, fail(error));
+  };
+
+  /** Removes one holder of this generated record (never of a later record for the same id); an empty set ends it. */
+  const genDrop = (g: GenRec<T>, holder: string): void => {
+    if (!g.holders.delete(holder)) {
+      return;
+    }
+    if (g.holders.size === 0) {
+      genEnd(g, { kind: 'aborted', id: g.id });
+    }
+  };
+
+  /** Section 8 "Revive failure": the generated record ends whatever its holders, so no later acquire can join it. */
+  const genFailRevive = (g: GenRec<T>, detail: string): void => {
+    if (g.decoded === null) {
+      return;
+    }
+    reviveFailed += 1;
+    genEnd(g, { kind: 'decode', id: g.id, detail });
+  };
+
+  /** A draw's result acts only on the record that asked for it: an ended one is ignored, its texture released at once. */
+  const onGenerated = (g: GenRec<T>, r: Result<Decoded<T>, LoadError>): void => {
+    if (g.dead) {
+      if (r.ok) {
+        r.value.release();
+      }
+      return;
+    }
+    if (!r.ok) {
+      genEnd(g, assetError(g.id, r.error));
+      return;
+    }
+    g.decoded = r.value;
+    g.handle = { id: g.id, texture: r.value.texture, w: g.spec.w, h: g.spec.h };
+    tell(g.waiting, { ok: true, value: g.handle });
+  };
+
+  /** Resolves once the generated record has its texture (live and current). */
+  const genWaitFor = (g: GenRec<T>, holder: string): Promise<Result<TextureHandle<T>, AssetError>> => {
+    if (g.handle !== null && !genIsStale(g, reviveGen)) {
+      return Promise.resolve({ ok: true, value: g.handle });
+    }
+    return new Promise((resolve) => {
+      // A holder released while it waited never receives what it does not hold.
+      const told: Told<T> = (r) => {
+        resolve(!r.ok ? r : r.value !== null && g.holders.has(holder) ? { ok: true, value: r.value } : aborted(g.id));
+      };
+      g.waiting.add(told);
+    });
+  };
+
+  const acquireGenerated = (id: GeneratedId, holder: string, o: { spec: LabelSpec; priority: Priority }): Promise<Result<TextureHandle<T>, AssetError>> => {
+    const draw = deps.generate;
+    if (destroyed || draw === undefined) {
+      return Promise.resolve(fail({ kind: 'decode', id, detail: draw === undefined ? 'no label generator' : 'the registry is destroyed' }));
+    }
+    const have = generated.get(id);
+    if (have !== undefined) {
+      // The record is shared by its content: joining it costs no byte and is never refused.
+      if (have.holders.get(holder) !== 'visible') {
+        have.holders.set(holder, o.priority);
+      }
+      return genWaitFor(have, holder);
+    }
+    const { spec } = o;
+    if (spec.w > MAX_TEXTURE_PX || spec.h > MAX_TEXTURE_PX) {
+      return Promise.resolve(fail({ kind: 'too-large', id, w: spec.w, h: spec.h }));
+    }
+    const refused = admit(id, spec.w * spec.h * 4, o.priority);
+    if (refused !== null) {
+      return Promise.resolve(fail(refused));
+    }
+    // The tier's resolution at acquire (fork F4): a label is as sharp as the art under it, never `textureGeometry`.
+    const res = tier === 'half' ? 0.5 : 1;
+    const g: GenRec<T> = { id, spec, res, holders: new Map([[holder, o.priority]]), controller: new AbortController(), waiting: new Set(), dead: false, decoded: null, handle: null };
+    generated.set(id, g);
+    let drawing: Promise<Result<Decoded<T>, LoadError>>;
+    try {
+      drawing = draw(spec, res, g.controller.signal);
+    } catch (e) {
+      drawing = Promise.resolve(fail({ kind: 'decode', detail: String(e) }));
+    }
+    void drawing.then(
+      (r) => onGenerated(g, r),
+      (e: unknown) => onGenerated(g, fail({ kind: 'decode', detail: String(e) })),
+    );
+    return genWaitFor(g, holder);
+  };
+
+  /** The next generated record a revive to `gen` takes: one an acquire waits on first, then by insertion; visible ones only. */
+  const genNext = (gen: number, tried: ReadonlySet<GenRec<T>>, visibleOnly: boolean): GenRec<T> | null => {
+    const due = (g: GenRec<T>): boolean => !tried.has(g) && genIsStale(g, gen) && (!visibleOnly || genHasVisible(g));
+    for (const g of generated.values()) {
+      if (g.waiting.size > 0 && due(g)) {
+        return g;
+      }
+    }
+    for (const g of generated.values()) {
+      if (due(g)) {
+        return g;
+      }
+    }
+    return null;
+  };
+
+  /** One generated record's revive (the texture is redrawn from the spec), raced against `late`; an abort fails nothing. */
+  const genReviveOne = async (g: GenRec<T>, gen: number, signal: AbortSignal, late: Promise<'late'>): Promise<void> => {
+    const d = g.decoded;
+    if (d === null) {
+      return;
+    }
+    const own = new AbortController();
+    const stop = (): void => own.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    let attempt: Promise<Result<void, LoadError>>;
+    try {
+      attempt = d.revive(gen, own.signal);
+    } catch (e) {
+      attempt = Promise.resolve(fail({ kind: 'decode', detail: String(e) }));
+    }
+    const r = await Promise.race([attempt.catch((e: unknown) => fail({ kind: 'decode' as const, detail: String(e) })), late]);
+    signal.removeEventListener('abort', stop);
+    if (signal.aborted || g.decoded !== d) {
+      own.abort();
+      return;
+    }
+    if (r === 'late') {
+      own.abort();
+      genFailRevive(g, `not revived within ${REVIVE_DEADLINE_MS} ms`);
+    } else if (!r.ok) {
+      genFailRevive(g, r.error.kind === 'decode' ? r.error.detail : `revive ${r.error.kind}`);
+    } else if (!genIsStale(g, gen) && g.handle !== null) {
+      tell(g.waiting, { ok: true, value: g.handle });
+    }
+  };
 
   const upgrade = (id: AssetId, signal?: AbortSignal): Promise<Result<boolean, AssetError>> => {
     const done = (v: boolean): Promise<Result<boolean, AssetError>> => Promise.resolve({ ok: true, value: v });
@@ -800,6 +1019,7 @@ export function createAssetRegistry<T>(
   /** The two passes of one revive; returns at its abort. */
   const drive = async (gen: number, signal: AbortSignal, visibleDone: () => void, allDone: () => void): Promise<void> => {
     const tried = new Set<Rec<T>>();
+    const genTried = new Set<GenRec<T>>();
     // The visible pass: one deadline for all of it, so frames are never suspended past it.
     const pass = deadline();
     let expired = false;
@@ -814,6 +1034,18 @@ export function createAssetRegistry<T>(
           continue;
         }
         await reviveOne(rec, gen, signal, pass.late);
+        if (signal.aborted) {
+          return;
+        }
+      }
+      // A generated record with a visible holder shares that one deadline: a label texture is drawn in a frame too.
+      for (let g = genNext(gen, genTried, true); g !== null; g = genNext(gen, genTried, true)) {
+        genTried.add(g);
+        if (expired) {
+          genFailRevive(g, `not revived within ${REVIVE_DEADLINE_MS} ms`);
+          continue;
+        }
+        await genReviveOne(g, gen, signal, pass.late);
         if (signal.aborted) {
           return;
         }
@@ -835,11 +1067,24 @@ export function createAssetRegistry<T>(
         return;
       }
     }
+    for (let g = genNext(gen, genTried, false); g !== null; g = genNext(gen, genTried, false)) {
+      genTried.add(g);
+      const own = deadline();
+      try {
+        await genReviveOne(g, gen, signal, own.late);
+      } finally {
+        own.clear();
+      }
+      if (signal.aborted) {
+        return;
+      }
+    }
     allDone();
   };
 
   return {
     acquire,
+    acquireGenerated,
     previewing(run) {
       const was = previewScope;
       previewScope = true;
@@ -863,6 +1108,11 @@ export function createAssetRegistry<T>(
       const rec = records.get(id);
       if (rec !== undefined) {
         drop(rec, holder);
+        return;
+      }
+      const g = generated.get(id);
+      if (g !== undefined) {
+        genDrop(g, holder);
       }
     },
     releaseHolder(h) {
@@ -874,9 +1124,16 @@ export function createAssetRegistry<T>(
           }
         }
       }
+      for (const g of [...generated.values()]) {
+        for (const holder of [...g.holders.keys()]) {
+          if (family ? holder.startsWith(h) : holder === h) {
+            genDrop(g, holder);
+          }
+        }
+      }
     },
     current(id) {
-      return records.get(id)?.handle ?? null;
+      return records.get(id)?.handle ?? generated.get(id)?.handle ?? null;
     },
     state(id) {
       // The map holds no dead record (end deletes), so an ended one is never reported.
@@ -995,7 +1252,25 @@ export function createAssetRegistry<T>(
         }
         pending += loading(rec) || rec.upgrading !== null ? 1 : 0;
       }
+      // A generated record keeps no file, so it adds nothing to `keptBytes`; its bytes are in `counted()`.
+      for (const g of generated.values()) {
+        if (g.decoded !== null) {
+          live += 1;
+          stale += genIsStale(g, reviveGen) ? 1 : 0;
+        }
+      }
       return { live, bytes: counted(), pending, overCap, keptBytes, keptMismatch, openBitmaps, stale, reviveFailed };
+    },
+    generated() {
+      let live = 0;
+      let bytes = 0;
+      for (const g of generated.values()) {
+        if (g.decoded !== null) {
+          live += 1;
+        }
+        bytes += g.spec.w * g.spec.h * 4;
+      }
+      return { live, bytes };
     },
     warmStats() {
       let warm = 0;
@@ -1038,6 +1313,10 @@ export function createAssetRegistry<T>(
         end(rec, { kind: 'aborted', id: rec.id });
       }
       records.clear();
+      for (const g of [...generated.values()]) {
+        genEnd(g, { kind: 'aborted', id: g.id });
+      }
+      generated.clear();
     },
   };
 }

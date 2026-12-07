@@ -96,6 +96,14 @@ export type SceneStats = {
   /** Cue tweens started since the executor was made (cumulative) and the distinct target keys requested since then. */
   cueTweens?: number;
   cueTargets?: readonly string[];
+  // The labels on the art (lane GM6d1): optional in the type only, as above; the controller always reports them.
+  /**
+   * The label model's entries (a label whose anchor is not on stage waits in it), the labels' share of `liveBytes`
+   * (reported, never added to it a second time), and the attached masked views the shimmer source steps.
+   */
+  labels?: number;
+  labelBytes?: number;
+  labelLoops?: number;
 };
 
 export interface SceneController {
@@ -152,6 +160,11 @@ export interface SceneController {
   debugForceContextLoss(mode: 'restorable' | 'hard'): void;
   /** Page CSS px of the live prop sprites (PUZZLES-PLAN X10); __novelDebug only under __TG_MOCK__ (puzzles e2e). */
   debugPropRects(): ReadonlyArray<{ prop: PropId; x: number; y: number; w: number; h: number }>;
+  /**
+   * Page CSS px of the attached label views: the label's drawn box, the drawn box of its anchor's `content`, and the
+   * label node's world alpha; __novelDebug only under __TG_MOCK__ (per-player §6.3).
+   */
+  debugLabels(): ReadonlyArray<{ id: string; text: string; x: number; y: number; w: number; h: number; alpha: number; anchor: { x: number; y: number; w: number; h: number } }>;
   destroy(): void;
 }
 
@@ -360,6 +373,15 @@ export function pixiAdapter(app: Pick<Application, 'screen'>, layers: Layers, ki
       if (p.scale !== undefined) {
         c.scale.set(p.scale);
       }
+    },
+    bounds(g) {
+      const c = groups.get(g.group);
+      if (c === undefined) {
+        return null;
+      }
+      // Drawn bounds and the compounded alpha: the debug read follows every transform and fade above the node.
+      const b = c.getBounds();
+      return { x: b.x, y: b.y, w: b.width, h: b.height, alpha: c.getGlobalAlpha() };
     },
     fx(alpha) {
       layers.fx.alpha = alpha;
@@ -1097,7 +1119,10 @@ export function createSceneController(): SceneController {
         const faces = { motion: loader.state(), frames: 0, ambientFrames: 0, ambientSources: 0, blinks: 0 };
         // No executor before the mount, so no cue was ever requested (the handler is a no-op while `core` is null).
         const cues = { cueTweens: 0, cueTargets: [] };
-        return { ...none, openBitmaps: 0, stale: 0, reviveFailed: 0, reviving: false, ...counters, ...windows, ...flats, ...faces, ...cues };
+        // No label before the mount: the model is empty, so its three figures are zero. A sixth literal, spread last,
+        // so no earlier spread can shadow a field.
+        const labels = { labels: 0, labelBytes: 0, labelLoops: 0 };
+        return { ...none, openBitmaps: 0, stale: 0, reviveFailed: 0, reviving: false, ...counters, ...windows, ...flats, ...faces, ...cues, ...labels };
       }
       const r = core.registry.stats();
       const ex = core.executor.stats();
@@ -1125,6 +1150,10 @@ export function createSceneController(): SceneController {
         flatRefused: ex.flatRefused,
         cueTweens: ex.cueTweens,
         cueTargets: ex.cueTargets,
+        labels: ex.labels,
+        // The registry's own figure for the labels (F7): a share of the bytes the caps already count.
+        labelBytes: core.registry.generated().bytes,
+        labelLoops: ex.labelLoops,
         motion: loader.state(),
         frames: l.frames,
         ambientFrames: l.ambientFrames,
@@ -1165,6 +1194,25 @@ export function createSceneController(): SceneController {
       const x0 = box.left + window.scrollX;
       const y0 = box.top + window.scrollY;
       return c.executor.propRects().map((r) => ({ prop: r.prop, x: x0 + r.x, y: y0 + r.y, w: r.w, h: r.h }));
+    },
+    debugLabels() {
+      const c = core;
+      if (c === null) {
+        return [];
+      }
+      const box = c.app.canvas.getBoundingClientRect();
+      const x0 = box.left + window.scrollX;
+      const y0 = box.top + window.scrollY;
+      return c.executor.labelRects().map((r) => ({
+        id: r.id,
+        text: r.text,
+        x: x0 + r.x,
+        y: y0 + r.y,
+        w: r.w,
+        h: r.h,
+        alpha: r.alpha,
+        anchor: { x: x0 + r.anchor.x, y: y0 + r.anchor.y, w: r.anchor.w, h: r.anchor.h },
+      }));
     },
     destroy() {
       if (state === 'destroyed') {

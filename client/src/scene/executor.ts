@@ -11,8 +11,10 @@ import type { SceneMotionId } from '../cues/stage/motions.ts';
 import type { CueEvent, PuzzleCue } from '../cues/types.ts';
 import { ROOM_SOURCE } from '../geom/cover.ts';
 import type { Box, Size } from '../geom/cover.ts';
+import type { AnchorKey } from '../mechanics/contract.ts';
 import type { ImageEntry, Result } from '../story/catalog.ts';
 import type { Box as Box4, ShotRig } from '../story/shots.ts';
+import type { RoomId } from '../world/types.ts';
 import type { AssetId, BgId, CamState, CharId, ExprId, Motion, PropId, PropPlacement, PropsCommand, Rect, Slot, StagingCommand, StagingSnapshot } from '../story/staging.ts';
 import { patchPlan, snapshotPlan } from './flatten.ts';
 import type { FlatPlan } from './flatten.ts';
@@ -22,7 +24,7 @@ import type { FaceAnimator, FaceState } from './motion/animator.ts';
 import type { ShotMotionKit } from './motion/index.ts';
 import type { FaceTerm, MotionCommand, MotionNode, MotionProp, MotionTarget, SceneTargets, WorldTerm } from './motion/scene-motions.ts';
 import type { Affine } from './motion/warp.ts';
-import type { AssetError, AssetRegistry, ReservationId, TextureHandle } from './registry.ts';
+import type { AssetError, AssetRegistry, GeneratedId, LabelSpec, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
 import { CAM_MS, camFraming, driveWorld, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
 import type { LayerPlan, MotionPlan, StageXform, WorldDelta } from './shot-view.ts';
@@ -51,7 +53,34 @@ export function resumeAll(): void {
  */
 export type VisualCommand =
   | Extract<StagingCommand, { kind: 'bg' | 'scene' | 'show' | 'hide' | 'cg' | 'wait' | 'face' | 'cam' | 'anim' | 'fx' }>
-  | PropsCommand;
+  | PropsCommand
+  | LabelsCommand;
+/** The three label styles (per-player §6.2): generic CSS families only, so a label draws with no font to load. */
+export type LabelStyleId = 'brass' | 'ink' | 'chalk';
+/**
+ * One visible label; the producer has already applied `states`, so the executor never reads world state (principle 7).
+ * `on` names an anchor (`bg`, or an `AnchorKey` of the room), never an image: two placements of one image are two
+ * anchors, and a state swap keeps the anchor.
+ */
+export type LabelPlacement = {
+  readonly id: string;
+  readonly on: 'bg' | AnchorKey;
+  readonly rect: Rect;
+  readonly text: string;
+  readonly masked: boolean;
+  readonly style: LabelStyleId;
+};
+/**
+ * The labels of one room; `id` is unique within the room. `bg` is the room's bg: a command applies only when `bg` is
+ * the bg the batch leaves on stage, so a room's labels never land on another shot's root.
+ */
+export type LabelsCommand = { readonly kind: 'labels'; readonly room: RoomId; readonly bg: BgId; readonly labels: readonly LabelPlacement[] };
+/**
+ * alpha(tc) = 0.775 + 0.225 * cos(2 pi (tc - tc0) / SHIMMER_MS), tc0 = the loop's `tc` at the first step after the view
+ * became masked (a new view's sprite is created at alpha 1), so a new mask starts at alpha 1; 0.55 <= alpha <= 1.
+ * Durations are CLAIM defaults for design-animation (R-A3).
+ */
+export const SHIMMER_MS = 1_200;
 export type SceneSnapshot = Omit<StagingSnapshot, 'bgm'>;
 
 /** An adapter-owned sprite; the executor only hands it back. */
@@ -135,6 +164,11 @@ export interface StageAdapter<T> {
    * plate under it. Absent: a stage that places nodes by x / y / scale only.
    */
   matrix?(target: SpriteRef | GroupRef, m: Affine): void;
+  /**
+   * A node's drawn bounds in stage px and its world alpha, read back from the stage (a debug read: `labelRects`).
+   * Absent: a stage that reports none - the executor then reports no label rect.
+   */
+  bounds?(g: GroupRef): { x: number; y: number; w: number; h: number; alpha: number } | null;
 }
 
 export interface Executor<T> {
@@ -173,8 +207,18 @@ export interface Executor<T> {
    * (debugPropRects adds the page offset).
    */
   propRects(): ReadonlyArray<{ prop: PropId } & Box>;
+  /**
+   * Stage px boxes of the attached label views, in the model's order (debugLabels adds the page offset): the label's
+   * drawn box, the drawn box of its anchor's `content`, and the label node's world alpha. A label whose anchor is not
+   * on stage is not in it, and neither is a view on a stage that reports no bounds.
+   */
+  labelRects(): ReadonlyArray<{ id: string; text: string } & Box & { alpha: number; anchor: Box }>;
   /** `flatRefused` (cumulative): dissolves and patches that fell back to the container-alpha crossfade (CH D15). */
-  stats(): { activeTimelines: number; flatRefused: number; cueTweens: number; cueTargets: readonly string[] };
+  /**
+   * `labels`: the label model's entries (a label whose anchor is not on stage waits in it); `labelLoops`: the attached
+   * masked label views, which the shimmer source steps (per-player §6.3).
+   */
+  stats(): { activeTimelines: number; flatRefused: number; cueTweens: number; cueTargets: readonly string[]; labels: number; labelLoops: number };
   /**
    * The motion kit landed (D1): the logical stage's motion slots are taken (unawaited) and each face of the shot on stage
    * gains its motion group, hidden until its source is stepped. Once; nothing waits on it.
@@ -526,7 +570,57 @@ type PropView<T> = View<T> & { readonly prop: PropId; readonly part: 'base' | 'p
  */
 type PropAnchor<T> = { readonly node: AnchorRef; readonly rect: Rect; views: PropView<T>[] };
 /** A visual on its way out: destroyed when its transition ends, when its batch finishes, or by destroy(). */
-type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null; readonly locks: readonly HairLock<T>[] };
+type Retiree<T> = { readonly views: readonly View<T>[]; readonly group: GroupRef | null; readonly locks: readonly HairLock<T>[]; readonly content: GroupRef | null };
+/** A generated label record the model holds: its id and the handle it is bound to (the registry's identity rule). */
+type LabelRec<T> = { readonly id: GeneratedId; readonly handle: TextureHandle<T> };
+/**
+ * A label view: the node in its anchor's `content`, the sprite in it, and the record it draws. `tc0` is the shimmer's
+ * phase origin (the loop's `tc` at the first step after the view became masked; null until then) and `alpha` the
+ * sprite's alpha as the shimmer last wrote it.
+ */
+type LabelView<T> = {
+  /** A bg label's own depth node under the anchor's `content` (per-player §6.2 "With shots"); null on a prop anchor. */
+  readonly depth: GroupRef | null;
+  readonly node: GroupRef;
+  readonly sprite: SpriteRef;
+  readonly content: GroupRef;
+  readonly rec: LabelRec<T>;
+  tc0: number | null;
+  alpha: number;
+};
+/**
+ * One label of the model, keyed by (room, id): what it draws, the record it holds, and the view it has on stage. A
+ * view always draws `rec` (`view.rec === rec` while a view is attached), so a crossfade takes the old view out before
+ * the record changes.
+ */
+type LabelEntry<T> = {
+  readonly key: string;
+  readonly room: RoomId;
+  readonly id: string;
+  /** Its own holder (`scene:label:#<n>`), minted per entry: two rooms' labels with one text never share a holder. */
+  readonly holder: string;
+  /** The bg its command named: a batch that leaves another bg on stage drops the entry (no label waits across a cut). */
+  bg: BgId;
+  on: 'bg' | AnchorKey;
+  rect: Rect;
+  style: LabelStyleId;
+  text: string;
+  masked: boolean;
+  /** The record it draws; null while it holds none (its anchor left the stage, or its draw failed). */
+  rec: LabelRec<T> | null;
+  /** The view on stage; null while its anchor is not on stage - the label then waits in the model. */
+  view: LabelView<T> | null;
+  /** The fade-in a pending attach uses (a changed text's own crossfade); null: the batch's state crossfade. */
+  fadeMs: number | null;
+};
+/** A label record a batch took at enqueue, before it builds, and whether the model adopted it. */
+type LabelTake<T> = { readonly key: string; readonly holder: string; readonly id: GeneratedId; readonly hold: Hold<T>; adopted: boolean };
+/**
+ * A label view on its way out: a crossfade's old view, a removed label, or a view whose anchor changed. Every leaving
+ * view owns one ref of the record it draws - taken over from the entry, or its own when the entry keeps the record -
+ * and gives it back when it is dropped, so the executor's count never reaches zero while a view draws.
+ */
+type Leaving<T> = { readonly view: LabelView<T>; readonly holder: string };
 type Timeline = ReturnType<typeof gsap.timeline>;
 /**
  * A cue tween in flight (SH10, D10): the group whose drop sweeps it (null for the camera and head terms), its timeline
@@ -550,6 +644,8 @@ type Batch<T> = {
   readonly rigs: Rigs;
   /** The textures this batch takes: slots whose asset id differs from the previous logical stage. */
   readonly takes: ReadonlyMap<string, Hold<T>>;
+  /** The label records this batch takes (per-player §6.2), awaited with `takes` before it builds. */
+  readonly labelTakes: ReadonlyMap<string, LabelTake<T>>;
   instant: boolean;
   tl: Timeline | null;
   finished: boolean;
@@ -822,12 +918,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     v.shot?.parts.forEach(destroyPart);
     v.shot?.parts.clear();
     destroyView(v);
+    dropLabelViews(v.node.content);
     sweepCues(v.node.anchor);
     adapter.dropGroup(v.node.anchor);
   };
-  /** Its sprites, then the anchor. */
+  /** Its sprites and its labels' views, then the anchor. */
   const destroyAnchor = (a: PropAnchor<T>): void => {
     a.views.forEach(destroyView);
+    dropLabelViews(a.node.content);
     sweepCues(a.node.anchor);
     adapter.dropGroup(a.node.anchor);
   };
@@ -839,14 +937,18 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       destroyView(v);
     }
     if (r.group !== null) {
+      // A label view is a child of its anchor's `content`: it dies before the anchor is dropped.
+      if (r.content !== null) {
+        dropLabelViews(r.content);
+      }
       sweepCues(r.group);
       dropLocks(r.group, r.locks);
       adapter.dropGroup(r.group);
     }
   };
-  /** Moves visuals off the stage model; the returned function destroys them (once). */
-  const retire = (views: readonly View<T>[], group: GroupRef | null, locks: readonly HairLock<T>[] = []): (() => void) => {
-    const r: Retiree<T> = { views, group, locks };
+  /** Moves visuals off the stage model; the returned function destroys them (once). `content`: an anchor's, when it has labels. */
+  const retire = (views: readonly View<T>[], group: GroupRef | null, locks: readonly HairLock<T>[] = [], content: GroupRef | null = null): (() => void) => {
+    const r: Retiree<T> = { views, group, locks, content };
     retiring.add(r);
     return () => retireNow(r);
   };
@@ -857,7 +959,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   const retireBackdrop = (v: BackdropView<T>): (() => void) => {
     dropMotionOf(v);
     const parts = [...(v.shot?.parts.values() ?? [])].map((p) => retire(p.views, p.group, p.locks));
-    const root = retire([v], v.node.anchor);
+    const root = retire([v], v.node.anchor, [], v.node.content);
     return () => {
       parts.forEach((f) => f());
       root();
@@ -955,11 +1057,21 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * Fork 6: the depth list - one entry per `depth` node with the plate px point its depth is read at. Prop anchors
    * today; decor and labels join it here, with no new level in the anchor chain.
    */
-  const depthList = (size: Size, f: StageXform): Array<{ readonly node: GroupRef; readonly x: number; readonly y: number }> =>
-    [...anchors.values()].map((a) => {
+  const depthList = (size: Size, f: StageXform): Array<{ readonly node: GroupRef; readonly x: number; readonly y: number }> => [
+    ...[...anchors.values()].map((a) => {
       const b = propPlacement(size, a.rect);
       return { node: a.node.depth, x: (b.x + b.w / 2 - f.x) / f.k, y: (b.y + b.h / 2 - f.y) / f.k };
-    });
+    }),
+    // A bg label's own depth node, at the grid depth of its rect centre - the label is placed in plate px, so its
+    // centre needs no framing (per-player §6.2 "With shots", R-S1).
+    ...[...labels.values()].flatMap((e) => {
+      const v = e.view;
+      if (v === null || v.depth === null) {
+        return [];
+      }
+      return [{ node: v.depth, x: e.rect[0] + e.rect[2] / 2, y: e.rect[1] + e.rect[3] / 2 }];
+    }),
+  ];
   /**
    * One frame of the drive (05a §5.4, §5.6): the world's part of the drift, the plate's lattice, every head node's
    * affine, every plane's and prop's depth node, every hair lock's bend.
@@ -1695,11 +1807,17 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * shot's front planes are anchors in the same layer, above every prop anchor (fork 3).
    */
   const orderProps = (): void => {
-    [...anchors.values()].forEach((a, z) => {
+    [...anchors].forEach(([key, a], z) => {
       adapter.set(a.node.anchor, { z });
       let patch = 2;
       for (const v of a.views) {
         adapter.set(v.sprite, { z: v.part === 'base' ? 0 : patch++ });
+      }
+      // A label is written on the art: above its anchor's base and every patch (per-player §6.1).
+      for (const e of labels.values()) {
+        if (e.view !== null && e.on === key) {
+          adapter.set(e.view.node, { z: patch });
+        }
       }
     });
     for (const p of bg?.shot?.parts.values() ?? []) {
@@ -1732,6 +1850,466 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     });
   };
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Labels on the art (per-player §6.2, lane GM6d1): a label view is a node in the `content` of the anchor its `on`
+  // names, holding one sprite; the node takes every batch motion of the label and the sprite only the shimmer's alpha.
+  // The model is keyed by (room, id), keeps its holds in its own map outside `holds` (fork F9) so `sweep()` never
+  // releases a texture a live label sprite draws, and releases a hold when the view that draws it is destroyed.
+
+  /**
+   * A bg label's depth node sits directly above the plate (z 0) and under a back plane (z 0.5) and every cast part
+   * (z >= 1): it is written on the wall, behind the room's layers (per-player §6.1).
+   */
+  const LABEL_Z = 0.25;
+  /** A label's own change (a mask revealed, a new value): the old node crossfades out over the new one. CLAIM defaults for design-animation. */
+  const LABEL_CHANGE_MS = 250;
+  const LABEL_CHANGE_MS_REDUCED = 150;
+  /** The label model: one entry per (room, id), and the views on their way out. */
+  const labels = new Map<string, LabelEntry<T>>();
+  const leaving = new Set<Leaving<T>>();
+  /** The model's own holds: holder → generated id → its outstanding refs and the handle it is bound to. */
+  const labelHolds = new Map<string, Map<GeneratedId, { refs: number; handle: TextureHandle<T> | null }>>();
+  /** One holder per (room, id) for the executor's life, so a take queued behind another batch joins the same record. */
+  const labelHolders = new Map<string, string>();
+  let labelMinted = 0;
+
+  const labelKey = (room: RoomId, id: string): string => `${room}\n${id}`;
+  const holderFor = (key: string): string => {
+    const have = labelHolders.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    labelMinted += 1;
+    const holder = `scene:label:#${labelMinted}`;
+    labelHolders.set(key, holder);
+    return holder;
+  };
+  /**
+   * The record a placement draws: by content, so two labels of one text and size share it. `@<res>` is the registry's
+   * tier resolution at acquire (fork F4), so a label is exactly as sharp as the art under it.
+   */
+  const labelIdOf = (p: LabelPlacement): GeneratedId =>
+    `gen/label/${p.style}/${p.rect[2]}x${p.rect[3]}@${registry.tier() === 'half' ? 0.5 : 1}/${p.text}` as GeneratedId;
+  const labelSpecOf = (p: LabelPlacement): LabelSpec => ({ text: p.text, style: p.style, w: p.rect[2], h: p.rect[3] });
+  const refOf = (holder: string, id: GeneratedId): { refs: number; handle: TextureHandle<T> | null } => {
+    let byId = labelHolds.get(holder);
+    if (byId === undefined) {
+      byId = new Map();
+      labelHolds.set(holder, byId);
+    }
+    let rec = byId.get(id);
+    if (rec === undefined) {
+      rec = { refs: 0, handle: null };
+      byId.set(id, rec);
+    }
+    return rec;
+  };
+  /** One ref of (holder, id) back; the last one releases the record. An ended record holds nothing to release. */
+  const releaseRef = (holder: string, id: GeneratedId): void => {
+    const byId = labelHolds.get(holder);
+    const rec = byId?.get(id);
+    if (byId === undefined || rec === undefined) {
+      return;
+    }
+    rec.refs -= 1;
+    if (rec.refs > 0) {
+      return;
+    }
+    byId.delete(id);
+    if (byId.size === 0) {
+      labelHolds.delete(holder);
+    }
+    // An entry bound to an ended record holds nothing; a release by id would act on a newer record of the id.
+    if (rec.handle === null || registry.current(id) === rec.handle) {
+      registry.release(id, holder);
+    }
+  };
+  /** One ref of an ended record forgotten without a registry release (the identity rule; `reacquire`). */
+  const forgetRef = (holder: string, id: GeneratedId): void => {
+    const byId = labelHolds.get(holder);
+    const rec = byId?.get(id);
+    if (byId === undefined || rec === undefined) {
+      return;
+    }
+    rec.refs -= 1;
+    if (rec.refs > 0) {
+      return;
+    }
+    byId.delete(id);
+    if (byId.size === 0) {
+      labelHolds.delete(holder);
+    }
+  };
+  /** Starts a label record's draw now (at enqueue, before the batch builds) and counts one ref on it. */
+  const labelTake = (key: string, p: LabelPlacement): LabelTake<T> => {
+    const holder = holderFor(key);
+    const id = labelIdOf(p);
+    const hold = registry.acquireGenerated(id, holder, { spec: labelSpecOf(p), priority: 'visible' });
+    refOf(holder, id).refs += 1;
+    return { key, holder, id, hold, adopted: false };
+  };
+  /** The `content` node of the anchor a label names, or null while that anchor is not on stage. */
+  const labelContent = (on: 'bg' | AnchorKey): GroupRef | null => (on === 'bg' ? (bg?.node.content ?? null) : (anchors.get(on)?.node.content ?? null));
+
+  /** A label view's box in its anchor's `content`: its rect through the stage's transform, minus the anchor's origin. */
+  const placeLabel = (e: LabelEntry<T>): void => {
+    const v = e.view;
+    if (v === null) {
+      return;
+    }
+    const size = adapter.size();
+    if (e.on === 'bg') {
+      if (bg?.shot?.rig !== undefined) {
+        // A shot root's `content` is in plate px: its anchor carries the rest framing's scale.
+        adapter.set(v.node, { x: e.rect[0], y: e.rect[1] });
+        adapter.set(v.sprite, { x: 0, y: 0, w: e.rect[2], h: e.rect[3] });
+        return;
+      }
+      const c = backdropPlacement(size);
+      const b = propPlacement(size, e.rect);
+      adapter.set(v.node, { x: b.x - c.offsetX, y: b.y - c.offsetY });
+      adapter.set(v.sprite, { x: 0, y: 0, w: b.w, h: b.h });
+      return;
+    }
+    const a = anchors.get(e.on);
+    if (a === undefined) {
+      return;
+    }
+    const o = propPlacement(size, a.rect);
+    const b = propPlacement(size, e.rect);
+    adapter.set(v.node, { x: b.x - o.x, y: b.y - o.y });
+    adapter.set(v.sprite, { x: 0, y: 0, w: b.w, h: b.h });
+  };
+  const destroyLabelView = (v: LabelView<T>): void => {
+    adapter.destroy(v.sprite);
+    adapter.dropGroup(v.node);
+    if (v.depth !== null) {
+      adapter.dropGroup(v.depth);
+    }
+  };
+  const dropLeaving = (l: Leaving<T>): void => {
+    if (!leaving.delete(l)) {
+      return;
+    }
+    destroyLabelView(l.view);
+    releaseRef(l.holder, l.view.rec.id);
+  };
+  /** The view fades out over `ms`; its sprite, node and record go when the fade ends (or at the batch's end). */
+  const leaveWithFade = (v: LabelView<T>, holder: string, fade: Fade, ms: number): void => {
+    const l: Leaving<T> = { view: v, holder };
+    leaving.add(l);
+    fade(v.node, 1, 0, ms, () => dropLeaving(l));
+  };
+  /** Every label view under an anchor's `content`, on their way out or still attached: they die before it is dropped. */
+  const dropLabelViews = (content: GroupRef): void => {
+    for (const e of [...labels.values()]) {
+      const v = e.view;
+      if (v === null || v.content !== content) {
+        continue;
+      }
+      e.view = null;
+      destroyLabelView(v);
+      releaseRef(e.holder, v.rec.id);
+      if (e.rec?.id === v.rec.id) {
+        e.rec = null;
+      }
+    }
+    for (const l of [...leaving]) {
+      if (l.view.content === content) {
+        dropLeaving(l);
+      }
+    }
+  };
+  /**
+   * An entry leaves the model for good: a view still on stage dies with the content that holds it (a leaving view),
+   * and a record no view draws is released now.
+   */
+  const dropEntry = (e: LabelEntry<T>): void => {
+    const v = e.view;
+    e.view = null;
+    if (v !== null) {
+      leaving.add({ view: v, holder: e.holder });
+    }
+    if (e.rec !== null && e.rec !== v?.rec) {
+      releaseRef(e.holder, e.rec.id);
+    }
+    e.rec = null;
+  };
+  /** The entry's view on stage: its node in `content`, its sprite in the node, placed and faded in over `ms`. */
+  const attachLabel = (e: LabelEntry<T>, content: GroupRef, fade: Fade, ms: number): void => {
+    const rec = e.rec;
+    if (rec === null || e.view !== null) {
+      return;
+    }
+    // A bg label gets its own depth node under the anchor's `content`, so the shot's drive can shift it by the grid
+    // depth at its rect centre; a label on a prop anchor rides that anchor's depth node.
+    const depth = e.on === 'bg' ? adapter.node(content, `label-depth:${e.room}:${e.id}`) : null;
+    if (depth !== null) {
+      adapter.set(depth, { z: LABEL_Z });
+    }
+    const node = adapter.node(depth ?? content, `label:${e.room}:${e.id}`);
+    let sprite: SpriteRef;
+    try {
+      sprite = adapter.sprite(e.on === 'bg' ? 'bg' : 'props', rec.handle, node);
+    } catch (err) {
+      // A sprite that throws takes its fresh nodes with it (backdrop's rule; SH1 cut Q5).
+      adapter.dropGroup(node);
+      if (depth !== null) {
+        adapter.dropGroup(depth);
+      }
+      throw err;
+    }
+    e.view = { depth, node, sprite, content, rec, tc0: null, alpha: 1 };
+    placeLabel(e);
+    fade(node, 0, 1, ms);
+  };
+  /** A label the command no longer lists: its view fades out with the state crossfade, its record goes with the view. */
+  const removeLabel = (e: LabelEntry<T>, fade: Fade, ms: number): void => {
+    const v = e.view;
+    if (v !== null) {
+      e.view = null;
+      leaveWithFade(v, e.holder, fade, ms);
+    }
+    if (e.rec !== null && e.rec !== v?.rec) {
+      releaseRef(e.holder, e.rec.id);
+    }
+    e.rec = null;
+  };
+  /**
+   * The batch's labels: a `labels` command replaces its room's set - the same id and text kept, a changed text
+   * crossfaded, a removed label faded out, a new one faded in - and every entry is then reconciled with the anchors on
+   * stage, so a label whose anchor is not there waits in the model and attaches when it appears.
+   */
+  const syncLabels = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, fade: Fade, ms: number): void => {
+    // A command applies only when its `bg` is the bg the batch leaves on stage; any other is ignored - no view, no
+    // texture, nothing waits (per-player §6.2, reconcile r2 W2).
+    const cmd = b.cmds.find((c): c is LabelsCommand => c.kind === 'labels' && c.bg === b.target.bg);
+    if (cmd !== undefined) {
+      offShimmer ??= loop.addAmbient(shimmerSource);
+      const changeMs = deps.reduced === true ? LABEL_CHANGE_MS_REDUCED : LABEL_CHANGE_MS;
+      const want = new Map<string, LabelPlacement>();
+      for (const p of cmd.labels) {
+        want.set(labelKey(cmd.room, p.id), p);
+      }
+      // Every label of another room still attached fades out (a prop shown in both rooms keeps its anchor).
+      for (const [key, e] of [...labels]) {
+        if (e.room !== cmd.room) {
+          labels.delete(key);
+          removeLabel(e, fade, ms);
+        }
+      }
+      for (const [key, e] of [...labels]) {
+        if (!want.has(key)) {
+          labels.delete(key);
+          removeLabel(e, fade, ms);
+        }
+      }
+      for (const [key, p] of want) {
+        const t = b.labelTakes.get(key);
+        const handle = got.get(key);
+        const id = t?.id ?? labelIdOf(p);
+        const e: LabelEntry<T> = labels.get(key) ?? {
+          key,
+          room: cmd.room,
+          id: p.id,
+          holder: holderFor(key),
+          bg: cmd.bg,
+          on: p.on,
+          rect: p.rect,
+          style: p.style,
+          text: p.text,
+          masked: p.masked,
+          rec: null,
+          view: null,
+          fadeMs: null,
+        };
+        labels.set(key, e);
+        const changed = e.rec?.id !== id;
+        e.bg = cmd.bg;
+        e.on = p.on;
+        e.rect = p.rect;
+        e.style = p.style;
+        e.text = p.text;
+        e.masked = p.masked;
+        e.fadeMs = null;
+        if (t !== undefined && handle !== undefined && changed) {
+          // The record changes: an attached view crossfades out over the new one and keeps its record until it is gone.
+          // A label that was not on stage (a new one, or one waiting for its anchor) has nothing to crossfade from, so
+          // it comes in with the batch's own time.
+          const old = e.rec;
+          const v = e.view;
+          if (v !== null) {
+            e.view = null;
+            leaveWithFade(v, e.holder, fade, changeMs);
+            e.fadeMs = changeMs;
+          } else if (old !== null) {
+            releaseRef(e.holder, old.id);
+          }
+          e.rec = { id, handle };
+          t.adopted = true;
+        }
+      }
+    }
+    // A batch that leaves another bg on stage (a cut) drops that room's set: no label waits across a cut, and a view
+    // still on stage dies with the root or the anchor that holds it.
+    for (const [key, e] of [...labels]) {
+      if (e.bg !== b.target.bg) {
+        labels.delete(key);
+        dropEntry(e);
+      }
+    }
+    for (const e of [...labels.values()]) {
+      const content = labelContent(e.on);
+      if (e.view !== null && e.view.content !== content) {
+        const v = e.view;
+        e.view = null;
+        if (content === null) {
+          // Its anchor left the stage: the view and the record it draws go with it; the entry waits for a command.
+          destroyLabelView(v);
+          releaseRef(e.holder, v.rec.id);
+          if (e.rec?.id === v.rec.id) {
+            e.rec = null;
+          }
+        } else {
+          // Its anchor changed (a crossfade's old root): the old view dies with that anchor's content, while the
+          // entry's record stays with the view that follows the label - so the leaving view takes a ref of its own and
+          // gives it back when it is dropped (the count never reaches zero while a view draws).
+          refOf(e.holder, v.rec.id).refs += 1;
+          leaving.add({ view: v, holder: e.holder });
+        }
+      }
+      if (e.view === null && content !== null && e.rec !== null && !ended(e.rec.handle)) {
+        attachLabel(e, content, fade, e.fadeMs ?? ms);
+        e.fadeMs = null;
+      } else if (e.view !== null) {
+        placeLabel(e);
+      }
+    }
+    orderProps();
+  };
+  /** Every entry with a live record takes its anchor's `content` on the current adapter, at once (a rebind, a re-acquire). */
+  const attachLabelsNow = (): void => {
+    for (const e of [...labels.values()]) {
+      const content = labelContent(e.on);
+      if (e.view === null && content !== null && e.rec !== null && !ended(e.rec.handle)) {
+        attachLabel(e, content, setNow, 0);
+      } else if (e.view !== null) {
+        placeLabel(e);
+      }
+    }
+    orderProps();
+  };
+  /** The model goes with the stage it described: a restore's snapshot never carries labels (a resume re-derives them). */
+  const clearLabels = (): void => {
+    for (const e of [...labels.values()]) {
+      if (e.view !== null) {
+        destroyLabelView(e.view);
+        e.view = null;
+      }
+      if (e.rec !== null) {
+        releaseRef(e.holder, e.rec.id);
+        e.rec = null;
+      }
+    }
+    labels.clear();
+    for (const l of [...leaving]) {
+      dropLeaving(l);
+    }
+  };
+  /** A new stage (rebind): the old stage's label nodes and sprites die with its Application; the model keeps its records. */
+  const rebindLabels = (): void => {
+    for (const l of [...leaving]) {
+      leaving.delete(l);
+      releaseRef(l.holder, l.view.rec.id);
+    }
+    for (const e of labels.values()) {
+      e.view = null;
+    }
+  };
+  /** After a revive: a label record that ended leaves the stage at once and the model takes it again (a failed revive). */
+  const reacquireLabels = (): void => {
+    for (const e of [...labels.values()]) {
+      const rec = e.rec;
+      if (rec === null || !ended(rec.handle)) {
+        continue;
+      }
+      if (e.view !== null) {
+        destroyLabelView(e.view);
+        e.view = null;
+      }
+      forgetRef(e.holder, rec.id);
+      e.rec = null;
+      const t = labelTake(e.key, { id: e.id, on: e.on, rect: e.rect, text: e.text, masked: e.masked, style: e.style });
+      void t.hold.then((r) => {
+        if (destroyed || labels.get(e.key) !== e) {
+          releaseRef(t.holder, t.id);
+          return;
+        }
+        if (!r.ok) {
+          releaseRef(t.holder, t.id);
+          if (r.error.kind !== 'aborted') {
+            onSkip(r.error);
+          }
+          return;
+        }
+        e.rec = { id: t.id, handle: r.value };
+        attachLabelsNow();
+      });
+    }
+  };
+
+  /**
+   * The label model's one source for every masked label view (per-player §6.3): the loop draws a frame for it at the
+   * ambient cap while no batch runs. It is never in `active`, so `stats().activeTimelines` does not count it,
+   * `complete()` never ends it and `apply` never waits on it.
+   */
+  let shimmerFrozen = false;
+  const shimmerSource: AmbientSource = {
+    layer: 'stage',
+    continuous: () => !shimmerFrozen && [...labels.values()].some((e) => e.masked && e.view !== null),
+    step: (time) => {
+      for (const e of labels.values()) {
+        const v = e.view;
+        if (v === null || !e.masked) {
+          continue;
+        }
+        v.tc0 ??= time.tc;
+        const alpha = 0.775 + 0.225 * Math.cos((2 * Math.PI * (time.tc - v.tc0)) / SHIMMER_MS);
+        // The sprite only: the node takes the batch's fades and motions (one writer per property).
+        adapter.set(v.sprite, { alpha });
+        v.alpha = alpha;
+      }
+    },
+    nextChangeMs: () => null,
+    setMode: (m) => {
+      shimmerFrozen = m.frozen;
+      if (!m.frozen) {
+        return false;
+      }
+      // The e2e rest picture: every masked sprite at alpha 1, and one frame to draw it.
+      let changed = false;
+      for (const e of labels.values()) {
+        const v = e.view;
+        if (v === null || !e.masked || v.alpha === 1) {
+          continue;
+        }
+        adapter.set(v.sprite, { alpha: 1 });
+        v.alpha = 1;
+        changed = true;
+      }
+      if (changed) {
+        loop.requestRender();
+      }
+      return changed;
+    },
+  };
+  /**
+   * The source is registered once, when the model first takes a `labels` command, and stays registered for the
+   * executor's life (`rebind` registers nothing); the remover runs in `destroy()`. Registering it at construction
+   * would add a source to the loop of every executor, including the ones that never show a label.
+   */
+  let offShimmer: (() => void) | null = null;
+
   const finish = (b: Batch<T>): void => {
     if (b.finished) {
       return;
@@ -1753,6 +2331,16 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     } else {
       loop.requestRender();
     }
+    // The label model's own housekeeping, before any anchor is dropped: a take this batch never adopted gives its
+    // ref back, and a view still on its way out goes now.
+    for (const t of b.labelTakes.values()) {
+      if (!t.adopted) {
+        releaseRef(t.holder, t.id);
+      }
+    }
+    for (const l of [...leaving]) {
+      dropLeaving(l);
+    }
     // Batches build one at a time, so whatever still retires, and every live target, belongs to this one.
     for (const f of [...flats]) {
       dropFlat(f);
@@ -1771,7 +2359,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
   };
 
   /** Builds the batch's stage changes on `tl` and hands it to the batch (or ends the batch when it has no time). */
-  const compose = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, tl: Timeline): void => {
+  const compose = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>, tl: Timeline): void => {
     const target = b.target;
     const want = slots(target, b.rigs);
     const sec = (ms: number): number => (b.instant ? 0 : Math.max(0, ms) / 1000);
@@ -2022,7 +2610,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       for (const [k, a] of [...anchors]) {
         if (!(byKey.get(k) ?? []).some((p) => can(a, p))) {
           anchors.delete(k);
-          fade(a.node.anchor, 1, 0, ms, retire(a.views, a.node.anchor));
+          fade(a.node.anchor, 1, 0, ms, retire(a.views, a.node.anchor, [], a.node.content));
         }
       }
       const next: Array<[string, PropAnchor<T>]> = [];
@@ -2138,6 +2726,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           }
         }
         syncProps(0);
+        syncLabels(b, gotLabels, fade, 0);
         orderChars(target);
         swap(b);
       });
@@ -2151,6 +2740,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           swapBg();
           syncFaces(true);
           syncProps(0);
+          syncLabels(b, gotLabels, fade, 0);
           swap(b);
         });
         later = true;
@@ -2198,6 +2788,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         // Under a target the faces and props change at once: it covers the old ones, and a fade under it would show late.
         syncFaces(flat !== null);
         syncProps(flat === null ? bgCmd.ms : 0);
+        syncLabels(b, gotLabels, fade, flat === null ? bgCmd.ms : 0);
       } else {
         if (bgCmd !== undefined) {
           camCut = 0;
@@ -2207,6 +2798,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         swaps = [];
         syncFaces(false, swaps);
         syncProps(0);
+        syncLabels(b, gotLabels, fade, 0);
       }
 
       const hides = b.cmds.filter((c) => c.kind === 'hide');
@@ -2258,7 +2850,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         const h = handleFor('cg');
         if (cgId === null && old !== null) {
           cg = null;
-          fade(old.node.anchor, 1, 0, ms, retire([old], old.node.anchor));
+          fade(old.node.anchor, 1, 0, ms, retire([old], old.node.anchor, [], old.node.content));
         } else if (h !== undefined) {
           cg = backdrop('cg', h, 0);
           fade(cg.node.anchor, 0, 1, ms, old === null ? undefined : retire([old], old.node.anchor));
@@ -2457,10 +3049,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     tl.eventCallback('onComplete', () => finish(b));
     tl.play();
   };
-  const build = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>): void => {
+  const build = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>): void => {
     const tl = gsap.timeline({ paused: true, defaults: { ease: 'none', lazy: false } });
     try {
-      compose(b, got, tl);
+      compose(b, got, gotLabels, tl);
     } catch (e) {
       // A paused timeline stays in gsap's root timeline until killed; once the batch holds it, finish() kills it.
       if (b.tl !== tl) {
@@ -2480,10 +3072,25 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         onSkip(r.error);
       }
     }
+    // A label's record is drawn before the batch builds, so a label on an anchor this batch creates is on stage with
+    // it; a take that failed leaves its label out (the story goes on, `onSkip` reports it).
+    const gotLabels = new Map<string, TextureHandle<T>>();
+    for (const [key, t] of b.labelTakes) {
+      const r = await t.hold;
+      if (r.ok) {
+        gotLabels.set(key, r.value);
+        const rec = labelHolds.get(t.holder)?.get(t.id);
+        if (rec !== undefined && rec.handle === null) {
+          rec.handle = r.value;
+        }
+      } else if (!destroyed && r.error.kind !== 'aborted') {
+        onSkip(r.error);
+      }
+    }
     if (destroyed || b.finished) {
       return;
     }
-    build(b, got);
+    build(b, got, gotLabels);
     await b.done;
   };
 
@@ -2493,6 +3100,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     target: SceneSnapshot,
     instant: boolean,
     takes: ReadonlyMap<string, Hold<T>>,
+    labelTakes: ReadonlyMap<string, LabelTake<T>>,
     rigs: Rigs,
     window: StageWindow | null = null,
   ): Promise<void> => {
@@ -2500,7 +3108,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     const done = new Promise<void>((r) => {
       settle = r;
     });
-    const b: Batch<T> = { cmds, target, rigs, takes, instant, tl: null, finished: false, window, done, settle };
+    const b: Batch<T> = { cmds, target, rigs, takes, labelTakes, instant, tl: null, finished: false, window, done, settle };
     unfinished.push(b);
     // One batch builds at a time, after the previous one finished (complete() makes that immediate).
     chain = chain
@@ -2553,9 +3161,26 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         takeFor(into, slot, id);
       }
     }
-    const done = queue(cmds, target, instant, takes, rigs, window);
+    // The labels commands' records are drawn now, so a label on an anchor this batch creates is on stage with it.
+    const labelTakes = new Map<string, LabelTake<T>>();
+    for (const c of cmds) {
+      // An ignored command (its `bg` is not the bg the batch leaves on stage) acquires no texture.
+      if (c.kind !== 'labels' || c.bg !== target.bg) {
+        continue;
+      }
+      for (const p of c.labels) {
+        const key = labelKey(c.room, p.id);
+        const had = labelTakes.get(key);
+        if (had !== undefined) {
+          // A second command for one label in a batch: the last wins and the first gives its ref back.
+          releaseRef(had.holder, had.id);
+        }
+        labelTakes.set(key, labelTake(key, p));
+      }
+    }
+    const done = queue(cmds, target, instant, takes, labelTakes, rigs, window);
     if (under.size > 0) {
-      void queue([], target, true, under, rigs);
+      void queue([], target, true, under, new Map(), rigs);
     }
     return done;
   };
@@ -2600,6 +3225,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         g.animator.talk(false);
       }
       settleBatches();
+      // A snapshot never carries labels (a resume re-derives them): the model goes with the stage it described.
+      clearLabels();
       // A CG covers the stage: the restore waits for it alone (a covered plate loading late shows nothing new).
       return enqueue([], copy(s), true, deps.shots?.rigs() ?? null, null, s.cg !== null, true);
     },
@@ -2624,6 +3251,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       for (const a of anchors.values()) {
         placeAnchor(a);
       }
+      for (const e of labels.values()) {
+        placeLabel(e);
+      }
       // D4: the held move framed again for the new size, re-clamped inside the plate (never the old stage's delta).
       writeWorld(framingOf(bg?.shot?.rig, drawnCam));
       loop.requestRender();
@@ -2633,6 +3263,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         return;
       }
       complete();
+      // The old stage's label nodes and sprites die with it too; the model keeps its records and re-creates the views.
+      rebindLabels();
       // The old stage's motion groups die with it (their sprites with its Application); their sources go now, and the
       // groups are built again on the new stage from the live handles at the end (a failed revive leaves none).
       for (const g of groups.values()) {
@@ -2714,6 +3346,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         adapter.set(node.anchor, { alpha: 1 });
       }
       orderProps();
+      attachLabelsNow();
       // D4: the held move on the new stage, framed for its size.
       writeWorld(framingOf(bg?.shot?.rig, drawnCam));
       syncMotion();
@@ -2727,6 +3360,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       // rendered on the restored context stays (review O3).
       const gen = deps.gen?.();
       if ([...flats].some((f) => gen === undefined || f.gen < gen)) {
+        complete();
+      }
+      // A label view over an ended record goes at once too: no transition may write to a node that is about to go.
+      if ([...labels.values()].some((e) => e.view !== null && e.rec !== null && ended(e.rec.handle))) {
         complete();
       }
       if (shownViews().some((v) => ended(v.handle))) {
@@ -2771,6 +3408,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
         loop.requestRender();
       }
+      // The label model's own re-acquire: a record that ended leaves the stage and is drawn again (a failed revive).
+      reacquireLabels();
       // D10: whatever the loops above did not sweep ends here, and no cue waits for a stage that is being re-taken.
       clearCues('kill');
       const want = slots(logical, logicalRigs);
@@ -2795,7 +3434,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       if (takes.size > 0) {
         // The logical stage is unchanged: the batch only shows those slots again, on new records.
-        void queue([], logical, true, takes, logicalRigs);
+        void queue([], logical, true, takes, new Map(), logicalRigs);
       }
       // A re-taken motion or talk slot is never in `takes`: its landing rebuilds the group (D5).
       syncMotion();
@@ -2803,8 +3442,29 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     propRects() {
       return [...anchors.values()].flatMap((a) => a.views.map((v) => ({ prop: v.prop, ...v.box })));
     },
+    labelRects() {
+      return [...labels.values()].flatMap((e) => {
+        const v = e.view;
+        if (v === null) {
+          return [];
+        }
+        const box = adapter.bounds?.(v.node) ?? null;
+        const anchor = box === null ? null : (adapter.bounds?.(v.content) ?? null);
+        if (box === null || anchor === null) {
+          return [];
+        }
+        return [{ id: e.id, text: e.text, ...box, anchor }];
+      });
+    },
     stats() {
-      return { activeTimelines: active.size, flatRefused, cueTweens: cueTweensStarted, cueTargets: [...cueTargets] };
+      return {
+        activeTimelines: active.size,
+        flatRefused,
+        cueTweens: cueTweensStarted,
+        cueTargets: [...cueTargets],
+        labels: labels.size,
+        labelLoops: [...labels.values()].filter((e) => e.view !== null && e.masked).length,
+      };
     },
     setMotion(k) {
       if (destroyed || kit !== null) {
@@ -2891,6 +3551,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       unfinished.length = 0;
       active.clear();
+      // The shimmer source goes with the executor (per-player §6.3).
+      offShimmer?.();
+      offShimmer = null;
+      // The label views go before the anchors that hold them.
+      clearLabels();
       // Before the roots, which a patch lives in; no release is reported (S4's rule for the swap, review O4).
       for (const f of [...flats]) {
         dropFlat(f, false);
@@ -2916,6 +3581,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       syncCg();
       registry.releaseHolder('scene:');
       holds.clear();
+      labelHolds.clear();
+      labelHolders.clear();
       logical = EMPTY;
     },
   };
