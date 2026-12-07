@@ -205,8 +205,12 @@ export function stackOf(prev: readonly ToastSlot[], next: readonly ToastEntry[],
   clue with `$code(drawer)` that no longer names a year, hint `h002` no longer says "a year" (m12), `h003` becomes the
   template, en likewise; and the e2e helpers by the developer: `launch()` records the page's own
   `GET /api/chapters/<ch>/values` 200 bodies, `playerCode(page, puzzle)` reads the last one, `playCh1ToGate` enters
-  `await playerCode(page, 'drawer')` (`helpers.ts:532`), `worldSolutions()` returns `{ gate }` (`:371-382`; its callers
-  `puzzles.spec.ts:103`, `:114` read `gate` only). Predicted red without the helper change: `puzzles.spec.ts`,
+  `await playerCode(page, 'drawer')` (`helpers.ts:702`, `playerCode` at `helpers.ts:202`), `worldSolutions()` returns
+  `{ gate }` (`:517-531`; its callers `puzzles.spec.ts:103`, `:114`, `animation.spec.ts:466`, `mechanics.spec.ts:71`,
+  `:1103` read `gate` only). Changed by RULINGS 172, 198, 210 (as of `be34408`; docs lane `docs-errata-r2`, group B):
+  the plan's anchors `helpers.ts:532` and `:371-382` are its own tree, and the landed tree's are `:202` and `:517-531`;
+  RULING 210 (e)'s erratum holds - the `shots.spec.ts` drawer call is at `:1095`, not RULING 198 (c)'s `:1094`.
+  Predicted red without the helper change: `puzzles.spec.ts`,
   `perf.spec.ts`, `purchase.spec.ts` stop at the drawer (`worldSolutions().drawer` is undefined); `npm run story` 0
   errors; (4) e2e: `values: the diary shows the player's own code and it opens the drawer`, `values: a failing values
   route masks the code and Retry shows it`, `values: another player's code does not open the drawer` (a third uid when
