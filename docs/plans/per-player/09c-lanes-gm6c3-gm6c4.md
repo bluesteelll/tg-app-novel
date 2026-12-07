@@ -199,7 +199,7 @@ export function stackOf(prev: readonly ToastSlot[], next: readonly ToastEntry[],
   meets a puzzle the store does not hold shows the Retry prompt` (the store on ch1, the fake host's chapter switched
   to ch2 with a per-player `drawer` and no installation, the diary open: its body's span `pending`, after one
   microtask `showToast('values_failed')` once; red under GM6c2's **M-PR1c** with no `showToast`), and GM6c2's pin
-  `yields: every value surface renders through render` stays green by name with the `shown` dep wired; (2) the lift: `story: a per-player mark is accepted in
+  `yields: every value surface renders through render` - which does NOT exist on the tree (RULING 172 (g); the plan's sentence is the intent) - is read as the intent, and the tree's pin `yields: a render that meets a puzzle the store does not hold shows the Retry prompt` (`client/src/app/yields.test.ts:4436`) stays green by name with the `shown` dep wired; Changed by RULINGS 172 (as of `c56512a`; docs lane `docs-errata-r1`, group F) (2) the lift: `story: a per-player mark is accepted in
   a listed chapter` (GM6c1a's refusal test inverted on purpose); (3) **the drawer becomes per-player, one commit** (W4):
   the story edit by the `narrative-designer` role (orchestrator Q2): `drawer` gains `perPlayer`, diary `b002` becomes a
   clue with `$code(drawer)` that no longer names a year, hint `h002` no longer says "a year" (m12), `h003` becomes the
