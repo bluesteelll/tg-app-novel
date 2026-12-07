@@ -656,20 +656,29 @@ export function roomImages(w: WorldPublic, room: RoomId): readonly PropId[];
 /** The items chapter c's player carries out: held items c's world marks `carry` (chain items included). */
 export function carriedOut(w: KernelWorld | null, s: WorldState): readonly ItemId[];
 /** The world chapter r starts with: `held = (carried ∩ inherits) ∪ required(inherits)`, in `inherits` order; all else
- *  EMPTY_WORLD_STATE. A chapter without a world, or without `inherits`, gets EMPTY_WORLD_STATE. */
-export function chapterStartWorld(w: KernelWorld | null, carried: readonly ItemId[]): WorldState;
+ *  the caller's empty world. A chapter without a world, or without `inherits`, gets the caller's empty world. */
+export function chapterStartWorld(w: KernelWorld | null, carried: readonly ItemId[], empty: WorldState): WorldState;
 /** Every required inherited item absent from `held` and `used` joins `held`; idempotent, O(k). */
 export function rearmCarried(w: KernelWorld, s: WorldState): WorldState;
 // client/src/app/yields.ts: the one receiver (today `chapterChanged()` sets EMPTY_WORLD_STATE, yields.ts:831-835)
 chapterChanged(start: WorldState): void;
 ```
 
+  **The empty world is a THIRD PARAMETER WITH NO DEFAULT (fork F12, RULING 194 (d)).** `chapterStartWorld(w, carried,
+  empty: WorldState)` takes the empty world from its callers, and `carry.ts` keeps only the TYPE import of `WorldState`
+  (`client/src/mechanics/data/carry.ts:8`) - no value import, so the chunk edge that made the engine row's `scan:
+  engine-static-deps` fire disappears, the frozen constant stays single-sourced, and the function still returns the
+  constant itself when there is nothing to hold (the idempotence test stays exact). The two callers that already
+  value-import the frozen constant inside the engine closure pass it: `client/src/app/game.ts:14` (the call at `:1104`)
+  and `client/src/story/resume.ts:6` (the call at `:100`). On the tree the signature is
+  `client/src/mechanics/data/carry.ts:103`. Changed by RULINGS 194 (as of `c56512a`; docs lane `docs-errata-r1`, group G).
+
   | Start path (today) | Change |
   |---|---|
-  | chapter end -> `beginChapter(s, loaded, carry, true)` (`game.ts:1208`) | `chapterEnd` computes `items = carriedOut(ch.world, s.yields.world())` before the runner is disposed (`game.ts:1158`) and passes it on; `beginChapter(s, ch, carry, clear, items)` -> `enterChapter(s, ch, clear, chapterStartWorld(ch.world, items))` -> `s.yields.chapterChanged(start)` |
+  | chapter end -> `beginChapter(s, loaded, carry, true)` (`game.ts:1208`) | `chapterEnd` computes `items = carriedOut(ch.world, s.yields.world())` before the runner is disposed (`game.ts:1158`) and passes it on; `beginChapter(s, ch, carry, clear, items)` -> `enterChapter(s, ch, clear, chapterStartWorld(ch.world, items, EMPTY_WORLD_STATE))` -> `s.yields.chapterChanged(start)` |
   | the paywall: `pending()` body (`game.ts:1171-1184`) -> `pendingPaid` autosave -> `startPending` -> `beginChapter(..., body.chapterStart.carry, true)` (`game.ts:1088`) | the pending body records `chapterStart: { carry, items }`; `startPending` passes `body.chapterStart.items`, so a purchase, a reload under the paywall and a refund in between all keep the items |
   | a new game -> `beginChapter(s, ch, {}, false)` (`game.ts:1484`; the chapter list starts any owned chapter, `boot.ts:528-533`) | `items = []`: required items only, so a replay of chapter r from the list is playable (optional ones start absent, as ink's carry starts `{}` there) |
-  | resume, chapter-start level (`resume.ts:94-101`) | `chapterStartWorld(ch.world, body.chapterStart.items)` replaces `EMPTY_WORLD_STATE` |
+  | resume, chapter-start level (`resume.ts:94-101`) | `chapterStartWorld(ch.world, body.chapterStart.items, EMPTY_WORLD_STATE)` replaces `EMPTY_WORLD_STATE` |
   | resume, any level (`reconciled`, `resume.ts:71-78`) | `rearmCarried(w, reconcile(...).state)`: runs **whatever the world version** (`reconcile` returns early on the same version, `reconcile.ts:298-300`), so a save written by any earlier build, or between two lanes, regains the item |
   | `resumeBody`'s `enterChapter` (`game.ts:913`) | passes `EMPTY_WORLD_STATE`; `restore(resumed.world, ...)` follows at `:925` as today |
 
