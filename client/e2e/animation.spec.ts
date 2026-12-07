@@ -654,9 +654,13 @@ test('animation: the lamp flickers in live mode', async ({ page }) => {
   // The shot leaves: the tower's exit into the fog gallery, whose bg lists no ambient kind of its own.
   await enterBeacon(page);
   await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  // The release witness is a DROP read in the destination, never an equality with the shore's count (fix r1 F2): two
+  // rooms need not register the same sources once each has a rig of its own (a drive per shot root, executor.ts
+  // `reconcileDrive`), and SH11 does not hold this file. A source that outlived its shot holds the destination at the
+  // shot's own count, so the drop still reddens.
   await expect
     .poll(async () => (await sceneOf(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the ambient sources after the shot left' })
-    .toBe(baseline);
+    .toBeLessThan(up);
   const gone = (await sceneOf(page)).ambientSources ?? 0;
   console.log(
     `SH9 flicker: ambient sources ${baseline} on the shore -> ${up} at ${LIGHTHOUSE_LINE} -> ${gone} in the fog gallery; ` +
