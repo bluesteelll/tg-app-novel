@@ -6252,6 +6252,11 @@ test('executor: a decor state swap from a loop prop to a still image removes the
   await h.ex.apply([props(['drawer_open', DRAWER_OPEN, 'room.drawer'])], NOW);
   await flush();
   expect(d.loop.stats().ambientSources).toBe(0);
+  // The draw is read after one tick of each clock, never after microtasks alone (fix r1 F4): the swap's own writes are
+  // the clocks' business, and a microtask flush once read the retiring frames before they went (gate-c3-test). The
+  // assertions are untouched, so a wrong source or a wrong draw still fails.
+  advance(1);
+  d.run(1);
   expect(drawnProps(h)).toEqual(['prop_drawer_open.avif']);
   expect(h.live('props').map((x) => x.key)).toEqual(['drawer_open']);
   h.ex.destroy();
