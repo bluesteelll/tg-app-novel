@@ -1757,7 +1757,7 @@ test('story: a module text is a world line with its role', () => {
 });
 
 /** R-E9's table, restated: each kernel field's role and reach. */
-const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | null]>> = {
+const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | 'visited' | null]>> = {
   'item.name': ['name', null],
   'item.desc': ['read', 'has'],
   'doc.title': ['name', null],
@@ -1766,6 +1766,8 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
   'puzzle.prompt': ['name', null],
   'puzzle.hints': ['hint', null],
   'room.title': ['name', null],
+  // Module `labels` owns `room.labels`: its text is walked with role `read`, reached by visiting the room.
+  'room.labels': ['read', 'visited'],
   'hotspot.label': ['name', null],
   'lock.locked': ['toast', null],
   'hotspot.look': ['toast', null],
@@ -1779,6 +1781,7 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
 function kernelOracle(raw: Json, text: string): unknown[][] {
   const fileLines = text.split('\n');
   const out: unknown[][] = [];
+  const moduleTexts: Array<[unknown, string, string]> = [];
   const add = (v: unknown, path: string, field: string, owner = ''): void => {
     const id = String(obj(v)['id']);
     const [role, reach] = KERNEL_ROLES[field] ?? ['?', null];
@@ -1812,7 +1815,12 @@ function kernelOracle(raw: Json, text: string): unknown[][] {
           add(h['look'], `${path}.look`, 'hotspot.look');
         }
       });
+      list(obj(r)['labels'] ?? []).forEach((l, i) => moduleTexts.push([l['text'], `${room}.labels.${i}.text`, rid]));
     }
+  }
+  // The module's lines follow every kernel line, as the walk emits them.
+  for (const [v, path, owner] of moduleTexts) {
+    add(v, path, 'room.labels', owner);
   }
   return out;
 }
