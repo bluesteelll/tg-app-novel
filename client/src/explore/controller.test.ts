@@ -716,6 +716,19 @@ test('controller: neighbours preloaded in exit order', () => {
   expect(h.log).not.toContain('release room:hall');
 });
 
+test("explore: a neighbour preload asks for the room's whole shot", () => {
+  // SH9 (I-16): a chapter whose study shot has a sheet of its own; the shared MANIFEST stays sheet-less, so every
+  // other preload pin is unchanged.
+  const assets: Record<string, AssetEntry> = { 'sheet/study': image('sheet/study', BG) };
+  const manifest: AssetManifest = { chapterId: 'ch1' as ChapterId, assets: assets as Record<AssetId, AssetEntry> }; // the id above is an AssetId
+  const h = harness(manor(), { manifest });
+  h.c.enter(sec('manor'), EMPTY_WORLD_STATE);
+  h.c.roomShown();
+  // The study is asked for as its whole shot - its plate, then its sheet - from the chapter's own manifest; the hall
+  // and the cellar hold no sheet there, so they are still asked for as their bg alone.
+  expect(sceneCalls(h)).toEqual(['preload room:hall bg/hall', 'preload room:study bg/study,sheet/study', 'preload room:cellar bg/cellar']);
+  expect(h.froms.every((f) => f === manifest)).toBe(true);
+});
 test('controller: puzzle open releases neighbour preloads', () => {
   const h = harness(manor());
   h.c.enter(sec('manor'), at('study', 'manor'));

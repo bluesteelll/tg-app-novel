@@ -14,7 +14,8 @@ import { nearRooms, viewParent } from '../mechanics/rules/view.ts';
 import { roomImages, visualsOf } from '../mechanics/rules/visual.ts';
 import type { SceneController } from '../scene/controller.ts';
 import type { AssetManifest } from '../story/catalog.ts';
-import type { AssetId, BgId, PropId, SectionId } from '../story/staging.ts';
+import { shotImages } from '../story/shots.ts';
+import type { AssetId, PropId, SectionId } from '../story/staging.ts';
 import type { Unsubscribe } from '../telegram/index.ts';
 import type { DocView, ExploreViewStore, HotspotView, ItemView, LockView } from '../ui/explore-view.svelte.ts';
 import type { DocId, HotspotKey, ItemId, Lock, RoomId, WorldPublic, WorldText } from '../world/types.ts';
@@ -114,8 +115,6 @@ const roomTag = (room: RoomId): string => `${ROOM_HOLDERS}${room}`;
 /** The `state:<id>` holder family: every image a room can show (engine plan §6.4 "Memory"). */
 const STATE_HOLDERS = 'state:';
 const stateTag = (room: RoomId): string => `${STATE_HOLDERS}${room}`;
-/** A bg slot's asset id, as the executor forms it (scene/executor.ts:112). */
-const bgAsset = (bg: BgId): AssetId => `bg/${bg}` as AssetId; // STAGING-DSL §8: a bg id names its asset
 /** A prop slot's asset id, as the executor forms it (scene/executor.ts:148). */
 const propAsset = (p: PropId): AssetId => `prop/${p}` as AssetId; // STAGING-DSL §8: a prop id names its asset
 /**
@@ -272,9 +271,10 @@ export function createExploreController(deps: ExploreControllerDeps): ExploreCon
 
   /**
    * D10 phase B: R's whole set is live and the previous room's props are gone, so the registry counts R when it
-   * admits each neighbour bg (K5's 32 MiB rule); the requests are idempotent joins when already live or queued. In
-   * order (§6.4 round 14, RULINGS 246 W1): R's bg, R's images, each neighbour's bg in exit order, then each kept
-   * neighbour's images, which the steady cap admits only into what the bgs left.
+   * admits each neighbour's shot (K5's 32 MiB rule); the requests are idempotent joins when already live or queued. In
+   * order (§6.4 round 14, RULINGS 246 W1): R's whole shot, R's images, each neighbour's whole shot in exit order, then
+   * each kept neighbour's images, which the steady cap admits only into what the bgs left. A whole shot is the room's
+   * plate and, when the chapter's own manifest holds one, its sheet (SH9, I-16: `shotImages`).
    */
   const roomShown = (): void => {
     const room = current.room;
@@ -286,7 +286,7 @@ export function createExploreController(deps: ExploreControllerDeps): ExploreCon
       const entry = ix.rooms.get(r);
       if (entry !== undefined) {
         tracked.add(r);
-        scene.preload(roomTag(r), [bgAsset(entry.room.bg)], deps.manifest);
+        scene.preload(roomTag(r), shotImages(deps.manifest, entry.room.bg), deps.manifest);
       }
     };
     preloadBg(room);
