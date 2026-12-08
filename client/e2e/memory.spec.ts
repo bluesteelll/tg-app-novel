@@ -74,6 +74,13 @@ const SAMPLE_AT: readonly (readonly [number, number])[] = [
   [0.25, 0.75],
   [0.75, 0.75],
 ];
+/**
+ * A 0.1-step grid over the box, tried after the named points: a rest face is painted inside the head mask, a small part
+ * of the head plateau the rig reports (R0, RULING 244 Q5), so the eleven named fractions can all miss it.
+ */
+const GRID_AT: readonly (readonly [number, number])[] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].flatMap((ry) =>
+  [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map((rx): readonly [number, number] => [rx, ry]),
+);
 /** Where a rest face's reference colour is read (fractions of the stage's height, at its centre column), in order. */
 const REFERENCE_AT: readonly number[] = [0.9, 0.95, 0.85, 0.12, 0.06];
 /** scene/controller.ts CONTEXT_GRACE_MS (2000; not imported: the module loads pixi.js) plus the rebuild's own time. */
@@ -150,6 +157,26 @@ function uniform(file: BuiltFile, x: number, y: number, radius: number): boolean
   return true;
 }
 
+/**
+ * The plate's colour on the sample's row where no head box is: the nearest uniform point outside every painted head
+ * box, searched outward from the sample in file px. A rest face is painted into the plate (R0; the runtime plans no
+ * layer for it, shot-view.ts `faceLayers`), so this is what the stage would show there without that face.
+ */
+function surroundOf(plate: BuiltFile, fx: number, fy: number, painted: readonly Box[], radius: number, scale: number): Rgb | null {
+  const boxes = painted.map(([x, y, w, h]): Box => [Math.floor(x * scale), Math.floor(y * scale), Math.ceil(w * scale), Math.ceil(h * scale)]);
+  const clear = (x: number): boolean =>
+    !boxes.some(([bx, by, bw, bh]) => x + radius >= bx && x - radius <= bx + bw && fy + radius >= by && fy - radius <= by + bh);
+  for (let d = 0; d < plate.w; d += 4) {
+    for (const x of [fx - d, fx + d]) {
+      if (!clear(x) || !uniform(plate, x, fy, radius)) {
+        continue;
+      }
+      return plate.at(x, fy);
+    }
+  }
+  return null;
+}
+
 /** One sample of a cast member's drawn face state: the plate point it takes and the colours there. */
 type FaceSample = { readonly rig: ShotRig; readonly at: readonly [number, number]; readonly expected: Rgb; readonly bg: Rgb };
 
@@ -157,8 +184,9 @@ type FaceSample = { readonly rig: ShotRig; readonly at: readonly [number, number
  * A cast member's drawn face state in a ch1 shot, read from the build under test: the plate point a sample takes, the
  * flat fill the build paints there and the colour the stage shows where that state is not. A face at rest draws no
  * member of its own (scene/shot-view.ts `faceLayers`: a face at rest lists nothing, the plate shows it), so its sample
- * is the plate's own colour in the head box and its reference a plate point of another colour; any other expression
- * reads its own layer and takes the plate under it. The sample rule comes first (critique_r3 open question 2): the
+ * is the plate's own paint in the head box - required to differ from the plate around the head (`surroundOf`), so a
+ * plate that paints no rest face fails the sampler - and its reference a plate point of another colour; any other
+ * expression reads its own layer and takes the plate under it. The sample rule comes first (critique_r3 open question 2): the
  * point is inside the stage by MARGIN_CSS, is not covered by a member that can be drawn over it (an expression layer,
  * a hair lock, a figure, a plane, an ambient member or a motion member), and its neighbourhood in both the state's file
  * and the plate is one opaque colour for MARGIN_CSS CSS px, so neither a label nor an edge is ever read as a fill.
@@ -232,7 +260,7 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
   };
   const plate = await builtFile(url(`bg/${shot}` as AssetId));
   const file = layer === null ? plate : await builtFile(url(layer.file));
-  for (const [rx, ry] of SAMPLE_AT) {
+  for (const [rx, ry] of [...SAMPLE_AT, ...GRID_AT]) {
     const p: readonly [number, number] = [state[0] + Math.round(state[2] * rx), state[1] + Math.round(state[3] * ry)];
     const sx = framing.x + p[0] * framing.k;
     const sy = framing.y + p[1] * framing.k;
@@ -253,7 +281,14 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
     if (layer !== null) {
       return { rig, at: p, expected, bg: plate.at(px, py) };
     }
-    // A rest face is the plate's own colour, so its reference is a plate point the stage shows in another colour.
+    // A rest face is the plate's own paint (R0, RULING 244 Q5): the sample must sit where the plate shows something of
+    // this member's head, so its colour differs from the plate's on the same row outside every head box. A plate that
+    // paints no rest face has no such point and fails here, instead of two samples of the same band.
+    const surround = surroundOf(plate, fx, fy, painted, radius, scale);
+    if (surround === null || deviation(expected, surround) <= CONTRAST) {
+      continue;
+    }
+    // Its reference is a plate point the stage shows in another colour.
     for (const ry2 of REFERENCE_AT) {
       const q: readonly [number, number] = [Math.round((stage.w / 2 - framing.x) / framing.k), Math.round((stage.h * ry2 - framing.y) / framing.k)];
       const qx = Math.floor(q[0] * scale);
@@ -268,7 +303,11 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
     }
     throw new Error(`no reference point of ${char}'s rest state in ${shot} contrasts with the sample`);
   }
-  throw new Error(`no sample point of ${char}'s ${expr ?? 'rest'} state in ${shot} satisfies the sample rule`);
+  throw new Error(
+    layer === null
+      ? `fixture shape absent: the plate of ${shot} paints no rest face for ${char} (RULING 244 Q5)`
+      : `no sample point of ${char}'s ${expr} state in ${shot} satisfies the sample rule`,
+  );
 }
 
 /** A plate point on the stage at the shot's rest framing, in CSS px from the canvas's top left. */
@@ -474,13 +513,27 @@ test('scene: a failed revive re-acquires the shot', async ({ page }) => {
   const before = { bg: await stagePixel(page, bgAt.x, bgAt.y), ally: await stagePixel(page, hx, hy) };
   expect(Math.max(...before.bg.slice(0, 3)), `the stage before the loss: ${before.bg.join(',')}`).toBeGreaterThan(CONTRAST);
   expect(deviation(before.ally, face.expected), `the ally's face before the loss: ${before.ally.join(',')} against ${face.expected.join(',')}`).toBeLessThanOrEqual(TOLERANCE);
-  // Nothing loads now, so the next decode is the revive's first re-decode of a kept file (a visible record).
-  expect((await sceneStats(page)).pendingLoads, 'no load before the decode is armed').toBe(0);
-  await page.evaluate(() => {
+  // Nothing loads now, so the next decode is the revive's first re-decode of a kept file (a visible record), and no
+  // bitmap is open, so that record's decode goes through `createImageBitmap` (scene/loader.ts `decode`).
+  const idle = await sceneStats(page);
+  expect({ pendingLoads: idle.pendingLoads, openBitmaps: idle.openBitmaps }, 'no load and no open bitmap before the decode is armed').toEqual({
+    pendingLoads: 0,
+    openBitmaps: 0,
+  });
+  // The armed decode ends the record the pixel witness reads: the plate of `street_wide`, whose kept Blob the registry
+  // holds. Its byte size names it, and no other file of ch1's manifest may share one of its sizes.
+  const plate = ch1Image(PLATE);
+  const plateBytes = [plate.avif.bytes, plate.webp.bytes, plate.half?.avif.bytes, plate.half?.webp.bytes].filter((b): b is number => b !== undefined);
+  const sameBytes = Object.entries(ch1Manifest().assets).filter(
+    ([id, e]) =>
+      id !== PLATE && e.kind === 'image' && [e.avif.bytes, e.webp.bytes, e.half?.avif.bytes, e.half?.webp.bytes].some((b) => b !== undefined && plateBytes.includes(b)),
+  );
+  expect(sameBytes.map(([id]) => id), `no other file of ch1's manifest has ${PLATE}'s byte sizes`).toEqual([]);
+  await page.evaluate((sizes) => {
     const decode = window.createImageBitmap.bind(window);
     let armed = true;
     const once = (image: ImageBitmapSource, options?: ImageBitmapOptions): Promise<ImageBitmap> => {
-      if (armed) {
+      if (armed && image instanceof Blob && sizes.includes(image.size)) {
         armed = false;
         return Promise.reject(new DOMException('e2e: the decode fails once', 'InvalidStateError'));
       }
@@ -488,7 +541,7 @@ test('scene: a failed revive re-acquires the shot', async ({ page }) => {
     };
     // The loader calls the one-source form only (scene/loader.ts); the crop overload is never reached.
     window.createImageBitmap = once as typeof window.createImageBitmap;
-  });
+  }, plateBytes);
   console.log(`memory: image URLs fetched twice before the marker: ${twice(images.urls).join(', ') || 'none'}`);
   const marker = images.urls.length;
   const fetchedBefore = images.urls.slice(0, marker).map((u) => new URL(u).pathname);
@@ -523,11 +576,19 @@ test('scene: a failed revive re-acquires the shot', async ({ page }) => {
   );
   expect(deviation(after.bg, before.bg), 'the bg after the failed revive').toBeLessThanOrEqual(TOLERANCE);
   expect(deviation(after.ally, before.ally), "the ally's head after the failed revive").toBeLessThanOrEqual(TOLERANCE);
+  // The witness of the record that ended: the plate's painted rest face, read from the build and not from the stage
+  // before the loss, is on the stage again.
+  expect(
+    deviation(after.ally, face.expected),
+    `the ally's painted rest face after the failed revive: ${after.ally.slice(0, 3).join(',')} against ${face.expected.join(',')}`,
+  ).toBeLessThanOrEqual(TOLERANCE);
   // The ended record's slot is taken again on a new record: one GET of a file the page fetched before (F10).
   const fetched = images.urls.slice(marker).map((u) => new URL(u).pathname);
   console.log(`memory: image GETs after the marker: ${fetched.join(', ') || 'none'}`);
   expect(fetched, 'exactly one image GET after the loss').toHaveLength(1);
   expect(fetchedBefore, `${fetched.join(', ')} was fetched before the marker`).toContain(fetched[0]);
+  // And that file is the plate the armed decode ended, so the pixel comparison above reads the record re-acquired.
+  expect([plate.avif.url, plate.webp.url, plate.half?.avif.url, plate.half?.webp.url], `the re-acquired file is ${PLATE}`).toContain(fetched[0]);
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
   expect(images.urls.slice(marker).map((u) => new URL(u).pathname), 'no image GET 500 ms later').toEqual(fetched);
   expect(errors, 'no page error').toEqual([]);
