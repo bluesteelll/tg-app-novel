@@ -4,7 +4,6 @@ VAR pz_cabinet = 0
 
 === archive_cabinet ===
 # scene: archive
-# show: stranger neutral at=right
 # bgm: mystery
 Под часовней пахло пылью и холодным камнем. #id:ch2.archive_cabinet.c002
 На крюке горела забытая лампа. В пыли на полу темнели чужие следы. #id:ch2.archive_cabinet.c003
@@ -56,7 +55,7 @@ stranger: «Анна, я ждал тебя у часовни каждое две
 stranger: Они любили друг друга. А семьи сказали: нельзя. #id:ch2.archive_truth.t004
 Последнее письмо было от бабушки. «Если наши внуки найдут друг друга, пусть не повторят нашей ошибки». #id:ch2.archive_truth.t005
 # cg: off
-# show: stranger smile
+# face: stranger smile
 stranger: Похоже, они знали про нас раньше нас самих. #id:ch2.archive_truth.t006
 * [Взять его за руку #id:ch2.archive_truth.q001]
     Его пальцы были тёплыми. Он не отпустил мою руку. #id:ch2.archive_truth.t007
@@ -67,7 +66,7 @@ stranger: Похоже, они знали про нас раньше нас са
 -> END
 
 === archive_ashes ===
-# show: stranger serious at=right
+# face: stranger serious
 # bgm: tension
 stranger: Оставь. Его не открыть. #id:ch2.archive_ashes.h001
 Я отступила, задела крюк, и лампа сорвалась вниз. #id:ch2.archive_ashes.h002

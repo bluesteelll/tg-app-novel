@@ -30,7 +30,6 @@ INCLUDE ../common/globals.ink
 
 === lighthouse ===
 # scene: lighthouse
-# show: keeper worried at=center
 Дверь маяка распахнулась раньше, чем я успела постучать. #id:ch3.lighthouse.l001
 keeper: Ты с ума сошла? В такой шторм — на берегу? #id:ch3.lighthouse.l002
 На пороге стоял парень чуть старше меня, в мокром свитере и с фонарём в руке. #id:ch3.lighthouse.l003
@@ -38,10 +37,10 @@ keeper: Заходи. Скорее, пока лестницу не залило.
 Внутри пахло солью, керосином и крепким чаем. #id:ch3.lighthouse.l005
 keeper: Я Матвей. Смотритель. Гостей здесь не бывает, так что прости за беспорядок. #id:ch3.lighthouse.l006
 Он накинул мне на плечи сухой плед. #id:ch3.lighthouse.l007
-# show: keeper smile
+# face: keeper smile
 keeper: Ты ведь рисуешь? Я видел тебя на берегу. Каждый вечер. #id:ch3.lighthouse.l008
 Я почувствовала, что краснею. #id:ch3.lighthouse.l009
-# show: keeper worried
+# face: keeper worried
 Лампа под потолком мигнула. Матвей посмотрел вверх. #id:ch3.lighthouse.l010
 keeper: Фонарь наверху барахлит третью ночь. А в море ещё лодки. #id:ch3.lighthouse.l011
 keeper: В деревне говорят, что я чудак. Что слышу по рации голоса, которых нет. #id:ch3.lighthouse.l012
@@ -49,7 +48,7 @@ keeper: Но рация молчит не просто так. Кто-то пы�
 keeper: Ты мне веришь? #id:ch3.lighthouse.l014
 * [«Верю. Чем я могу помочь?» #id:ch3.lighthouse.c001]
     ~ g_tide_trust_keeper = 1
-    # show: keeper smile
+    # face: keeper smile
     keeper: Спасибо. Мне давно никто не верил. #id:ch3.lighthouse.l015
     keeper: Тогда идём наверх. Вдвоём мы справимся быстрее. #id:ch3.lighthouse.l016
 * [«Не знаю. Я ведь тебя совсем не знаю» #id:ch3.lighthouse.c002]
@@ -59,7 +58,7 @@ keeper: Ты мне веришь? #id:ch3.lighthouse.l014
 - -> lighthouse_stairs
 
 === lighthouse_stairs ===
-# show: keeper neutral at=center
+# face: keeper neutral
 Винтовая лестница уходила вверх, в темноту. #id:ch3.lighthouse_stairs.t001
 Ветер выл за стенами так, что дрожали стёкла. #id:ch3.lighthouse_stairs.t002
 { g_tide_trust_keeper == 1:
@@ -69,7 +68,7 @@ keeper: Ты мне веришь? #id:ch3.lighthouse.l014
     Матвей шёл впереди и то и дело оглядывался, не отстала ли я. #id:ch3.lighthouse_stairs.t005
 }
 Мы были почти наверху, когда свет погас. #id:ch3.lighthouse_stairs.t006
-# show: keeper worried
+# face: keeper worried
 keeper: Нет. Только не сейчас. #id:ch3.lighthouse_stairs.t007
 * [Остаться у рации #id:ch3.lighthouse_stairs.z5i9]
     -> lighthouse_radio
@@ -78,7 +77,6 @@ keeper: Нет. Только не сейчас. #id:ch3.lighthouse_stairs.t007
 
 === lighthouse_radio ===
 # scene: lighthouse
-# show: keeper worried at=center
 В темноте зашипела рация. Сквозь треск пробился чей-то голос. #id:ch3.lighthouse_stairs.t008
 «Маяк, ответьте… Мы не видим берега…» #id:ch3.lighthouse_stairs.t009
 Матвей обернулся ко мне. В темноте я видела только его глаза. #id:ch3.lighthouse_stairs.t010
@@ -93,7 +91,6 @@ keeper: Ты это слышала? Скажи, что ты тоже это сл
 
 === beacon_out ===
 # scene: lighthouse
-# show: keeper worried at=center
 Я спустилась обратно к рации. Матвей уже крутил настройку. #id:ch3.beacon_out.j3eo
 -> lighthouse_radio
 
