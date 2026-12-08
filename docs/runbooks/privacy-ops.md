@@ -167,16 +167,26 @@ player's id twice: this cannot be undone.
 
 1. Run the access query above first, so you know what the player has.
 
-2. In the bot's private chat, as an admin, send `/erase <USER_ID>` - the Telegram user id, a number. The reply is the
-   record line: the id and the time in unix seconds. An id that is not a positive number is refused with the usage
-   text and nothing runs.
+2. Send it while the player is idle: the erasure holds a row lock on the player's `users` row for the whole
+   transaction, so a write of theirs that overlaps it waits behind it and fails closed on the pinned 2 s `lock_timeout`,
+   and the command then answers 500 until Telegram redelivers it. In the bot's private chat, as an admin, send
+   `/erase <USER_ID>` - the Telegram user id, a number. The reply is the record line: the id and the time in unix
+   seconds. An id that is not a positive number is refused with the usage text and nothing runs.
 
 3. Copy that record line into your erasure record on the host, with the backups, never in the repository: it holds
    player ids. The erasure leaves no dated trace in the database (the server logs the per-table tally, never the id).
 
 4. Run the access query again: it returns the `users` row with an empty name, the payments, the refund records, the
-   orders and the ledger rows with a charge, and nothing else of the player. Tell the player what was kept and why
-   (payments, orders, refund records and the ledger rows of a charge, for accounting).
+   orders and the ledger rows with a charge, and nothing else of the player. The `users` row keeps its empty name and
+   its NULL language when the player logs in again: the upsert of `POST /api/auth` refreshes `last_seen_at` and leaves
+   an anonymised row's two columns alone. Tell the player what was kept and why (payments, orders, refund records and
+   the ledger rows of a charge, for accounting).
+
+Re-run `/erase <USER_ID>` if the access query shows rows of the player again. The row lock excludes the writers that
+overlap the erasure, not the ones that come after it: the command does not close the player's session, so a launch, a
+save, a stats batch or a puzzle attempt that reaches the database after the erasure commits writes its row for the same
+id. A refund of a charge of the erased player does the same - `payments` survives by design, so the refund's clawback
+writes new `resource_ledger` and `resource_balances` rows for the id - so re-run `/erase` after such a refund too.
 
 A second `/erase <USER_ID>` succeeds and changes nothing, so replay it after a restore from a backup older than the
 erasure ([deploy.md](deploy.md#roll-back), step 4), before the server starts on the restored database.

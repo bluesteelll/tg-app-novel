@@ -593,7 +593,8 @@ fn every_clause_of_the_order_has_its_statement() {
 /// initData for `user` named `name` with the language tag `language`, issued at `T0` and signed with the test bot
 /// token: the erased player's own next launch, which the server verifies.
 fn init_data(user: i64, name: &str, language: &str) -> String {
-    let user_json = json!({ "id": user, "first_name": name, "language_code": language }).to_string();
+    let user_json =
+        json!({ "id": user, "first_name": name, "language_code": language }).to_string();
     let mut pairs = vec![
         ("auth_date".to_owned(), T0.to_string()),
         ("user".to_owned(), user_json),
@@ -619,13 +620,12 @@ async fn launch(st: &AppState, user: i64, name: &str, language: &str) -> common:
 /// The `users` row's name, language and `last_seen_at`.
 async fn user_row(st: &AppState, user: i64) -> Option<(String, Option<String>, i64)> {
     let mut c = common::raw_db(st).await;
-    let row = sqlx::query_as(
-        "SELECT first_name, language_code, last_seen_at FROM users WHERE id = $1",
-    )
-    .bind(user)
-    .fetch_optional(&mut c)
-    .await
-    .unwrap();
+    let row =
+        sqlx::query_as("SELECT first_name, language_code, last_seen_at FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&mut c)
+            .await
+            .unwrap();
     c.close().await.unwrap();
     row
 }

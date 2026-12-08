@@ -33,8 +33,21 @@ impl Repo {
     /// children first, `users` anonymised last. A `Keep` clause runs no statement, so `payments`, `orders`, both
     /// refund tables and the ledger rows with a charge stay for accounting. A second call for the same user changes
     /// nothing. An error rolls the whole transaction back, so a half-erased user is never committed.
+    ///
+    /// The transaction takes a `FOR UPDATE` row lock on the `users` row before the first step, so a writer that
+    /// needs a lock on that row - the key-share lock every foreign-key insert into a child table takes, the
+    /// `FOR NO KEY UPDATE` of `pre_checkout` and of the users upsert - waits behind the erasure instead of
+    /// committing a row of this user after its step's `DELETE`. The pinned `lock_timeout` turns the wait into 55P03
+    /// and a redelivery, never a hang. A writer that reaches the database after the erasure commits is not excluded:
+    /// the runbook asks for an idle player and a second run.
     pub async fn erase_user(&self, user: UserId) -> Result<ErasureTally, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
+        // First statement of the transaction: the row lock. An id the database does not hold locks nothing and the
+        // erasure still succeeds, so a redelivery or a replay after a restore is unchanged.
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user.0)
+            .fetch_optional(&mut *tx)
+            .await?;
         let mut tally = ErasureTally::default();
         for step in ERASURE_ORDER {
             let mut rows = 0;
