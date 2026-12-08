@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ASSET_ID_RE, decodeAssetCatalog, decodeAssetManifest, decodeCoverManifest } from '../../src/story/catalog.ts';
 import type { AssetCatalog, CatalogImage, CatalogIssue, ChapterListEntry, Trim } from '../../src/story/catalog.ts';
 import { decodeLook, decodeLoops, decodeShotRigs, stepWindow } from '../../src/story/shots.ts';
-import type { FaceRig, ShotRig } from '../../src/story/shots.ts';
+import type { Box, FaceRig, ShotRig } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId, PropId } from '../../src/story/staging.ts';
 import { main } from '../assets.ts';
 import type { Encoders } from '../assets.ts';
@@ -29,7 +29,7 @@ import type { Knobs } from './fixtures/shot/synthetic.ts';
 import { ASSET_FILE_RE, ASSET_OUT, assetFileName, assetUsage, catalogImage, decodeAssetFingerprints, gatedCopies, halfAsk, sha256Hex, tierOf, urlPath } from './manifest.ts';
 import type { AssetUsage } from './manifest.ts';
 import { CANONICAL_SIZE, imageKind, renderPlaceholder } from './placeholder.ts';
-import type { ImageKind } from './placeholder.ts';
+import type { ImageKind, PlateFace } from './placeholder.ts';
 import { packShot, placeholderDepth, placeholderLayers, shotFileRaster, shotRig } from './shots.ts';
 import type { ChapterNeed, Raster } from './shots.ts';
 import { synthWav } from './synth.ts';
@@ -269,8 +269,56 @@ function rootAttrs(svg: string): { width: string; height: string; viewBox: strin
   return { width: attr('width'), height: attr('height'), viewBox: attr('viewBox') };
 }
 
+/** An SVG's RGBA px, as sharp rasterizes it at its own size: exactly what the encoder is handed. */
+async function rasterOf(svg: string): Promise<{ data: Uint8Array; w: number; h: number }> {
+  const { data, info } = await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data: new Uint8Array(data), w: info.width, h: info.height };
+}
+
+/** The RGB a flat CSS fill rasterizes to: the expected px, with no colour maths duplicated in the test. */
+async function rgbOf(fill: string): Promise<readonly [number, number, number]> {
+  const { data } = await rasterOf(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect x="0" y="0" width="2" height="2" fill="${fill}"/></svg>`);
+  return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0];
+}
+
+/** The px at a box's centre. */
+function centre(px: { readonly data: Uint8Array; readonly w: number }, [x, y, w, h]: Box): readonly [number, number, number] {
+  const i = (Math.round(y + h / 2) * px.w + Math.round(x + w / 2)) * 4;
+  return [px.data[i] ?? 0, px.data[i + 1] ?? 0, px.data[i + 2] ?? 0];
+}
+
 describe('placeholder', () => {
   const HUE30: CatalogImage = { placeholder: { hue: 30 } };
+
+  test('assets: renderPlaceholder without faces is the trunk string', () => {
+    // R0's pin (STOP S3): the two-argument call is the string every other lane's sampler expects, byte for byte.
+    expect(renderPlaceholder('bg/cafe' as AssetId, HUE30).svg).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="2048" viewBox="0 0 1080 2048">' +
+        '<rect x="0" y="0" width="1080" height="2048" fill="hsl(30 40% 32%)"/>' +
+        '<rect x="0" y="1270" width="1080" height="778" fill="hsl(30 35% 22%)"/>' +
+        '<text x="540" y="1024" text-anchor="middle" font-family="sans-serif" font-size="77" fill="hsl(30 30% 92%)">bg/cafe</text>' +
+        '</svg>',
+    );
+    // An empty list adds no separator, no rect and no reordering.
+    expect(renderPlaceholder('bg/cafe' as AssetId, HUE30, []).svg).toBe(renderPlaceholder('bg/cafe' as AssetId, HUE30).svg);
+  });
+
+  test('assets: renderPlaceholder paints the faces under the label', async () => {
+    // R0's red-first (RULING 246 I5): a pixel check, never a rect count - a bg placeholder already draws two rects.
+    const faces = [
+      { box: [260, 324, 560, 580] as Box, fill: 'hsl(225 45% 55%)' },
+      { box: [430, 324, 220, 230] as Box, fill: 'hsl(225 30% 24%)' },
+    ] as const;
+    const painted = renderPlaceholder('bg/cafe' as AssetId, HUE30, faces);
+    const px = await rasterOf(painted.svg);
+    // Each face at its own box, the later one over the earlier where they overlap.
+    expect(centre(px, faces[0].box)).toEqual(await rgbOf('hsl(225 45% 55%)'));
+    expect(centre(px, faces[1].box)).toEqual(await rgbOf('hsl(225 30% 24%)'));
+    // Nothing else moves: the band outside the faces, and the label, which stays the last thing drawn.
+    expect(centre(px, [0, 0, 100, 100])).toEqual(await rgbOf('hsl(30 40% 32%)'));
+    expect(painted.svg.endsWith('>bg/cafe</text></svg>')).toBe(true);
+    expect(painted.svg.lastIndexOf('<rect')).toBeLessThan(painted.svg.indexOf('<text'));
+  });
 
   test('placeholder: canonical sizes per namespace', () => {
     const cases: ReadonlyArray<readonly [string, number, number]> = [

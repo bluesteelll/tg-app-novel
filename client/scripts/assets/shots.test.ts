@@ -20,6 +20,7 @@ import {
   packShot,
   placeholderDepth,
   placeholderLayers,
+  plateFaces,
   plateProblems,
   plateauBits,
   plateauOf,
@@ -485,6 +486,31 @@ describe('shots checks', () => {
     expect(at(1300)).toBeCloseTo(0.44, 2);
     expect(depthBase64(grid)).toHaveLength(416);
     expect([...Buffer.from(depthBase64(grid), 'base64')]).toEqual([...grid]);
+  });
+
+  test('shots: plateFaces lists a head mask and its hair locks, and nothing for a back view', () => {
+    // R0: at rest the runtime plans neither a face layer nor its hair locks, so the plate must show them: per
+    // face-view member its head mask in the REST expression's hue (the non-rest layers' own 45 % / 55 % fill), then
+    // its hair locks in their own fills. A back view has no head mask and paints nothing; neither does a cast-less shot.
+    const two = shot('cafe_two', 'two', [['ally', 'face'], ['bob', 'back']]);
+    const layers = placeholderLayers(two, facesOf([need(two, { ally: [['neutral', true], ['smile', true]] })]), CATALOG, PLATE);
+    const [ally, bob] = layers.cast;
+    if (ally === undefined || bob === undefined) {
+      throw new Error('invariant: the fixture has two cast members');
+    }
+    const head = ally.masks.head;
+    const lock = ally.hair[0];
+    if (head === null || lock === undefined) {
+      throw new Error('invariant: a face member has a head mask and a hair lock');
+    }
+    // The rest (neutral, hue 200), not the smile (hue 160) the same fixture also needs.
+    expect(plateFaces(layers, CATALOG)).toEqual([
+      { box: head, fill: 'hsl(200 45% 55%)' },
+      { box: lock.layer.box, fill: 'hsl(200 30% 24%)' },
+    ]);
+    expect(bob.masks.head).toBeNull();
+    const alone = shot('cafe_wide', 'wide', []);
+    expect(plateFaces(placeholderLayers(alone, facesOf([]), CATALOG, PLATE), CATALOG)).toEqual([]);
   });
 });
 

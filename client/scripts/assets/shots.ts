@@ -10,6 +10,7 @@ import type { Shot } from '../story/shots/list.ts';
 import { SHOT_USAGE_FILE } from '../story/shots/usage.ts';
 import type { ShotNeed, WindowRefs } from '../story/shots/usage.ts';
 import { packedLabelWidth, renderPacked } from './placeholder.ts';
+import type { PlateFace } from './placeholder.ts';
 
 /** RGBA px, row-major, 4 bytes per px: a `src` shot's state as cut from its sources (§4.2). */
 export type Raster = { readonly data: Uint8Array; readonly w: number; readonly h: number };
@@ -236,6 +237,28 @@ export function placeholderLayers(shot: Shot, faces: ShotFaces, catalog: AssetCa
   });
   const ambient = ambientLayers(shot, catalog, plate);
   return { shot: shot.id, frame: shot.frame, w: plate.w, h: plate.h, cast, ...(ambient.length > 0 ? { ambient } : {}) };
+}
+
+/**
+ * R0: the rest faces a placeholder plate must show. The runtime plans neither a face layer nor its hair locks at rest
+ * (`shot-view.ts`, "A face at rest lists nothing (the plate shows it)"), so per face-view member, back to front: its
+ * head mask in the REST expression's vocabulary hue (the non-rest layers' own 45 % / 55 % fill, so a rest face and a
+ * non-rest layer differ only by hue), then its hair locks in their own fills. A back-view member, a member with no
+ * head mask and a cast-less shot yield nothing.
+ */
+export function plateFaces(layers: ShotLayers, catalog: AssetCatalog): readonly PlateFace[] {
+  const out: PlateFace[] = [];
+  for (const m of layers.cast) {
+    const head = m.masks.head;
+    if (head === null) {
+      continue;
+    }
+    out.push({ box: head, fill: hsl(exprHue(catalog, m.char, m.rest), 45, 55) });
+    for (const h of m.hair) {
+      out.push({ box: h.layer.box, fill: h.layer.fill });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
