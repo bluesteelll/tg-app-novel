@@ -26,7 +26,7 @@
 # the deploy host's own certificate (Q9: Cloudflare as DNS only, TLS on the host) needs no
 # directive here. `auto_https` exists to switch parts of that default off.
 https://{$NOVEL_HOST:novel.example.invalid} {
-	# Compression is the proxy's job (server/src/api/static_files.rs:8-9); it rewrites no
+	# Compression is the proxy's job (server/src/api/static_files.rs:9-10); it rewrites no
 	# Cache-Control and removes no header the app sets.
 	encode zstd gzip
 
