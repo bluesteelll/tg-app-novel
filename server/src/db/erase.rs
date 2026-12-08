@@ -1,13 +1,14 @@
 //! One user's erasure (META-PLAN "Privacy", Erasure; per-player §3.9 R13): [`ERASURE_ORDER`] run as ONE
 //! transaction, one statement per clause, children first, `users` anonymised last.
 //!
-//! The statements are built from the compile-time order: a table name, a column name, a clause's fixed `filter` and
-//! an `Anonymize` assignment are `&'static str` data of [`ERASURE_ORDER`], never input, and the user id is always
-//! bound as `$1`. `resource_ledger.idem_key` is never rewritten: it is the UNIQUE gift idempotency arbiter
-//! (`0004_economy.sql`), and a gift replay is detected by reading it back (`db/economy.rs`), so a sender's id inside
-//! a recipient's row stays.
-
-use sqlx::AssertSqlSafe;
+//! Every statement is a `&'static str` literal and the user id is always bound as `$1`. The schema gate
+//! `no_dynamic_sql` bans the escape hatches (`AssertSqlSafe`, `QueryBuilder`, a leaked `String`) and any `format!`
+//! next to an sqlx call, so the text is never built at run time; `every_clause_of_the_order_has_its_statement`
+//! pins each literal to its clause of [`ERASURE_ORDER`], so a clause added to the order without a statement fails
+//! the suite instead of being skipped.
+//!
+//! `resource_ledger.idem_key` is never rewritten: it is the UNIQUE gift idempotency arbiter (`0004_economy.sql`), and
+//! a gift replay is detected by reading it back (`db/economy.rs`), so a sender's id inside a recipient's row stays.
 
 use crate::db::{Clause, ERASURE_ORDER, Repo};
 use crate::ids::UserId;
@@ -39,12 +40,17 @@ impl Repo {
             let mut rows = 0;
             let mut ran = false;
             for clause in step.clauses {
-                let Some(sql) = statement(step.table, clause) else {
+                if matches!(clause, Clause::Keep { .. }) {
                     continue;
+                }
+                let Some(sql) = statement(step.table, clause) else {
+                    // The order and the statements drifted apart: skipping the clause would leave the user's rows
+                    // behind, so the erasure is refused instead. The suite pins that this cannot happen.
+                    return Err(sqlx::Error::Decode(
+                        "an ERASURE_ORDER clause has no erasure statement".into(),
+                    ));
                 };
-                // `AssertSqlSafe`: the text is `statement()`'s, built from `&'static str` data of
-                // `ERASURE_ORDER` only, and the user id is bound as `$1` (sqlx 0.9 asks for this audit).
-                rows += sqlx::query(AssertSqlSafe(sql))
+                rows += sqlx::query(sql)
                     .bind(user.0)
                     .execute(&mut *tx)
                     .await?
@@ -60,31 +66,57 @@ impl Repo {
     }
 }
 
-/// The statement of one clause, or `None` for a `Keep` (the rows stay on purpose). Only `&'static str` data of
-/// [`ERASURE_ORDER`] enters the text; the user id is bound as `$1`.
-fn statement(table: &str, clause: &Clause) -> Option<String> {
+/// The statement of one clause of [`ERASURE_ORDER`], or `None` when the clause runs none (a `Keep`, or a clause
+/// with no statement yet). Every arm is a literal whose table, column and filter are the clause's own, and the
+/// user id is bound as `$1`.
+pub fn statement(table: &str, clause: &Clause) -> Option<&'static str> {
     Some(match *clause {
-        Clause::Delete {
-            column,
-            filter: None,
-        } => format!("DELETE FROM {table} WHERE {column} = $1"),
-        Clause::Delete {
-            column,
-            filter: Some(filter),
-        } => format!("DELETE FROM {table} WHERE {column} = $1 AND {filter}"),
-        Clause::Null { column } => {
-            format!("UPDATE {table} SET {column} = NULL WHERE {column} = $1")
-        }
-        Clause::Anonymize { column, set } => {
-            let assignments: Vec<String> = set
-                .iter()
-                .map(|(column, value)| format!("{column} = {value}"))
-                .collect();
-            format!(
-                "UPDATE {table} SET {} WHERE {column} = $1",
-                assignments.join(", ")
-            )
-        }
+        Clause::Delete { column, filter } => match (table, column, filter) {
+            ("achievement_unlocks", "user_id", None) => {
+                "DELETE FROM achievement_unlocks WHERE user_id = $1"
+            }
+            ("stat_events", "user_id", None) => "DELETE FROM stat_events WHERE user_id = $1",
+            ("hint_unlocks", "user_id", None) => "DELETE FROM hint_unlocks WHERE user_id = $1",
+            ("puzzle_values", "user_id", None) => "DELETE FROM puzzle_values WHERE user_id = $1",
+            ("puzzle_progress", "user_id", None) => {
+                "DELETE FROM puzzle_progress WHERE user_id = $1"
+            }
+            ("saves", "user_id", None) => "DELETE FROM saves WHERE user_id = $1",
+            ("consents", "user_id", None) => "DELETE FROM consents WHERE user_id = $1",
+            ("friend_requests", "from_id", None) => {
+                "DELETE FROM friend_requests WHERE from_id = $1"
+            }
+            ("friend_requests", "to_id", None) => "DELETE FROM friend_requests WHERE to_id = $1",
+            ("friendships", "user_lo", None) => "DELETE FROM friendships WHERE user_lo = $1",
+            ("friendships", "user_hi", None) => "DELETE FROM friendships WHERE user_hi = $1",
+            ("friend_blocks", "user_id", None) => "DELETE FROM friend_blocks WHERE user_id = $1",
+            ("user_handles", "user_id", None) => "DELETE FROM user_handles WHERE user_id = $1",
+            ("invite_codes", "user_id", None) => "DELETE FROM invite_codes WHERE user_id = $1",
+            ("referrals", "invitee_id", None) => "DELETE FROM referrals WHERE invitee_id = $1",
+            ("resource_ledger", "user_id", Some("charge_id IS NULL")) => {
+                "DELETE FROM resource_ledger WHERE user_id = $1 AND charge_id IS NULL"
+            }
+            ("resource_balances", "user_id", None) => {
+                "DELETE FROM resource_balances WHERE user_id = $1"
+            }
+            ("entitlements", "user_id", None) => "DELETE FROM entitlements WHERE user_id = $1",
+            _ => return None,
+        },
+        Clause::Null { column } => match (table, column) {
+            ("referrals", "inviter_id") => {
+                "UPDATE referrals SET inviter_id = NULL WHERE inviter_id = $1"
+            }
+            ("resource_ledger", "counterpart_id") => {
+                "UPDATE resource_ledger SET counterpart_id = NULL WHERE counterpart_id = $1"
+            }
+            _ => return None,
+        },
+        Clause::Anonymize { column, .. } => match (table, column) {
+            ("users", "id") => {
+                "UPDATE users SET first_name = '', language_code = NULL WHERE id = $1"
+            }
+            _ => return None,
+        },
         Clause::Keep { .. } => return None,
     })
 }

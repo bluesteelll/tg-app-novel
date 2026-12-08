@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 use server::AppState;
+use server::db::erase::statement;
 use server::db::{Clause, ERASURE_ORDER};
 use server::puzzles::Lang;
 use server::telegram::gateway::OutMessage;
@@ -492,6 +493,91 @@ async fn a_redelivered_command_after_a_failed_statement_erases_exactly_once() {
             failures.push(format!(
                 "{table}.{column}: the redelivery left {left} rows of the player"
             ));
+        }
+    }
+    report(&failures);
+}
+
+/// The statements are literals, because the schema gate `no_dynamic_sql` bans building SQL at run time - so this
+/// pins them to the order: every clause that is not a `Keep` has a statement, and each statement names its clause's
+/// table, column and filter, writes an `Anonymize` clause's assignments, and binds the user as `$1`. A `Keep` runs
+/// none, and no statement touches `resource_ledger.idem_key` (Q4: it is the UNIQUE gift idempotency arbiter).
+#[test]
+fn every_clause_of_the_order_has_its_statement() {
+    let mut failures = Vec::new();
+    for step in ERASURE_ORDER {
+        for clause in step.clauses {
+            let got = statement(step.table, clause);
+            if let Some(sql) = got {
+                if !sql.contains("$1") {
+                    failures.push(format!("{}: {sql:?} does not bind the user id", step.table));
+                }
+                if sql.contains("idem_key") {
+                    failures.push(format!("{}: {sql:?} touches idem_key", step.table));
+                }
+            }
+            match *clause {
+                Clause::Keep { .. } => {
+                    if got.is_some() {
+                        failures.push(format!("{}: a Keep clause runs {got:?}", step.table));
+                    }
+                }
+                Clause::Delete { column, filter } => {
+                    let Some(sql) = got else {
+                        failures.push(format!("{}.{column}: no statement", step.table));
+                        continue;
+                    };
+                    let mut wanted: Vec<&str> = vec![step.table, column];
+                    if let Some(filter) = filter {
+                        wanted.push(filter);
+                    }
+                    for want in wanted {
+                        if !sql.contains(want) {
+                            failures.push(format!(
+                                "{}.{column}: {sql:?} does not name {want:?}",
+                                step.table
+                            ));
+                        }
+                    }
+                }
+                Clause::Null { column } => {
+                    let Some(sql) = got else {
+                        failures.push(format!("{}.{column}: no statement", step.table));
+                        continue;
+                    };
+                    for want in [step.table, column] {
+                        if !sql.contains(want) {
+                            failures.push(format!(
+                                "{}.{column}: {sql:?} does not name {want:?}",
+                                step.table
+                            ));
+                        }
+                    }
+                }
+                Clause::Anonymize { column, set } => {
+                    let Some(sql) = got else {
+                        failures.push(format!("{}.{column}: no statement", step.table));
+                        continue;
+                    };
+                    for want in [step.table, column] {
+                        if !sql.contains(want) {
+                            failures.push(format!(
+                                "{}.{column}: {sql:?} does not name {want:?}",
+                                step.table
+                            ));
+                        }
+                    }
+                    for (name, value) in set {
+                        let assignment = format!("{name} = {value}");
+                        if !sql.contains(&assignment) {
+                            failures.push(format!(
+                                "{}.{column}: {sql:?} does not write {assignment:?}",
+                                step.table
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
     report(&failures);
