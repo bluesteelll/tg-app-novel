@@ -28,7 +28,9 @@
 #                                default /usr/lib/postgresql/18/bin
 #
 # The role of DATABASE_URL needs CREATEDB for the scratch database, as the runbook's Roll back
-# step 3 says. The identity file is on the host so that the restore check can read the kept
+# step 3 says. A drop of the scratch database that fails is reported, never swallowed: the
+# database would otherwise stay in the production cluster holding an unencrypted copy of the
+# payments rows. The identity file is on the host so that the restore check can read the kept
 # artifact; it must be root-only and copied off the host, and an operator who keeps the key off
 # the host instead runs step 4 by hand where the key is.
 
@@ -90,7 +92,10 @@ cleanup() {
 	fi
 	rmdir -- "$work" 2>/dev/null || true
 	if [ -n "$scratch_created" ]; then
-		"$pg_bin/psql" "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $scratch_db" >/dev/null 2>&1 || true
+		if ! "$pg_bin/psql" "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $scratch_db" >/dev/null 2>&1; then
+			echo "failed: the scratch database $scratch_db is still in the production cluster and holds an unencrypted copy of the payments database; drop it by hand" >&2
+			echo "failed: this run kept no artifact" >&2
+		fi
 	fi
 }
 trap cleanup EXIT
