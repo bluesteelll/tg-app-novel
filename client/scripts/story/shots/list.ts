@@ -5,6 +5,7 @@
 import type { AmbientKind, AssetCatalog, Result } from '../../../src/story/catalog.ts';
 import type { BgId, CharId, ExprId } from '../../../src/story/staging.ts';
 import type { WorldPublicBody } from '../../../src/world/types.ts';
+import { hasChar, isSrcExpr } from '../catalog-ids.ts';
 
 /** The shot list, repo-relative (its findings name it). */
 export const SHOTS_FILE = 'story/shots.json';
@@ -99,7 +100,7 @@ function decodeLocs(raw: Raw, issues: string[]): Loc[] {
   return out;
 }
 
-function decodeCast(raw: unknown, path: string, catalog: AssetCatalog, issues: string[]): CastMember[] {
+function decodeCast(raw: unknown, path: string, shot: string, catalog: AssetCatalog, issues: string[]): CastMember[] {
   if (!Array.isArray(raw)) {
     issues.push(`${path}: not an array`);
     return [];
@@ -114,7 +115,7 @@ function decodeCast(raw: unknown, path: string, catalog: AssetCatalog, issues: s
     }
     keysExactly(entry, ['char', 'view', 'rest'], at, issues, ['figure']);
     const char = idAt(entry['char'], `${at}.char`, issues);
-    const known = char !== null && Object.hasOwn(catalog.chars, char);
+    const known = char !== null && hasChar(catalog, char);
     if (char !== null && !known) {
       issues.push(`${at}.char: '${char}' is not a character of assets/catalog.json`);
     }
@@ -129,7 +130,13 @@ function decodeCast(raw: unknown, path: string, catalog: AssetCatalog, issues: s
     const rest = idAt(entry['rest'], `${at}.rest`, issues);
     const exprs = known ? catalog.chars[char as CharId]?.exprs : undefined; // an own key, checked above
     if (rest !== null && exprs !== undefined && !Object.hasOwn(exprs, rest)) {
-      issues.push(`${at}.rest: '${rest}' is not an expression of '${char ?? ''}' in assets/catalog.json`);
+      // R1c: a `src` expression is real art, which the record does not hold. A placeholder shot's cast may show only
+      // placeholder expressions, so it is refused here by name - never read as a vocabulary miss.
+      issues.push(
+        char !== null && isSrcExpr(catalog, char, rest)
+          ? `${at}.rest: ${shot} shows ${char} in ${rest}, which is real art (a src entry); a placeholder shot's cast may show only placeholders - make the shot a src shot or change its cast`
+          : `${at}.rest: '${rest}' is not an expression of '${char ?? ''}' in assets/catalog.json`,
+      );
     }
     const figure = entry['figure'] ?? false;
     if (typeof figure !== 'boolean') {
@@ -189,7 +196,7 @@ export function decodeShotList(raw: unknown, catalog: AssetCatalog): Result<Shot
     if (frame === undefined) {
       issues.push(`${path}.frame: ${JSON.stringify(entry['frame']) ?? 'undefined'} is not one of ${FRAMES.join(', ')}`);
     }
-    const cast = decodeCast(entry['cast'], `${path}.cast`, catalog, issues);
+    const cast = decodeCast(entry['cast'], `${path}.cast`, id ?? path, catalog, issues);
     if (id === null || seen.has(id) || loc === null || !locIds.has(loc) || frame === undefined) {
       if (id !== null) {
         seen.add(id);
