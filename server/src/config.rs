@@ -4,10 +4,11 @@
 //! variable and the rule, never the value, so neither can carry a secret into a log.
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
+use crate::api::client_addr::Cidr;
 use crate::db;
 
 /// `BOT_TOKEN` as committed in `.env.example`; the integration tests sign with it too.
@@ -255,6 +256,73 @@ impl Config {
             privacy_operator_file,
         })
     }
+}
+
+/// The metrics listener's default: loopback only (S-R6d). Written in this form on purpose - the deploy artifacts
+/// read the app's upstream port from the FIRST `SocketAddr::from(([127, 0, 0, 1], <port>))` of this file, which is
+/// `LISTEN_ADDR`'s default.
+pub const DEFAULT_METRICS_LISTEN_ADDR: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9100);
+
+/// `METRICS_LISTEN_ADDR` read through `get` (the seam `Config::from_lookup` uses, so no test touches the process
+/// environment): the metrics surface's address. It must be a loopback address - a public one would publish the
+/// surface (S-R6d). [`DEFAULT_METRICS_LISTEN_ADDR`] when unset.
+pub fn metrics_listen_addr(
+    get: impl Fn(&str) -> Option<String>,
+) -> Result<SocketAddr, ConfigError> {
+    let mut scan = Scan {
+        get,
+        problems: Vec::new(),
+    };
+    let addr = scan.optional("METRICS_LISTEN_ADDR", DEFAULT_METRICS_LISTEN_ADDR, |v| {
+        let addr: SocketAddr = v
+            .parse()
+            .map_err(|_| "must be a socket address such as 127.0.0.1:9100")?;
+        if addr.ip().is_loopback() {
+            Ok(addr)
+        } else {
+            Err("must be a loopback address such as 127.0.0.1:9100")
+        }
+    });
+    match addr {
+        Some(addr) if scan.problems.is_empty() => Ok(addr),
+        _ => Err(ConfigError {
+            problems: scan.problems,
+        }),
+    }
+}
+
+/// `METRICS_LISTEN_ADDR` from the process environment.
+pub fn metrics_listen_addr_from_env() -> Result<SocketAddr, ConfigError> {
+    metrics_listen_addr(|var| std::env::var(var).ok())
+}
+
+/// `TRUSTED_PROXY_ADDRS` read through `get`: the comma-separated source ranges of the reverse proxy whose
+/// `X-Forwarded-For` the app reads ([`crate::api::client_addr`]). Unset or empty means no proxy is trusted, so the
+/// socket peer is the key.
+pub fn trusted_proxy_addrs(get: impl Fn(&str) -> Option<String>) -> Result<Vec<Cidr>, ConfigError> {
+    let mut scan = Scan {
+        get,
+        problems: Vec::new(),
+    };
+    let ranges = scan.optional("TRUSTED_PROXY_ADDRS", Vec::new(), |v| {
+        v.split(',')
+            .map(str::trim)
+            .filter(|range| !range.is_empty())
+            .map(Cidr::parse)
+            .collect::<Result<Vec<Cidr>, &'static str>>()
+    });
+    match ranges {
+        Some(ranges) if scan.problems.is_empty() => Ok(ranges),
+        _ => Err(ConfigError {
+            problems: scan.problems,
+        }),
+    }
+}
+
+/// `TRUSTED_PROXY_ADDRS` from the process environment.
+pub fn trusted_proxy_addrs_from_env() -> Result<Vec<Cidr>, ConfigError> {
+    trusted_proxy_addrs(|var| std::env::var(var).ok())
 }
 
 const PLACEHOLDER: ProblemKind = ProblemKind::Invalid(
@@ -1002,6 +1070,115 @@ mod tests {
             ));
         }
 
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    /// `METRICS_LISTEN_ADDR`: unset is the loopback default, a loopback address is taken, anything else - a
+    /// malformed value or an address others can reach - is one `Invalid` problem naming the variable.
+    #[test]
+    fn config_metrics_listen_addr_is_loopback_only() {
+        let mut failures = Vec::new();
+        let unset: BTreeMap<String, String> = BTreeMap::new();
+        match metrics_listen_addr(|k| unset.get(k).cloned()) {
+            Ok(addr) if addr == DEFAULT_METRICS_LISTEN_ADDR && addr.ip().is_loopback() => {}
+            other => failures.push(format!(
+                "unset: expected {DEFAULT_METRICS_LISTEN_ADDR}, got {other:?}"
+            )),
+        }
+        for (value, want) in [
+            ("127.0.0.1:9101", SocketAddr::from(([127, 0, 0, 1], 9101))),
+            ("[::1]:9102", "[::1]:9102".parse().unwrap()),
+        ] {
+            let map = BTreeMap::from([("METRICS_LISTEN_ADDR".to_owned(), value.to_owned())]);
+            match metrics_listen_addr(|k| map.get(k).cloned()) {
+                Ok(addr) if addr == want => {}
+                other => failures.push(format!("{value}: expected {want}, got {other:?}")),
+            }
+        }
+        for value in ["0.0.0.0:9100", "192.168.1.10:9100", "nope", "[::]:9100"] {
+            let map = BTreeMap::from([("METRICS_LISTEN_ADDR".to_owned(), value.to_owned())]);
+            match metrics_listen_addr(|k| map.get(k).cloned()) {
+                Err(e) => {
+                    let one = e.problems.len() == 1
+                        && e.problems[0].var == "METRICS_LISTEN_ADDR"
+                        && matches!(e.problems[0].kind, ProblemKind::Invalid(_));
+                    if !one {
+                        failures.push(format!("{value}: expected one Invalid problem, got {e:?}"));
+                    }
+                    if e.to_string().contains(value) {
+                        failures.push(format!("{value}: the error echoes the value"));
+                    }
+                }
+                Ok(addr) => failures.push(format!("{value}: expected a problem, got {addr}")),
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    /// `TRUSTED_PROXY_ADDRS`: unset or empty is no trusted proxy, the ranges parse and contain their own network,
+    /// and a malformed range is one `Invalid` problem naming the variable.
+    #[test]
+    fn config_trusted_proxy_addrs_parse_ranges() {
+        let mut failures = Vec::new();
+        for value in [None, Some("")] {
+            let map: BTreeMap<String, String> = value
+                .map(|v| BTreeMap::from([("TRUSTED_PROXY_ADDRS".to_owned(), v.to_owned())]))
+                .unwrap_or_default();
+            match trusted_proxy_addrs(|k| map.get(k).cloned()) {
+                Ok(ranges) if ranges.is_empty() => {}
+                other => failures.push(format!("{value:?}: expected no range, got {other:?}")),
+            }
+        }
+        let map = BTreeMap::from([(
+            "TRUSTED_PROXY_ADDRS".to_owned(),
+            "127.0.0.1/32, 10.0.0.0/8 ,::1/128".to_owned(),
+        )]);
+        match trusted_proxy_addrs(|k| map.get(k).cloned()) {
+            Ok(ranges) => {
+                let cases = [
+                    ("127.0.0.1", true),
+                    ("127.0.0.2", false),
+                    ("10.1.2.3", true),
+                    ("11.1.2.3", false),
+                    ("::1", true),
+                    ("::2", false),
+                ];
+                if ranges.len() != 3 {
+                    failures.push(format!("expected three ranges, got {}", ranges.len()));
+                }
+                for (ip, want) in cases {
+                    let got = ranges.iter().any(|r| r.contains(ip.parse().unwrap()));
+                    if got != want {
+                        failures.push(format!("{ip}: expected contains {want}, got {got}"));
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("expected three ranges, got {e}")),
+        }
+        for value in ["127.0.0.1", "127.0.0.1/33", "not-a-range", "127.0.0.1/x"] {
+            let map = BTreeMap::from([("TRUSTED_PROXY_ADDRS".to_owned(), value.to_owned())]);
+            match trusted_proxy_addrs(|k| map.get(k).cloned()) {
+                Err(e) => {
+                    let one = e.problems.len() == 1
+                        && e.problems[0].var == "TRUSTED_PROXY_ADDRS"
+                        && matches!(e.problems[0].kind, ProblemKind::Invalid(_));
+                    if !one {
+                        failures.push(format!("{value}: expected one Invalid problem, got {e:?}"));
+                    }
+                }
+                Ok(ranges) => failures.push(format!("{value}: expected a problem, got {ranges:?}")),
+            }
+        }
         assert!(
             failures.is_empty(),
             "{} failures:\n{}",
