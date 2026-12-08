@@ -14,11 +14,11 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import sharp from 'sharp';
 
 import { t } from '../src/i18n/index.ts';
-import { camFraming, overscan, restFraming, zoomRange } from '../src/scene/shot-view.ts';
+import { camFraming, chapterRigs, overscan, restFraming, zoomRange } from '../src/scene/shot-view.ts';
 import { decodeAssetCatalog, decodeAssetManifest } from '../src/story/catalog.ts';
 import type { AssetManifest, HalfFile, ImageEntry } from '../src/story/catalog.ts';
 import { decodeLook, decodeShotRigs, stepWindow } from '../src/story/shots.ts';
-import type { Box, LookIndex, Member, ShotRig } from '../src/story/shots.ts';
+import type { AmbientRig, Box, LookIndex, Member, ShotRig } from '../src/story/shots.ts';
 import type { AssetId, BgId, CamState, CharId, ExprId } from '../src/story/staging.ts';
 import {
   ANSWER_SETTLE_MS,
@@ -26,6 +26,7 @@ import {
   atRest,
   debugStats,
   devToken,
+  enterBeacon,
   enterManor,
   expect,
   grantChapter,
@@ -69,6 +70,13 @@ const UID_CUE = 1211;
 const UID_WIDE = 1212;
 const UID_CHOICE = 1213;
 const UID_ROOM_EVENT = 1214;
+/** Fresh dev user of the shot chapter's ambient (lane SH11, cut §1.9): the chapterRigs flip. */
+const UID_AMBIENT = 1215;
+/** The tide's lighthouse shot (`# scene: lighthouse`, story/ch3/main.ink) and the first line that shows it. */
+const LIGHTHOUSE = 'lighthouse' as BgId;
+const LIGHTHOUSE_LINE = 'ch3.lighthouse.l001';
+/** Between two rounds of samples in the flicker member's box: its noise lattice turns every 500 ms (hz 2). */
+const FLICKER_GAP_MS = 1_500;
 const CLOSE_UP = 'lamp_keeper_cu' as BgId; // a shot id of story/shots.json
 const KEEPER = 'keeper' as CharId; // a cast id of story/cast.json
 const SMILE = 'smile' as ExprId; // an expression of assets/catalog.json
@@ -108,6 +116,10 @@ type WindowScene = {
   /** Cue tweens started since the executor was made (cumulative) and the distinct target keys requested since then (lane SH10). */
   cueTweens?: number;
   cueTargets?: readonly string[];
+  /** The motion kit's state and the loop's sources and stepped frames (controller.ts SceneStats, lanes SH7 and SH9). */
+  motion?: 'pending' | 'ready' | 'failed';
+  ambientSources?: number;
+  ambientFrames?: number;
 };
 
 /** `__novelDebug.stats().scene` with its window fields. */
@@ -1355,4 +1367,183 @@ test('shots: an exchange inside a room event never waits', async ({ page }) => {
   expect(f003, 'the last cut (f003) after its tap, in ms').toBeLessThanOrEqual(300);
   expect(back, 'the return to the hall after its tap, in ms').toBeLessThanOrEqual(300);
   expect(after, 'the study is resident again after the return').toContain('room:study');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lane SH11's C3 (cut §1.9; RULINGS 215 (d), 217 (c)): ch3 casts the keeper in `lighthouse`, so `chapterRigs` is no
+// longer null for the chapter and the lamp's ambient runs on the shot path. The discriminator is the pixel inside the
+// flicker member's box, read from the BUILT rig; `ambientSources` is only a witness of release.
+
+/** `__novelDebug` with SH7's animation switch (app/game.ts DebugHook), as animation.spec.ts types it. */
+type AnimationWindow = { __novelDebug?: { setAnimation(mode: 'live' | 'frozen'): void } };
+
+/** ch3's free manifest as the build under test writes it (the public story-gen manifest). */
+function ch3Manifest(): AssetManifest {
+  const m = decodeAssetManifest(JSON.parse(readFileSync(path.join(CLIENT_DIR, 'src', 'story-gen', 'free', 'ch3.assets.json'), 'utf8')));
+  if (!m.ok) {
+    throw new Error(`fixture shape absent: ch3's assets.json does not decode: ${JSON.stringify(m.error)}`);
+  }
+  return m.value;
+}
+
+/** The lighthouse shot's flicker member and the rig it sits in, read from the build under test. */
+function lighthouseFlicker(): { rig: ShotRig; member: Member } {
+  const manifest = ch3Manifest();
+  const rigs = decodeShotRigs(manifest.shots);
+  const rig = rigs.ok ? rigs.value.get(LIGHTHOUSE) : undefined;
+  const flicker = rig?.ambient.find((a): a is Extract<AmbientRig, { readonly kind: 'flicker' }> => a.kind === 'flicker');
+  if (rig === undefined || flicker === undefined) {
+    throw new Error(`fixture shape absent: ch3's manifest has no rig ${LIGHTHOUSE} with a flicker member`);
+  }
+  // W2: the flip itself - a chapter with a cast rig is not legacy, so the executor draws its ambient on the shot path.
+  expect(chapterRigs(manifest), 'ch3 is a shot chapter: chapterRigs is not null').not.toBeNull();
+  if (manifest.assets[flicker.member.file]?.kind !== 'image') {
+    throw new Error(`fixture shape absent: ch3's manifest has no image ${flicker.member.file}`);
+  }
+  return { rig, member: flicker.member };
+}
+
+/** Every box a cast member draws on the plate, so the occlusion check can name the one that would cover the flicker. */
+function castMembers(rig: ShotRig): Member[] {
+  return rig.cast.flatMap((c) => [
+    ...c.hair.map((h) => h.member),
+    ...(c.figure === null ? [] : [c.figure]),
+    ...(c.face === null
+      ? []
+      : Object.values(c.face.exprs).flatMap((e) => [
+          ...(e.layer === null ? [] : [e.layer]),
+          e.motion.blink.half,
+          e.motion.blink.closed,
+          e.motion.accent,
+          ...e.motion.talk,
+          ...(e.motion.joint === undefined ? [] : [e.motion.joint.half, e.motion.joint.closed]),
+        ])),
+  ]);
+}
+
+const overlapsBox = (a: Box, b: Box): boolean => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+
+/** A member's plate box on the stage at the shot's rest framing (the shot path: the chapter has rigs). */
+function memberStageBox(rig: ShotRig, at: Box, stage: { readonly w: number; readonly h: number }): { x: number; y: number; w: number; h: number } {
+  const f = restFraming(rig, stage, 1, false);
+  return { x: f.x + at[0] * f.k, y: f.y + at[1] * f.k, w: at[2] * f.k, h: at[3] * f.k };
+}
+
+/**
+ * Points inside `box` that the page shows: the box clipped to the canvas, minus what the quick bar's buttons and the
+ * dialogue paint over. Both are DOM above the canvas, so a sample under one reads the overlay and never the stage.
+ */
+async function shownPoints(page: Page, box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number }): Promise<Array<[number, number]>> {
+  const canvas = await page.locator('canvas').boundingBox();
+  if (canvas === null) {
+    throw new Error('no canvas on the page');
+  }
+  const left = Math.max(box.x, 0);
+  const right = Math.min(box.x + box.w, canvas.width);
+  const top = Math.max(box.y, 0);
+  const bottom = Math.min(box.y + box.h, canvas.height);
+  const painted: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const overlay of [...(await page.locator('nav.quick button').all()), ...(await page.locator('.dialogue').all())]) {
+    const r = await overlay.boundingBox();
+    if (r !== null) {
+      painted.push({ x: r.x - canvas.x, y: r.y - canvas.y, w: r.width, h: r.height });
+    }
+  }
+  const clear = (x: number, y: number): boolean => painted.every((r) => x < r.x - 2 || x >= r.x + r.w + 2 || y < r.y - 2 || y >= r.y + r.h + 2);
+  const points: Array<[number, number]> = [];
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      const x = Math.round(left + ((col + 0.5) / 3) * (right - left));
+      const y = Math.round(top + ((row + 0.5) / 3) * (bottom - top));
+      if (clear(x, y)) {
+        points.push([x, y]);
+      }
+    }
+  }
+  if (right - left < 4 || bottom - top < 4 || points.length < 4) {
+    throw new Error(`fixture shape absent: ${points.length} points of the member's box ${JSON.stringify(box)} show on a ${canvas.width}x${canvas.height} stage`);
+  }
+  return points;
+}
+
+/** Waits `ms` in the page (its own clock, as the scene's loop runs on it). */
+function pause(page: Page, ms: number): Promise<void> {
+  return page.evaluate((d) => new Promise<void>((resolve) => setTimeout(resolve, d)), ms);
+}
+
+const sameColour = (a: Rgba, b: Rgba): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+/** The loop's sources once two reads at rest agree: a room's own registration, settled. */
+async function settledSources(page: Page, message: string): Promise<number> {
+  let last = -1;
+  await expect
+    .poll(
+      async () => {
+        await atRest(page);
+        const now = (await windowScene(page)).ambientSources ?? 0;
+        const same = now === last;
+        last = now;
+        return same;
+      },
+      { timeout: LINE_MS, message },
+    )
+    .toBe(true);
+  return last;
+}
+
+test("shots: a shot chapter's ambient registers, steps and leaves with its shot", async ({ page }) => {
+  test.setTimeout(300_000);
+  const { rig, member } = lighthouseFlicker();
+  // The occlusion check of §1.9: a cast member drawn over the flicker member's box would hide the lamp, and SH9's own
+  // test (which SH11 may not edit) samples the same box.
+  const covering = castMembers(rig).filter((m) => overlapsBox(m.at, member.at));
+  expect(covering.map((m) => `${m.file} at ${m.at.join(',')}`), "no cast member covers the flicker member's box").toEqual([]);
+
+  await launch(page, UID_AMBIENT);
+  await play(page, 'stories.start', 'tide');
+  await page.evaluate(() => (window as unknown as AnimationWindow).__novelDebug?.setAnimation('live'));
+  await expect.poll(async () => (await windowScene(page)).motion, { timeout: LINE_MS, message: 'the motion kit ready on the shore' }).toBe('ready');
+  const shore = (await windowScene(page)).ambientSources ?? 0;
+
+  await reachLine(page, LIGHTHOUSE_LINE, { 'ch3.shore.c001': 1 });
+  await atRest(page);
+  await expect
+    .poll(async () => (await windowScene(page)).ambientSources ?? 0, { timeout: LINE_MS, message: 'the ambient registered on the lighthouse shot' })
+    .toBeGreaterThan(shore);
+  const up = (await windowScene(page)).ambientSources ?? 0;
+
+  // The discriminator: pixels inside the flicker member's own box, at the shot's rest framing, change between rounds.
+  await expect.poll(async () => (await windowScene(page)).previews, { timeout: LINE_MS, message: 'no preview left to sharpen' }).toBe(0);
+  await atRest(page);
+  const canvas = await page.locator('canvas').boundingBox();
+  if (canvas === null) {
+    throw new Error('no canvas on the page');
+  }
+  const box = memberStageBox(rig, member.at, { w: canvas.width, h: canvas.height });
+  const points = await shownPoints(page, box);
+  const rounds: Rgba[][] = [];
+  for (let round = 0; round < 3; round += 1) {
+    if (round > 0) {
+      await pause(page, FLICKER_GAP_MS);
+    }
+    const now = await canvasShot(page);
+    rounds.push(points.map(([x, y]) => now.at(x, y)));
+  }
+  const moved = rounds.some((now, k) => k > 0 && now.some((c, i) => !sameColour(c, (rounds[k - 1] ?? [])[i] ?? c)));
+  console.log(
+    `shots ambient: sources ${shore} on the shore -> ${up} at ${LIGHTHOUSE_LINE}; ${points.length} points in the flicker member's box ` +
+      `${JSON.stringify(box)} on a ${canvas.width}x${canvas.height} stage, ${rounds.length} rounds ${FLICKER_GAP_MS} ms apart; moved ${moved}`,
+  );
+  expect(moved, "a pixel inside the flicker member's box changed between two rounds").toBe(true);
+
+  // The release witness, never the gate: the destination's own count is the same on a second arrival with the shot
+  // staged and left in between.
+  await enterBeacon(page);
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  const gone = await settledSources(page, 'the ambient sources after the shot left');
+  await walk(page, 'fog_gallery', 'to_tower', 'tower', 'to_gallery', 'ch3');
+  await walk(page, 'tower', 'to_gallery', 'fog_gallery', 'to_fog', 'ch3');
+  const again = await settledSources(page, 'the ambient sources on a second arrival in the fog gallery');
+  console.log(`shots ambient: the fog gallery's own sources ${gone} on the first arrival -> ${again} on the second`);
+  expect(again, 'the fog gallery registers the same sources on a second arrival').toBe(gone);
 });

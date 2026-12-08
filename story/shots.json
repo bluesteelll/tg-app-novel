@@ -39,6 +39,10 @@
     {
       "id": "lamp_room",
       "light": null
+    },
+    {
+      "id": "fog_gallery",
+      "light": null
     }
   ],
   "shots": [
@@ -190,6 +194,30 @@
           "rest": "neutral"
         }
       ]
+    },
+    {
+      "id": "shore",
+      "loc": "shore",
+      "frame": "wide",
+      "cast": []
+    },
+    {
+      "id": "lighthouse",
+      "loc": "lighthouse",
+      "frame": "room",
+      "cast": [
+        {
+          "char": "keeper",
+          "view": "face",
+          "rest": "worried"
+        }
+      ]
+    },
+    {
+      "id": "fog_gallery",
+      "loc": "fog_gallery",
+      "frame": "room",
+      "cast": []
     }
   ]
 }
