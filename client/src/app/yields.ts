@@ -24,17 +24,17 @@ import type { ChunkError } from '../puzzles/registry.ts';
 import type { PuzzleTypes } from '../puzzles/rules/index.ts';
 import type { HintPort } from '../puzzles/session.ts';
 import type { SceneController } from '../scene/controller.ts';
-import type { VisualCommand } from '../scene/executor.ts';
+import type { LabelPlacement, LabelsCommand, VisualCommand } from '../scene/executor.ts';
 import type { StatsReporter } from '../stats/reporter.ts';
 import type { LoadedChapter, Result } from '../story/catalog.ts';
 import type { RunnerError, StoryRunner } from '../story/runner.ts';
-import type { BgId, ChapterId, PuzzleLocalId, SectionId, StagingSnapshot, YieldCommand } from '../story/staging.ts';
+import type { BgId, ChapterId, PropPlacement, PuzzleLocalId, SectionId, StagingSnapshot, YieldCommand } from '../story/staging.ts';
 import type { TelegramClient } from '../telegram/index.ts';
 import type { ExploreLayerActions, ExploreLayerProps, ExploreViewStore } from '../ui/explore-view.svelte.ts';
 import type { PuzzleHostCallbacks, PuzzleHostProps, PuzzleView } from '../ui/puzzle-view.svelte.ts';
 import type { Screens, ScreensView } from '../ui/screens.ts';
 import type { CueStageProps, ViewModel } from '../ui/state.svelte.ts';
-import type { WorldText } from '../world/types.ts';
+import type { RoomId, WorldPublic, WorldText } from '../world/types.ts';
 import type { ShownText } from '../world/values.ts';
 import type { ValuesChange } from './values.ts';
 import { createHeldOf, createValues } from './values.ts';
@@ -266,13 +266,15 @@ export function createYields(h: YieldsHost): Yields {
   /** What was called before the runtime existed, replayed in order when it lands. */
   let queue: Array<(r: RuntimeYields) => void> = [];
   let dead = false;
+  /** The world the facade answers with: the runtime's once its chunk has landed, the mirror until then. */
+  const world = (): WorldState => runtime?.world() ?? mirror;
 
   // The per-player values store (per-player §5.2): one per session, owned here; `left` is a paywall's chapter off screen.
   let left = false;
   const heldOf = createHeldOf();
   const values = createValues({
     api: h.api,
-    world: () => runtime?.world() ?? mirror,
+    world,
     playing: () => runtime?.playing() ?? null,
     chapter: () => {
       const ch = h.chapter();
@@ -346,6 +348,111 @@ export function createYields(h: YieldsHost): Yields {
     return out;
   };
 
+  // The room's labels (GM6d2, per-player §6.2): the scene draws them, so every batch that leaves a labelled room on
+  // stage carries that room's set, and a rendered value change re-sends it.
+
+  /**
+   * The room of the current section whose bg is `bg`: the current room when its bg is `bg`, else the first such room
+   * in declaration order - the runtime's own rule (`yield-runtime.ts` `roomFor`), over the world's own sections so no
+   * room index is imported into the engine closure.
+   */
+  const roomOnBg = (w: WorldPublic | null, bg: BgId): RoomId | null => {
+    const at = world();
+    const rooms = w === null || at.section === null ? null : (w.sections[at.section]?.rooms ?? null);
+    if (rooms === null) {
+      return null;
+    }
+    const ids = Object.keys(rooms).filter((id) => rooms[id as RoomId]?.bg === bg);
+    const room = ids.find((id) => id === at.room) ?? ids[0];
+    return room === undefined ? null : (room as RoomId);
+  };
+
+  /**
+   * The room's labels as the scene draws them: the line in the UI language through the facade's own `render`, so a
+   * pending per-player value masks and shimmers (`masked`) and a `still` one does not.
+   */
+  const placementsOf = (room: RoomId): readonly LabelPlacement[] => {
+    const w = h.chapter()?.world ?? null;
+    const sources = w === null ? [] : (w.mods.labels.rooms[room] ?? []);
+    return sources.map((s) => {
+      const out = render(h.text(s.text), null);
+      return {
+        id: s.id,
+        on: s.on,
+        rect: s.rect,
+        text: out.text,
+        masked: out.runs?.some((r) => r.kind === 'value' && r.state === 'pending') === true,
+        style: s.style,
+      };
+    });
+  };
+
+  /** A label on the bg always travels; one on an anchor only while that anchor is on stage. */
+  const anchored = (labels: readonly LabelPlacement[], props: readonly PropPlacement[]): readonly LabelPlacement[] => {
+    const at = new Set<string>(props.flatMap((p) => (p.at === undefined ? [] : [p.at])));
+    return labels.filter((l) => l.on === 'bg' || at.has(l.on));
+  };
+
+  /**
+   * The labels command a runtime batch carries (seam B): none for a batch that cuts away (a cg), none when no room of
+   * the section has the bg the batch leaves on stage, none when the batch already carries that room's labels, none
+   * when the room has no label the batch's props - with the stage's - anchor.
+   */
+  const labelsFor = (visual: readonly VisualCommand[]): LabelsCommand | null => {
+    if (visual.some((c) => c.kind === 'cg' && c.cg !== null)) {
+      return null;
+    }
+    const cut = visual.findLast((c): c is Extract<VisualCommand, { kind: 'bg' | 'scene' }> => c.kind === 'bg' || c.kind === 'scene');
+    const bg = cut !== undefined ? cut.bg : h.scene.snapshot().bg;
+    const room = bg === null ? null : roomOnBg(h.chapter()?.world ?? null, bg);
+    if (bg === null || room === null || visual.some((c) => c.kind === 'labels' && c.room === room)) {
+      return null;
+    }
+    const props = [...visual.flatMap((c) => (c.kind === 'props' ? c.props : [])), ...h.scene.snapshot().props];
+    const labels = anchored(placementsOf(room), props);
+    return labels.length === 0 ? null : { kind: 'labels', room, bg, labels };
+  };
+
+  /**
+   * The rooms whose labels a rendered value change made stale; one job, queued behind the batch in flight, re-sends
+   * them - rendered when it runs, so the newest value is the one that reaches the art.
+   */
+  const labelsDue = new Set<RoomId>();
+  let labelsQueued = false;
+  const runLabels = async (): Promise<void> => {
+    labelsQueued = false;
+    if (dead) {
+      return;
+    }
+    const due = [...labelsDue];
+    labelsDue.clear();
+    const w = h.chapter()?.world ?? null;
+    const at = world();
+    const rooms = w === null || at.section === null ? null : (w.sections[at.section]?.rooms ?? null);
+    for (const room of due) {
+      const bg = rooms?.[room]?.bg ?? null;
+      const stage = h.scene.snapshot();
+      if (bg === null || stage.bg !== bg) {
+        continue; // a cut-away, or another room on the stage: this room's labels are not on screen
+      }
+      const labels = anchored(placementsOf(room), stage.props);
+      if (labels.length > 0) {
+        await heldBy(h, () => {})([{ kind: 'labels', room, bg, labels }], [], { box: null });
+      }
+    }
+  };
+  values.onChange((c) => {
+    const room = world().room;
+    if (c.shown.length === 0 || room === null) {
+      return;
+    }
+    labelsDue.add(room);
+    if (!labelsQueued) {
+      labelsQueued = true;
+      void h.queue(runLabels);
+    }
+  });
+
   /**
    * The explore chunk the runtime gets (GM6c4 C1): its `create` injects the facade's `render` as the controller's
    * `shownText`, so a document paragraph and an item description show per-player values and a value change
@@ -417,7 +524,11 @@ export function createYields(h: YieldsHost): Yields {
     },
     // The batch member stays behind its one site: `heldBy`'s `held` reads the caller's own at call time, and the hold
     // here is a cue pair nobody hears, with `started` run from `h.apply`'s own `started`.
-    apply: (visual, audio, started) => heldBy(h, () => {})(visual, audio, { box: null, atStart: started }),
+    apply: (visual, audio, started) => {
+      // Seam B (GM6d2): a runtime batch that leaves a labelled room on stage carries that room's labels.
+      const labels = labelsFor(visual);
+      return heldBy(h, () => {})(labels === null ? visual : [...visual, labels], audio, { box: null, atStart: started });
+    },
     get bgm() {
       return h.bgm;
     },
@@ -560,8 +671,21 @@ export function createYields(h: YieldsHost): Yields {
       request();
       call((r) => r.lineShown());
     },
-    world: () => runtime?.world() ?? mirror,
-    roomFor: (bg) => runtime?.roomFor(bg) ?? null,
+    world,
+    roomFor: (bg) => {
+      const cmds = runtime?.roomFor(bg) ?? null;
+      if (cmds === null) {
+        return null;
+      }
+      // Seam A (GM6d2): the story-cut path takes the room's whole set; the executor holds an anchored label until its
+      // anchor is on stage. Never an empty command: a room without labels answers the runtime's own commands.
+      const room = roomOnBg(h.chapter()?.world ?? null, bg);
+      if (room === null) {
+        return cmds;
+      }
+      const labels = placementsOf(room);
+      return labels.length === 0 ? cmds : [...cmds, { kind: 'labels', room, bg, labels }];
+    },
     restore(next, reset, at) {
       if (runtime !== null) {
         runtime.restore(next, reset, at);

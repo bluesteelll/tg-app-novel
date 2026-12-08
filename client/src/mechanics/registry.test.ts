@@ -365,6 +365,7 @@ test('mechanics: the data registry loads from any module first', async () => {
     flags: typeof import('./data/flags.ts'),
     devices: typeof import('./data/devices.ts'),
     carry: typeof import('./data/carry.ts'),
+    labels: typeof import('./data/labels.ts'),
   ): void => {
     expect(index.MECHANIC_DATA).toStrictEqual([
       core.core,
@@ -426,6 +427,14 @@ test('mechanics: the data registry loads from any module first', async () => {
         encode: carry.encodeCarry,
         normalize: carry.normalizeCarry,
       },
+      {
+        id: 'labels',
+        rules: 'none',
+        owns: { room: ['labels'], facts: [] },
+        decode: labels.decodeLabels,
+        encode: labels.encodeLabels,
+        normalize: labels.normalizeLabels,
+      },
     ]);
   };
   const firsts = [
@@ -439,6 +448,7 @@ test('mechanics: the data registry loads from any module first', async () => {
     () => import('./data/flags.ts'),
     () => import('./data/devices.ts'),
     () => import('./data/carry.ts'),
+    () => import('./data/labels.ts'),
   ];
   for (const first of firsts) {
     vi.resetModules();
@@ -453,6 +463,7 @@ test('mechanics: the data registry loads from any module first', async () => {
       await import('./data/flags.ts'),
       await import('./data/devices.ts'),
       await import('./data/carry.ts'),
+      await import('./data/labels.ts'),
     );
     const decoded = (await import('../world/decode.ts')).decodeWorldSource(useSource());
     expect(decoded.ok ? decoded.value.mods.use.uses[k('hall.box')]?.[0]?.when : decoded.error).toEqual({ all: [{ held: 'lens' }, { not: { open: 'hall.box' } }] });
