@@ -17,6 +17,7 @@ mod common;
 mod content;
 mod dto_samples;
 mod economy;
+mod erase;
 mod gifts;
 mod legal;
 mod payments;
