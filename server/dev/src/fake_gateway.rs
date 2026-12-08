@@ -18,7 +18,7 @@ use server::error::ApiError;
 use server::ids::{ChargeId, UserId};
 use server::telegram::gateway::{
     BotGateway, BoxFut, GatewayError, InvoiceSpec, OutMessage, PreparedMessage, PreparedShare,
-    SetupSpec,
+    SetupSpec, StarTransaction,
 };
 
 /// The slug prefix of a dev invoice: the link is `https://t.me/$dev-<payload>`, its slug `dev-<payload>`.
@@ -158,6 +158,16 @@ impl BotGateway for FakeBotGateway {
 
     fn bot_username(&self) -> BoxFut<'_, Result<String, GatewayError>> {
         Box::pin(async { Ok(BOT_USERNAME.to_owned()) })
+    }
+
+    /// An empty page: the reconciliation is spawned by `server serve`'s `run` only, and `server-dev` never calls it
+    /// (S-R5e), so nothing here ever walks a list.
+    fn star_transactions(
+        &self,
+        _offset: u32,
+        _limit: u32,
+    ) -> BoxFut<'_, Result<Vec<StarTransaction>, GatewayError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 

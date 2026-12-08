@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use server::api::static_files::{self, StaticDir};
 use server::config::{Config, TelegramEnv};
 use server::telegram::gateway::FrankensteinGateway;
-use server::telegram::{payments, setup, texts};
+use server::telegram::{payments, reconcile, setup, texts};
 use server::{AppState, db};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
@@ -141,19 +141,22 @@ async fn serve() -> ExitCode {
     }
 }
 
-/// Serves `state` on `listen_addr` until Ctrl+C, with the automatic refund sweep (owner Q9) beside it: the sweep is
-/// spawned once the listener is bound and stopped (aborted, then awaited) when serving ends, before `serve` closes
-/// the pool. An abort lands at one of the sweep's `.await`s; an attempt cut after its claim is retried after its lease.
+/// Serves `state` on `listen_addr` until Ctrl+C, with the automatic refund sweep (owner Q9) and the Stars
+/// reconciliation (R5) beside it: both are spawned once the listener is bound and stopped (aborted, then awaited)
+/// when serving ends, before `serve` closes the pool. An abort lands at one of their `.await`s; an attempt cut after
+/// its claim is retried after its lease, and a reconciliation run cut mid-walk stores no position.
 async fn run(
     listen_addr: std::net::SocketAddr,
     state: AppState,
     static_dir: Option<&StaticDir>,
 ) -> std::io::Result<()> {
     let sweep_state = state.clone();
+    let reconciliation_state = state.clone();
     let app = server::app(state, static_dir);
     let listener = TcpListener::bind(listen_addr).await?;
     info!(addr = %listener.local_addr()?, "listening");
     let sweep = tokio::spawn(payments::run_auto_refund_sweep(sweep_state));
+    let reconciliation = tokio::spawn(reconcile::run_reconciliation(reconciliation_state));
     let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
@@ -162,6 +165,12 @@ async fn run(
         Ok(()) => {}
         Err(e) if e.is_cancelled() => {}
         Err(e) => error!("auto-refund sweep ended: {e}"),
+    }
+    reconciliation.abort();
+    match reconciliation.await {
+        Ok(()) => {}
+        Err(e) if e.is_cancelled() => {}
+        Err(e) => error!("stars reconciliation ended: {e}"),
     }
     served
 }

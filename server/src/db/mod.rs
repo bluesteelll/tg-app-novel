@@ -8,6 +8,7 @@ pub mod erase;
 pub mod orders;
 pub mod payments;
 pub mod puzzles;
+pub mod reconcile;
 pub mod saves;
 pub mod social;
 pub mod stats;
