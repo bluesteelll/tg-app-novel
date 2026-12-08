@@ -61,6 +61,7 @@ const RED_FIRST = {
   "bad-backup-destination-inside": "backup/destination",
   "bad-backup-destination-unguarded": "backup/destination",
   "bad-backup-unencrypted": "backup/encrypted",
+  "bad-backup-dump-into-destination": "backup/encrypted",
   "bad-backup-no-restore-check": "backup/restore-check",
   "bad-backup-kept-before-check": "backup/kept-after-check",
   "bad-runbook-single-instance": "runbook/single-instance",
@@ -509,7 +510,7 @@ function checkBackup(fixtureDir, add) {
   } else if (!/\$final|backup_dir/.test(encryptLine)) {
     add("backup/encrypted", "the encryption does not write into the destination: " + encryptLine);
   }
-  if (/\$final/.test(dumpLine)) {
+  if (/\$final|\$pending|backup_dir/.test(dumpLine)) {
     add("backup/encrypted", "pg_dump writes straight into the destination: the kept artifact must be the encrypted one");
   }
   if (!/\bshred\b|\brm\s+-f\b/.test(code)) {
@@ -540,14 +541,19 @@ function checkBackup(fixtureDir, add) {
   // backup/kept-after-check: the artifact reaches its final name only after the restore into
   // the scratch database succeeded, and an unverified one is removed, so a failed night leaves
   // no dump in the destination for the retention window.
-  const keptTarget = codeLines.find((line) => /(^|[\s"'/=(])(age|gpg)(\s|$)/.test(line)) || "";
-  if (/\$final\b/.test(keptTarget)) {
+  // Every age/gpg command line, not only the first one: an earlier preflight must never hide
+  // an encryption that writes the kept artifact straight to its final name.
+  const keepsFinal = codeLines.some(
+    (line) => /(^|[\s"'/=(])(age|gpg)(\s|$)/.test(line) && /\$final\b/.test(line),
+  );
+  if (keepsFinal) {
     add(
       "backup/kept-after-check",
       "the encryption writes the kept artifact straight to its final name ($final): it must reach that name only after the restore check",
     );
   }
-  const renameIndex = codeLines.findIndex((line) => /^mv\s/.test(line) && /\$final\b/.test(line));
+  // The rename must move the PENDING artifact: naming $final is not enough.
+  const renameIndex = codeLines.findIndex((line) => /^mv\s[^\n]*\$pending\b[^\n]*\$final\b/.test(line));
   const restoreIndex = codeLines.findIndex((line) => /pg_restore[^\n]*--dbname=/.test(line));
   if (renameIndex < 0) {
     add("backup/kept-after-check", "nothing renames a verified artifact into its final name ($final)");
