@@ -4,7 +4,8 @@ A visual novel shipped as a **Telegram Mini App** and monetized with **Telegram 
 load budget, correct payments, and paid content that never leaks.
 
 **Orchestrator: read [docs/WORKFLOW.md](docs/WORKFLOW.md) and `C:/tmp/novel-orch/RESUME.md` (the live
-checkpoint, rewritten at every stop) before launching lanes.**
+checkpoint, rewritten at every stop) before launching lanes. In Codex, follow
+[docs/CODEX-WORKFLOW.md](docs/CODEX-WORKFLOW.md) for role dispatch, worktrees, and handoffs.**
 
 ## Stack and layout
 
@@ -107,9 +108,10 @@ Defined in [.claude/agents/](.claude/agents/):
 | `doc-writer` | Internal docs and the story-authoring guide |
 | `narrative-designer` | Writes and edits ink content within the staging DSL |
 
-The main Claude in the chat is the **orchestrator**: it picks agents per task and runs the iteration loops.
-Agent files are registered at session start: in a session that created or changed them, launch lanes with
-`inlineRoles: true` (the agent reads its role file instead of `agentType`).
+The primary agent in the chat is the **orchestrator**. It delegates lane stages, preserves independent review
+and test arms, and verifies the reports before integration. Codex loads the role body through each agent's brief.
+Claude Code registers role files at session start and uses `inlineRoles: true` when they were created or changed
+during the session.
 
 **Model routing** (owner, 2026-11-16: less Opus, more Sonnet). Every thinking and checking role runs on **Opus**:
 architect, architecture-critic, developer, code-reviewer (triage included), results-analyst, project-analyst
