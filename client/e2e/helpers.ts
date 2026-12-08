@@ -20,6 +20,7 @@ import sharp from 'sharp';
 import type { PutSaveRequest } from '../src/api/generated/api.ts';
 import { EMPTY_WORLD_STATE } from '../src/explore/state.ts';
 import { t } from '../src/i18n/index.ts';
+import type { SceneController } from '../src/scene/controller.ts';
 import type { InkScalar } from '../src/story/catalog.ts';
 import { SAVE_FORMAT, encodeSave, type SaveBody } from '../src/story/save-codec.ts';
 import { EMPTY_SNAPSHOT, type ChapterId, type StoryVersion, type VarName } from '../src/story/staging.ts';
@@ -46,6 +47,7 @@ export type NovelDebug = {
   lineId(): string | null;
   forceContextLoss(): void;
   propRects(): ReadonlyArray<{ prop: string; x: number; y: number; w: number; h: number }>;
+  labels(): ReturnType<SceneController['debugLabels']>;
 };
 
 /**
@@ -270,6 +272,14 @@ export async function debugStats(page: Page): Promise<DebugStats> {
     }
     return hook.stats();
   });
+}
+
+/**
+ * `__novelDebug.labels()`: the labels the stage draws now, each in page px with its node's world alpha and the box of
+ * the anchor it rides (app/game.ts's hook over `scene.debugLabels()`).
+ */
+export function labels(page: Page): Promise<ReturnType<SceneController['debugLabels']>> {
+  return page.evaluate(() => (window as unknown as E2eWindow).__novelDebug?.labels() ?? []);
 }
 
 /** The line the game shows (`vm.line`), or null: none, or the engine is not in yet. */
