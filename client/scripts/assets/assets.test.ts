@@ -21,7 +21,7 @@ import { placeholderHue } from '../story/shots/list.ts';
 import type { Shot } from '../story/shots/list.ts';
 import { parseShotFileId } from '../story/shots/usage.ts';
 import type { ShotNeed } from '../story/shots/usage.ts';
-import { SHARP_CODEC, decodeRaster, encodeAvif, encodeImage, encodeRaster, halfRgba } from './encode.ts';
+import { SHARP_CODEC, decodeRaster, encodeAvif, encodeImage, encodeRaster, halfRgba, imageFacts } from './encode.ts';
 import type { Codec, EncodedRaster } from './encode.ts';
 import { alphaProblems, decodeShotSource, extractShot } from './extract.ts';
 import { syntheticShot } from './fixtures/shot/synthetic.ts';
@@ -160,12 +160,112 @@ describe('catalog', () => {
       raw.bg = { cafe: { src } };
       expect(issues(decodeAssetCatalog(raw)), String(src)).toEqual([at('bg.cafe.src')]);
     }
-    // An unknown key beside src is reported; src is a bg's form only (another image namespace keeps its one form).
+    // An unknown key beside src is reported; a cg's own source is its own PNG (R1), so a shot directory is no cg's src.
     raw.bg = { cafe: { src: 'shot/cafe', hue: 30 } };
     expect(issues(decodeAssetCatalog(raw))).toEqual([at('bg.cafe.hue')]);
     const cg = rawCatalog();
+    cg.cg = { letter: { src: 'cg/letter.png' } };
+    const decoded = decodeAssetCatalog(cg);
+    expect(issues(decoded)).toEqual([]);
+    expect(decoded.ok && decoded.value.srcs).toEqual({ 'cg/letter': 'cg/letter.png' });
     cg.cg = { letter: { src: 'shot/letter' } };
-    expect(issues(decodeAssetCatalog(cg))).toEqual([at('cg.letter.src'), at('cg.letter.placeholder')]);
+    expect(issues(decodeAssetCatalog(cg))).toEqual([at('cg.letter.src')]);
+  });
+
+  test('catalog: a cg src form decodes', () => {
+    // R1: a cg is its placeholder or its own PNG under `assets/src/` (`src: "cg/<id>.png"`). A `src` entry is carried by
+    // the catalog's `srcs`, by asset id, so the cg record keeps holding placeholders only.
+    const raw = rawCatalog();
+    raw.cg = { letter: { src: 'cg/letter.png' }, photo: { placeholder: { hue: 50 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.cg).toEqual({ photo: { placeholder: { hue: 50 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'cg/letter': 'cg/letter.png' });
+    const cg = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.cg = { letter: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    // A src beside a placeholder is one issue; another id, a directory, a deeper path, a non-PNG, a non-string: refused
+    // at the entry's src, and only there.
+    expect(cg({ placeholder: { hue: 50 }, src: 'cg/letter.png' })).toEqual([at('cg.letter.src')]);
+    for (const src of ['cg/photo.png', 'cg/letter', 'cg/letter/plate.png', 'letter.png', 'shot/letter', 'cg/letter.webp', 7]) {
+      expect(cg({ src }), String(src)).toEqual([at('cg.letter.src')]);
+    }
+    expect(cg({ src: 'cg/letter.png', hue: 30 })).toEqual([at('cg.letter.hue')]);
+  });
+
+  test('catalog: a char expression src form decodes', () => {
+    // R1: a character expression is its placeholder or its own PNG (`src: "char/<char>/<expr>.png"`), carried by `srcs`.
+    const raw = rawCatalog();
+    raw.chars = { ally: { exprs: { neutral: { placeholder: { hue: 200 } }, smile: { src: 'char/ally/smile.png' } } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.chars).toEqual({ ally: { exprs: { neutral: { placeholder: { hue: 200 } } } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'char/ally/smile': 'char/ally/smile.png' });
+    const expr = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.chars = { ally: { exprs: { neutral: entry } } };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(expr({ placeholder: { hue: 200 }, src: 'char/ally/neutral.png' })).toEqual([at('chars.ally.exprs.neutral.src')]);
+    for (const src of ['char/ally/smile.png', 'char/bob/neutral.png', 'char/ally/neutral', 'neutral.png', 'char/ally/neutral/plate.png', 7]) {
+      expect(expr({ src }), String(src)).toEqual([at('chars.ally.exprs.neutral.src')]);
+    }
+    expect(expr({ src: 'char/ally/neutral.png', hue: 200 })).toEqual([at('chars.ally.exprs.neutral.hue')]);
+    // A character whose every expression is a source still decodes: the record holds no placeholder for it.
+    const all = rawCatalog();
+    all.chars = { ally: { exprs: { neutral: { src: 'char/ally/neutral.png' } } } };
+    const d = decodeAssetCatalog(all);
+    expect(issues(d)).toEqual([]);
+    expect(d.ok && d.value.chars).toEqual({ ally: { exprs: {} } });
+  });
+
+  test('catalog: a cover src form decodes', () => {
+    // R1: a cover is its placeholder or its own PNG (`src: "cover/<id>.png"`), carried by `srcs`; no assertion refused
+    // a cover src before this lane.
+    const raw = rawCatalog();
+    raw.cover = { manor: { src: 'cover/manor.png' }, tide: { placeholder: { hue: 15 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.cover).toEqual({ tide: { placeholder: { hue: 15 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'cover/manor': 'cover/manor.png' });
+    const cover = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.cover = { manor: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(cover({ placeholder: { hue: 15 }, src: 'cover/manor.png' })).toEqual([at('cover.manor.src')]);
+    for (const src of ['cover/tide.png', 'cover/manor', 'cover/manor/plate.png', 'manor.png', 'cover/manor.avif', 7]) {
+      expect(cover({ src }), String(src)).toEqual([at('cover.manor.src')]);
+    }
+    expect(cover({ src: 'cover/manor.png', hue: 15 })).toEqual([at('cover.manor.hue')]);
+  });
+
+  test('catalog: a still prop src form decodes', () => {
+    // R1: a still prop is its placeholder or its own PNG (`src: "prop/<id>.png"`), carried by `srcs`; a loop keeps its
+    // own `loop/<id>` directory form, and a `loop` beside a still src is refused.
+    const raw = rawCatalog();
+    raw.prop = { note: { src: 'prop/note.png' }, key: { placeholder: { hue: 120 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.prop).toEqual({ key: { placeholder: { hue: 120 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'prop/note': 'prop/note.png' });
+    const prop = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.prop = { note: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(prop({ placeholder: { hue: 120 }, src: 'prop/note.png' })).toEqual([at('prop.note.src')]);
+    for (const src of ['prop/key.png', 'prop/note', 'prop/note/plate.png', 'note.png', 'loop/note', 'prop/note.gif', 7]) {
+      expect(prop({ src }), String(src)).toEqual([at('prop.note.src')]);
+    }
+    expect(prop({ src: 'prop/note.png', hue: 120 })).toEqual([at('prop.note.hue')]);
+    expect(prop({ src: 'prop/note.png', loop: { placeholder: { hue: 20, frames: 6 }, fps: 8 } })).toEqual([at('prop.note.src')]);
+    // A loop prop's own form is untouched by this lane.
+    const loop = rawCatalog();
+    loop.prop = { fire: { loop: { src: 'loop/fire', fps: 8 } } };
+    expect(issues(decodeAssetCatalog(loop))).toEqual([]);
   });
 
   test('catalog: a loop prop decodes with its frames and fps', () => {
@@ -2605,6 +2705,113 @@ describe('assets', () => {
       }
     }
   }, 60_000);
+
+  test('assets: a src image of a cg, a char expression, a still prop and a cover is encoded in a temp root', async () => {
+    // R1: `assets/src/<asset id>.png` for a cg, a character expression, a still prop and a cover is encoded from px by
+    // the existing sharp path (its AVIF q searched against R6, RULINGS 267), and written into the manifest, the tier
+    // and the fingerprint files exactly as a placeholder is. The real encoders run here, on planted real PNGs.
+    const catalog = {
+      ...REPO_CATALOG,
+      cg: { letter: { src: 'cg/letter.png' } },
+      chars: { ally: { exprs: { neutral: { placeholder: { hue: 200 } }, smile: { src: 'char/ally/smile.png' } } } },
+      prop: { note: { src: 'prop/note.png' } },
+      cover: { manor: { src: 'cover/manor.png' } },
+    };
+    // ch1 (free) names the placeholder expression beside the src one (one canvas for both, MEMORY-PLAN 4.B), the src
+    // expression and the still prop; ch2 (paid) alone names the cg, so its files are gated and fingerprinted.
+    const usage = {
+      chapters: {
+        ch1: { assets: ['char/ally/neutral', 'char/ally/smile', 'prop/note'], knots: {} },
+        ch2: { assets: ['cg/letter'], knots: {} },
+      },
+    };
+    writeRepo(repo, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+    /** A src image's px: one flat colour, opaque everywhere (`feather` 0, a cover) or inside a feathered transparent margin. */
+    const srcPx = (w: number, h: number, rgb: readonly [number, number, number], feather: number): Raster => {
+      const data = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const d = Math.min(x, y, w - 1 - x, h - 1 - y);
+          const a = feather === 0 ? 1 : Math.max(0, Math.min(1, (d - feather) / feather));
+          data.set([rgb[0], rgb[1], rgb[2], Math.round(255 * a)], (y * w + x) * 4);
+        }
+      }
+      return { data, w, h };
+    };
+    const wanted: ReadonlyArray<readonly [AssetId, { readonly w: number; readonly h: number }, boolean]> = [
+      ['cg/letter' as AssetId, CANONICAL_SIZE.cg, true],
+      ['char/ally/smile' as AssetId, CANONICAL_SIZE.char, true],
+      ['prop/note' as AssetId, CANONICAL_SIZE.prop, true],
+      ['cover/manor' as AssetId, CANONICAL_SIZE.cover, false],
+    ];
+    const sources = new Map<AssetId, Raster>();
+    for (const [id, size, halfDue] of wanted) {
+      const px = srcPx(size.w, size.h, [200, 40, 90], halfDue ? 16 : 0);
+      sources.set(id, px);
+      plant(repo, `assets/src/${id}.png`, await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+    }
+    const r = await runTool(repo, { encodeImage, synthWav, encodeRaster });
+    expect(r.code, r.err.join('\n')).toBe(0);
+    // Every src image is an image entry at its source's size, in the manifest its tier puts it in (a cover in
+    // covers.json), with its half pair where the namespace asks for one - and never for a cover.
+    const ch1 = JSON.parse(readRel(repo, 'client/src/story-gen/free/ch1.assets.json')) as { assets: Record<string, RawEntry> };
+    const ch2 = JSON.parse(readRel(repo, 'server/content/chapters/ch2/assets.json')) as { assets: Record<string, RawEntry> };
+    const covers = JSON.parse(readRel(repo, 'client/src/story-gen/covers.json')) as { assets: Record<string, RawEntry> };
+    const entryOf: Record<string, RawEntry | undefined> = {
+      'cg/letter': ch2.assets['cg/letter'],
+      'char/ally/smile': ch1.assets['char/ally/smile'],
+      'prop/note': ch1.assets['prop/note'],
+      'cover/manor': covers.assets['cover/manor'],
+    };
+    const fileOf = (e: RawEntry | undefined, f: 'avif' | 'webp'): Uint8Array => {
+      const url = String((e?.[f] as { url?: unknown } | undefined)?.url);
+      const dir = url.startsWith('/api/assets/') ? join(repo, 'server', 'content', 'assets') : join(repo, 'client', 'public', 'assets');
+      return readFileSync(join(dir, url.slice(url.lastIndexOf('/') + 1)));
+    };
+    for (const [id, px] of sources) {
+      const entry = entryOf[id];
+      const halfDue = wanted.find(([w]) => w === id)?.[2] === true;
+      expect(entry?.['kind'], id).toBe('image');
+      expect([entry?.['w'], entry?.['h']], id).toEqual([px.w, px.h]);
+      const half = entry?.['half'] as RawEntry | undefined;
+      expect(half !== undefined, `${id}: half`).toBe(halfDue);
+      // The real codecs, each slot its own format: an AVIF in the .avif slot, a WebP in the .webp slot.
+      for (const [tier, e] of [['full', entry], ['half', half]] as const) {
+        if (e === undefined) {
+          continue;
+        }
+        expect((await imageFacts(fileOf(e, 'avif')))?.format, `${id} ${tier} avif`).toBe('avif');
+        expect((await imageFacts(fileOf(e, 'webp')))?.format, `${id} ${tier} webp`).toBe('webp');
+      }
+      // R6 on the shipped bytes, and the source's own px survive: nothing is painted over the art (RULING 241 (b):
+      // what a real plate shows is what ships, measured here on the planted PNG).
+      expect(alphaProblems(`${id} full avif`, await decodeRaster(fileOf(entry, 'avif')), px), id).toEqual([]);
+      const shipped = await decodeRaster(fileOf(entry, 'avif'));
+      const i = (Math.floor(px.h / 2) * px.w + Math.floor(px.w / 2)) * 4;
+      for (const k of [0, 1, 2] as const) {
+        expect(Math.abs((shipped.data[i + k] ?? 0) - (px.data[i + k] ?? 0)), `${id}: channel ${k}`).toBeLessThanOrEqual(12);
+      }
+    }
+    // The tier: the paid-only cg is gated and named in fingerprints.assets.json by the hash of the bytes written.
+    const fp = decodeAssetFingerprints(JSON.parse(readRel(repo, 'server/content/build/fingerprints.assets.json')));
+    const gated = fp.ok ? fp.value.files.filter((x) => x.asset === 'cg/letter') : [];
+    expect(gated.map((x) => x.name).sort()).toEqual(listDir(repo, 'server/content/assets').filter((n) => n.startsWith('cg-letter-')));
+    expect(gated.length).toBeGreaterThan(0);
+    const entry = entryOf['cg/letter'];
+    const byName = new Map<string, Uint8Array>();
+    for (const e of [entry, entry?.['half'] as RawEntry | undefined]) {
+      for (const f of ['avif', 'webp'] as const) {
+        const url = String((e?.[f] as { url?: unknown } | undefined)?.url);
+        byName.set(url.slice(url.lastIndexOf('/') + 1), fileOf(e, f));
+      }
+    }
+    for (const x of gated) {
+      const bytes = byName.get(x.name);
+      expect(bytes, x.name).toBeDefined();
+      expect(sha256Hex(bytes ?? new Uint8Array()), x.name).toBe(x.sha256);
+    }
+    expect(String((entry?.['avif'] as { url?: unknown } | undefined)?.url)).toMatch(/^\/api\/assets\/cg-letter-[0-9a-f]{8}\.avif$/);
+  }, 120_000);
 
   test('assets: a src loop frame over 512 x 512 is refused', async () => {
     // Shots §4.4 (cut rider R-b, the loop-frame carry): a src loop's frames are 0.png .. <n-1>.png, 1..12 of them, one
