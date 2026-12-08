@@ -503,7 +503,7 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
     }
   }
   // R1: a still image's `src` form (a cg, a character expression, a still prop, a cover): its own PNG under
-  // `assets/src/`, encoded from px like a `src` loop atlas (RULINGS 267: its AVIF q searched against R6), never trimmed
+  // `assets/src/`, encoded from px like a `src` loop atlas (its AVIF q searched against R6), never trimmed
   // or resized. Every problem is an input error, reported before anything is encoded.
   const srcRasters = new Map<AssetId, RasterJob>();
   for (const [id, src] of Object.entries(source?.srcs ?? {})) {

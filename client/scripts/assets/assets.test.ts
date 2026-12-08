@@ -2708,7 +2708,7 @@ describe('assets', () => {
 
   test('assets: a src image of a cg, a char expression, a still prop and a cover is encoded in a temp root', async () => {
     // R1: `assets/src/<asset id>.png` for a cg, a character expression, a still prop and a cover is encoded from px by
-    // the existing sharp path (its AVIF q searched against R6, RULINGS 267), and written into the manifest, the tier
+    // the existing sharp path (its AVIF q searched against R6), and written into the manifest, the tier
     // and the fingerprint files exactly as a placeholder is. The real encoders run here, on planted real PNGs.
     const catalog = {
       ...REPO_CATALOG,
