@@ -413,8 +413,8 @@ pub async fn run_reconciliation(st: AppState) {
             tracing::error!(error = %e, "reconciliation: the run failed");
         }
         match mode {
-            Mode::Tail => tail_due = tail_due + RECONCILE_TAIL_INTERVAL,
-            Mode::Full => full_due = full_due + RECONCILE_FULL_INTERVAL,
+            Mode::Tail => tail_due += RECONCILE_TAIL_INTERVAL,
+            Mode::Full => full_due += RECONCILE_FULL_INTERVAL,
         }
     }
 }
