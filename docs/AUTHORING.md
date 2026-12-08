@@ -22,7 +22,7 @@ the guide calls invalid is such a change, shown with the exact findings the gate
 | You edit | You do not edit |
 |---|---|
 | `story/chapters.json`, `story/stories.json`, `story/meta.json` | `assets/catalog.json` (an asset you need is an asset request in your narrative report) |
-| `story/<ch>/*.ink`, `story/<ch>/world.json`, `story/common/globals.ink` | anything under `client/`, `server/`, `docs/` |
+| `story/<ch>/*.ink`, `story/<ch>/world.json`, `story/common/globals.ink`, `story/shots.json` | anything under `client/`, `server/`, `docs/` |
 | `story/cast.json`, `story/locales/**`, `story/retired-ids.txt`, `story/lint-allow.json` | the generated `client/src/story-gen/` and `server/content/` (the gate rewrites them) |
 
 ### Running the story gate
@@ -240,6 +240,95 @@ defaults and conflicts of each are in [STAGING-DSL §6](STAGING-DSL.md#6-tags) a
 - reuse backgrounds, and open a knot that brings new art with a `scene` tag line: the build checks each knot's
   working set against the memory budget (`budget/knot-set`, [STAGING-DSL §8](STAGING-DSL.md#8-assets-and-preloading)).
   `npm --prefix client run build` enforces it, not `story`.
+
+### Characters only in shots, never in a CG
+
+As of SH11's tree (`1a13581`), a character in a shot chapter is a member of a shot's **cast**, declared in the shot list
+`story/shots.json` ([STAGING-DSL §14.1](STAGING-DSL.md#141-the-shot-list-storyshotsjson)); the sprite tags are gone from
+such a chapter: a sprite tag has no place in it — a `show:` or a `hide:` in a chapter that shows a shot with a
+cast is `shot/sprite-in-shot-chapter` (E)
+([lint.ts:260](../client/scripts/story/shots/lint.ts#L260)). A chapter whose every shot is cast-less stays a legacy
+chapter and may keep its sprites ([STAGING-DSL §14.1](STAGING-DSL.md#141-the-shot-list-storyshotsjson), "Legacy and shot
+chapters").
+
+The tags that change a character read the cast, not the sprite list:
+
+| Tag | What it needs | Code |
+|---|---|---|
+| `# face: <char> <expr>` | `<char>` is a cast member of a shot that may be in effect after the batch's cut, and its `view` is `face` | `shot/char-absent` (E), `shot/back-view` (E) ([lint.ts:180](../client/scripts/story/shots/lint.ts#L180), `:185`, `:187`) |
+| `# anim: <char> <motion>` | the same member; `hop` and `bounce` need one with `figure: true` | `shot/char-absent` (E), `shot/motion-unsupported` (E) |
+| `# cam: push to=<char>` | the same member | `shot/char-absent` (E), `shot/back-view` (E) |
+
+A CG is the other thing, and it has no cast: a `cg:` is a full-screen overlay plate, rig-less, for objects only — a
+puzzle close-up, a letter, a photo ([STAGING-DSL §6](STAGING-DSL.md#cg): "a full-screen illustration above the
+characters"; [shots §2.3](plans/shots/02-shot-model.md#23-rooms-and-zoom-views)). Its asset is one image of the `cg`
+namespace ([STAGING-DSL §8](STAGING-DSL.md#8-assets-and-preloading)), and no tag names a character on it.
+
+**A drawn moment with characters is a shot, never a CG** ([shots §2.3](plans/shots/02-shot-model.md#23-rooms-and-zoom-views),
+rev. 2 m8): the romance "CG" of a classic VN is a `bg:` to a shot with `frame: two` or `close` and a cast, so its faces
+blink and breathe. That one is an authoring rule, not a lint — the build cannot see what a CG depicts. A character baked
+into a CG plate is static: no expression, no talk, and no `face:` can reach it, because a `face:` names a cast member
+and a CG has none. Stage the moment as a shot and let the cast carry the faces.
+
+A room is a shot too, and it may carry a cast: `lighthouse`, ch3's room shot, draws the keeper, and the `face:` tags of
+that knot change his expression in the room ([story/shots.json](../story/shots.json);
+[story/ch3/main.ink](../story/ch3/main.ink)).
+
+### Front planes in rooms
+
+A room is a shot with `frame: room` ([STAGING-DSL §14.1](STAGING-DSL.md#141-the-shot-list-storyshotsjson)), drawn from a
+1080 × 2048 plate ([The safe frame and target sizes](#the-safe-frame-and-target-sizes)). The lint `shot/room-frame` (E)
+refuses a world room whose bg the shot list declares with another frame
+([lint.ts:234](../client/scripts/story/shots/lint.ts#L234)).
+
+A room shot may carry planes ([shots §2.3](plans/shots/02-shot-model.md#23-rooms-and-zoom-views)): a `front: true` plane
+draws in the shot's front root above the props — a chair back, a window frame — and every other plane draws in the shot
+root below the props. A front plane that covers a hotspot rect of that room is a warning, `shot/plane-over-hotspot` (W)
+([lint.ts:238](../client/scripts/story/shots/lint.ts#L238)): the tap still works, because the hotspot buttons are DOM
+children of the stage box, drawn over the canvas.
+
+A plane is not an ink tag. It comes from the shot's source art — the layers of its `shot.json` — and a cast member's
+`figure: true` is cut out as a plane only so that `anim: hop | bounce` can move it
+([STAGING-DSL §14.1](STAGING-DSL.md#141-the-shot-list-storyshotsjson)). A room that needs a plane is therefore an asset
+request, like a missing background.
+
+On today's tree the check has nothing to iterate: the shot pass computes no planes and hands the lint an empty map
+([story.ts:1065](../client/scripts/story.ts#L1065); the lint's own note, "none on this tree: no shot has sources yet",
+[lint.ts:53](../client/scripts/story/shots/lint.ts#L53)). No committed shot lists a `figure: true` member, so no room
+shot carries a plane yet.
+
+### The entry step and its levers
+
+What a session waits for before its first line is one row of the build's budget gate: `entry step images <ch>`
+(`budget/entry-step`, E; `npm --prefix client run build` enforces it, not `story` —
+[STAGING-DSL §14.3](STAGING-DSL.md#143-shot-lint-codes), [§8](STAGING-DSL.md#8-assets-and-preloading)). The row counts:
+
+- the largest entry alternative of any step or room — one per possible top image: a CG, or a shot's plate, sheet and
+  face files in effect with the room's props and, in a legacy chapter, the sprites; talk files are motion and are never
+  awaited — at the half-tier AVIF bytes;
+- plus the chapter files the first line awaits: story, meta, manifest, the public world and the en table, brotli
+  ([chapters.ts:210](../client/src/story/chapters.ts#L210)).
+
+The limit is 279,000 B, derived from the 6 s time-to-first-line budget: `(6,000 - 4,059 - 231 - 61 - 150 - 100) ms ×
+200 B/ms = 279,800 B`, floored to 1,000 B; the row prints that derivation
+([budget.ts:1488](../client/scripts/budget.ts#L1488), `:1508`).
+
+A failing row prints its two levers ([budget.ts:1500](../client/scripts/budget.ts#L1500)):
+
+```text
+levers: shot.json q for that step's shots (both tiers); the chapter's own files
+```
+
+- **`q`** is the AVIF quality of a shot's own files, declared in its `shot.json` (default 50, floor 40)
+  ([extract.ts:32](../client/scripts/assets/extract.ts#L32), `:40`, `:41`). It is the art half of the row: it lowers that
+  shot's files at both tiers and the picture's quality with them, so it travels as an asset request, not as an ink
+  change.
+- **The chapter's own files** are the story, meta, manifest, world and en bytes. They grow with the text — the en table
+  holds every line's source and its translation — and with the chapter's shots, which the manifest lists, so shorter
+  lines and fewer texts are the writer's half of the row.
+
+No lever removes a face state, a close-up or a framing (shots §5.11): when the row fails, the staging stays as it is and
+the bytes come down.
 
 ### Pacing on a phone
 
