@@ -4,6 +4,7 @@
 // Pure: no clock, no randomness; the same entry always gives the same string.
 import { ASSET_ID_RE } from '../../src/story/catalog.ts';
 import type { CatalogImage } from '../../src/story/catalog.ts';
+import type { Box } from '../../src/story/shots.ts';
 import type { AssetId } from '../../src/story/staging.ts';
 
 /** The image namespaces; an asset id's first segment. `sheet`, `face`, `talk`: a shot's packed files (shots §2.6). */
@@ -129,13 +130,26 @@ export function renderPacked(
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg>`;
 }
 
-/** The placeholder SVG of one catalog image, and its pixel size (the root's width/height, 72 dpi in sharp). */
-export function renderPlaceholder(id: AssetId, entry: CatalogImage): { svg: string; w: number; h: number } {
+/** One rect a placeholder plate paints for a face-view cast member: its box on the plate and its flat CSS fill. */
+export type PlateFace = { readonly box: Box; readonly fill: string };
+
+/** One face rect, in the same flat form `renderPacked` gives a packed member. */
+function faceRect({ box: [x, y, w, h], fill }: PlateFace): string {
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
+}
+
+/**
+ * The placeholder SVG of one catalog image, and its pixel size (the root's width/height, 72 dpi in sharp). `faces`
+ * (R0): the rest head and hair of a shot's face-view cast, which the runtime plans no layer for at rest; every
+ * namespace's `shapes()` ends with its label, so they are drawn under it. An empty list is the two-argument string.
+ */
+export function renderPlaceholder(id: AssetId, entry: CatalogImage, faces: readonly PlateFace[] = []): { svg: string; w: number; h: number } {
   const kind = imageKind(id);
   if (kind === null || !ASSET_ID_RE.test(id)) {
     throw new Error(`invariant: ${id} is an image asset id before it is drawn`);
   }
   const { w, h } = CANONICAL_SIZE[kind];
-  const body = shapes(kind, id, entry.placeholder.hue, w, h).join('');
+  const drawn = shapes(kind, id, entry.placeholder.hue, w, h);
+  const body = (faces.length === 0 ? drawn : [...drawn.slice(0, -1), ...faces.map(faceRect), ...drawn.slice(-1)]).join('');
   return { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg>`, w, h };
 }
