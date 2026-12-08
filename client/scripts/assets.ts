@@ -31,6 +31,7 @@ import {
   halfAsk,
   isShotFile,
   planAssets,
+  srcCanvasProblem,
   tierAll,
 } from './assets/manifest.ts';
 import type { ChapterShotKeys, Encoded } from './assets/manifest.ts';
@@ -340,7 +341,8 @@ async function loopRaster(file: PackedFile<string>): Promise<Raster> {
 
 /**
  * R1: a `src` image's own PNG (`assets/src/<src>`): an 8-bit PNG by its header (D5), even-sided and at most `MAX_SIDE`
- * px a side, as `encodeRaster` requires of a raster. Every problem is returned by name, nothing thrown.
+ * px a side, as `encodeRaster` requires of a raster, and on the canvas its half tier asks for (`srcCanvasProblem`).
+ * Every problem is returned by name, nothing thrown.
  */
 async function srcImage(root: string, id: AssetId, src: string): Promise<Result<Uint8Array, string[]>> {
   const abs = path.join(root, 'assets', 'src', ...src.split('/'));
@@ -354,6 +356,10 @@ async function srcImage(root: string, id: AssetId, src: string): Promise<Result<
   }
   if (f.w % 2 !== 0 || f.h % 2 !== 0 || f.w > MAX_SIDE || f.h > MAX_SIDE) {
     return { ok: false, error: [`${id}: assets/src/${src}: ${f.w}×${f.h} is not an even-sided raster of at most ${MAX_SIDE} px a side`] };
+  }
+  const canvas = srcCanvasProblem(id, src, f.h);
+  if (canvas !== null) {
+    return { ok: false, error: [canvas] };
   }
   return { ok: true, value: bytes };
 }
@@ -585,9 +591,9 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
     const raster = packing.rasters.get(id) ?? loopRasters.get(id) ?? (src === undefined ? undefined : srcRasters.get(id));
     const packed = packing.svgFiles.get(id) ?? loopSvgs.get(id);
     if (raster !== undefined) {
-      // A `src` shot's plate (opaque: its q exactly), its packed file, a `src` loop atlas or a `src` image's own PNG
-      // (RULINGS 267: its AVIF q searched against R6), then the tool's own R6 on the shipped bytes; never trimmed, its
-      // half pair like any bg (§4.4).
+      // A `src` shot's plate (opaque: its q exactly), its packed file or a `src` loop atlas (RULINGS 267: its AVIF q
+      // searched against R6), a `src` image's own PNG (its AVIF q searched against R6 from q 50), then the tool's own
+      // R6 on the shipped bytes; never trimmed, its half pair like any bg (§4.4).
       // A gated one carries its id (fix3 I1): its px may be a public file's (a copy of the rest, a reused source
       // directory), its bytes never are (I-0, scan-dist's hash arm).
       const px = await raster.px();

@@ -2788,16 +2788,28 @@ describe('assets', () => {
           compression: 'av1',
         });
         expect((await imageFacts(fileOf(e, 'webp')))?.format, `${id} ${tier} webp`).toBe('webp');
+        // R6 on every shipped file, independently of the tool's own check: both tiers, both slots, each against the
+        // px its tier was encoded from (the half's is the halved source).
+        const source = tier === 'full' ? px : halfOf(px);
+        for (const f of ['avif', 'webp'] as const) {
+          expect(alphaProblems(`${id} ${tier} ${f}`, await decodeRaster(fileOf(e, f)), source), `${id} ${tier} ${f}`).toEqual([]);
+        }
       }
-      // R6 on the shipped bytes, and the source's own px survive: nothing is painted over the art (RULING 241 (b):
-      // what a real plate shows is what ships, measured here on the planted PNG).
-      expect(alphaProblems(`${id} full avif`, await decodeRaster(fileOf(entry, 'avif')), px), id).toEqual([]);
+      // The source's own px survive: nothing is painted over the art (RULING 241 (b): what a real plate shows is what
+      // ships, measured here on the planted PNG).
       const shipped = await decodeRaster(fileOf(entry, 'avif'));
       const i = (Math.floor(px.h / 2) * px.w + Math.floor(px.w / 2)) * 4;
       for (const k of [0, 1, 2] as const) {
         expect(Math.abs((shipped.data[i + k] ?? 0) - (px.data[i + k] ?? 0)), `${id}: channel ${k}`).toBeLessThanOrEqual(12);
       }
     }
+    // What the client loads (review I2): every manifest the tool wrote, read back from disk and decoded by the
+    // runtime's own decoders, so the rules they enforce at load time hold for a src image - the exact keys,
+    // `decodedBytes = w × h × 4`, the half's exact halving, a char half on the CHAR_HALF_CANVAS_H canvas and the half
+    // under its entry's own prefix (principle 0: a public half of a gated file would ship that art free).
+    expect(decodeAssetManifest(ch1)).toEqual({ ok: true, value: ch1 });
+    expect(decodeAssetManifest(ch2)).toEqual({ ok: true, value: ch2 });
+    expect(decodeCoverManifest(covers)).toEqual({ ok: true, value: covers });
     // The tier: the paid-only cg is gated and named in fingerprints.assets.json by the hash of the bytes written.
     const fp = decodeAssetFingerprints(JSON.parse(readRel(repo, 'server/content/build/fingerprints.assets.json')));
     const gated = fp.ok ? fp.value.files.filter((x) => x.asset === 'cg/letter') : [];
@@ -2818,6 +2830,64 @@ describe('assets', () => {
     }
     expect(String((entry?.['avif'] as { url?: unknown } | undefined)?.url)).toMatch(/^\/api\/assets\/cg-letter-[0-9a-f]{8}\.avif$/);
   }, 120_000);
+
+  test('assets: a src character expression off the half canvas is refused', async () => {
+    // R1 (review I1): a char's half is asked on the CHAR_HALF_CANVAS_H canvas (`halfAsk`) and the encoder makes it only
+    // when the source is exactly that high, so a source of any other even height would ship with no half pair and no
+    // problem - and at the half tier the runtime then loads the full file (MEMORY-PLAN 4.C, principle 4). The tool
+    // refuses it by name instead: a source is never trimmed, padded or resized.
+    // An all-src character, so nothing else can refuse the run: `canvasProblems` accepts one canvas per character, and
+    // this expression is its character's only one (RULING 269's all-src character).
+    const catalog = {
+      ...REPO_CATALOG,
+      chars: { ally: { exprs: { smile: { src: 'char/ally/smile.png' } } } },
+    };
+    const usage = {
+      chapters: {
+        ...REPO_USAGE.chapters,
+        ch1: { ...REPO_USAGE.chapters.ch1, assets: ['bg/cafe', 'bgm/calm', 'char/ally/smile'] },
+      },
+    };
+    writeRepo(repo, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+    const px = featheredNoise(1024, 1024);
+    plant(repo, 'assets/src/char/ally/smile.png', await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+    const calls: string[] = [];
+    const r = await runTool(repo, recordingEncoders(FAKE_ENCODERS, calls));
+    expect(r.code, r.err.join('\n')).toBe(1);
+    expect(r.err).toEqual([
+      'assets: char/ally/smile: assets/src/char/ally/smile.png: 1024 px high, a character source is 1536 px high (its half tier needs that canvas; a source is never trimmed or resized)',
+    ]);
+    expect(calls).toEqual([]);
+    wroteNothing(repo, 'a char off the half canvas');
+  }, 60_000);
+
+  test('assets: a src image that is not an even-sided raster of at most 2048 px a side is refused', async () => {
+    // R1 (review M3): `srcImage`'s raster rule, the one `encodeRaster` would otherwise throw on. Each case is one
+    // input problem by name: no encode, nothing written.
+    const catalog = { ...REPO_CATALOG, cg: { letter: { src: 'cg/letter.png' } } };
+    const usage = {
+      chapters: {
+        ...REPO_USAGE.chapters,
+        ch1: { ...REPO_USAGE.chapters.ch1, assets: ['bg/cafe', 'bgm/calm', 'char/ally/neutral', 'cg/letter'] },
+      },
+    };
+    const cases: ReadonlyArray<{ name: string; size: readonly [number, number]; err: string }> = [
+      { name: 'an odd side', size: [1023, 1024], err: 'assets: cg/letter: assets/src/cg/letter.png: 1023×1024 is not an even-sided raster of at most 2048 px a side' },
+      { name: 'a side over 2048', size: [2050, 64], err: 'assets: cg/letter: assets/src/cg/letter.png: 2050×64 is not an even-sided raster of at most 2048 px a side' },
+    ];
+    for (const c of cases) {
+      const root = join(repo, c.name.replaceAll(' ', '-'));
+      writeRepo(root, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+      const px = featheredNoise(c.size[0], c.size[1]);
+      plant(root, 'assets/src/cg/letter.png', await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+      const calls: string[] = [];
+      const r = await runTool(root, recordingEncoders(FAKE_ENCODERS, calls));
+      expect(r.code, c.name).toBe(1);
+      expect(r.err, c.name).toEqual([c.err]);
+      expect(calls, c.name).toEqual([]);
+      wroteNothing(root, c.name);
+    }
+  }, 60_000);
 
   test('assets: a src loop frame over 512 x 512 is refused', async () => {
     // Shots §4.4 (cut rider R-b, the loop-frame carry): a src loop's frames are 0.png .. <n-1>.png, 1..12 of them, one

@@ -164,6 +164,21 @@ export function halfAsk(id: AssetId, tier: Tier): HalfAsk {
   }
 }
 
+/**
+ * R1 (review I1): a `src` image's own canvas, by its id. A half that is asked for on a canvas (`halfAsk`'s char arm,
+ * `CHAR_HALF_CANVAS_H`) is made by the encoder only when the source is exactly that high, so a source of any other
+ * height would ship with no half pair and no problem - and at the half tier the runtime then loads the full file
+ * (MEMORY-PLAN 4.C, principle 4). A source is never trimmed, padded or resized, so it is refused here, by name, before
+ * anything is encoded. One problem line, or null when the source is on the canvas its half tier asks for.
+ */
+export function srcCanvasProblem(id: AssetId, src: string, h: number): string | null {
+  const ask = halfAsk(id, 'public'); // the canvas is the namespace's, not the tier's: an unused source is refused alike
+  if (typeof ask !== 'object' || h === ask.canvasH) {
+    return null;
+  }
+  return `${id}: assets/src/${src}: ${h} px high, a character source is ${ask.canvasH} px high (its half tier needs that canvas; a source is never trimmed or resized)`;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The catalog, by asset id
 
