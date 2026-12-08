@@ -100,8 +100,7 @@
               "label": { "id": "ch1.manor.l004", "ru": "Надпись под решёткой" },
               "look": { "id": "ch1.manor.t001", "ru": "«Луна прежде солнца. Звезда — последней»." },
               "then": [] }
-          ],
-          "decor": [ { "id": "hearth", "prop": "hearth_fire", "rect": [720, 200, 280, 280], "z": 0 } ]
+          ]
         },
         "study": {
           "bg": "study",
@@ -149,7 +148,8 @@
             { "id": "drawer_code", "on": "bg", "rect": [400, 800, 480, 180],
               "text": { "id": "ch1.manor.l013", "ru": "Код ящика: $code(drawer)" },
               "style": "brass" }
-          ]
+          ],
+          "decor": [ { "id": "hearth", "prop": "hearth_fire", "rect": [720, 200, 280, 280], "z": 0 } ]
         },
         "desk_view": {
           "bg": "room",
