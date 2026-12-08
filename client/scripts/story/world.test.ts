@@ -67,6 +67,27 @@ function committedCatalog(): AssetCatalog {
 }
 
 const CATALOG = committedCatalog();
+
+/**
+ * The committed catalog with a `src` form planted for each asset id (R1c): a `src` entry replaces the placeholder and
+ * is carried by `srcs`, so its id is not a key of its namespace record any more.
+ */
+function srcCatalog(ids: readonly string[]): AssetCatalog {
+  const raw = JSON.parse(JSON.stringify(readRepoJson('assets/catalog.json'))) as Json;
+  for (const id of ids) {
+    const [ns, name, expr] = id.split('/');
+    if (ns === 'char') {
+      obj(obj(at(raw, `chars.${String(name)}`))['exprs'])[String(expr)] = { src: `${id}.png` };
+    } else {
+      obj(at(raw, String(ns)))[String(name)] = { src: `${id}.png` };
+    }
+  }
+  const decoded = decodeAssetCatalog(raw);
+  if (!decoded.ok) {
+    throw new Error(`invariant: the planted catalog decodes: ${JSON.stringify(decoded.error)}`);
+  }
+  return decoded.value;
+}
 const CH1: SourceChapter = { id: 'ch1' as ChapterId, paid: false, entry: 'ch1/main.ink' }; // a fixture chapter id
 const FILE = 'story/ch1/world.json';
 /** The demo's effect knots: an exit's leave and the two events. */
@@ -285,6 +306,8 @@ type LintOptions = {
   knots?: ReadonlySet<KnotName> | null;
   yielded?: ReadonlySet<PuzzleLocalId> | null;
   declared?: Readonly<Record<string, VarLiteral>>;
+  /** The catalog the asset reads are made against (R1c: a planted `src` catalog); the committed one by default. */
+  catalog?: AssetCatalog;
 };
 
 /** The world as story/ch1/world.json (two-space JSON), decoded and linted the way the story gate runs them. */
@@ -299,7 +322,7 @@ function run(w: Json, opts: LintOptions = {}): { findings: Finding[]; sections: 
     file: FILE,
     text,
     world: decoded.world,
-    catalog: CATALOG,
+    catalog: opts.catalog ?? CATALOG,
     knots: opts.knots === undefined ? KNOTS : opts.knots,
     yielded: opts.yielded ?? null,
     declared: new Map(Object.entries(opts.declared ?? {}) as Array<[VarName, VarLiteral]>), // fixture VAR names
@@ -336,7 +359,7 @@ test('lint: world/schema red on fixture', () => {
   const found = of(lint(w), 'world/schema');
   // Every issue, never the first only.
   expect(found.map((f) => f.message).sort()).toEqual([
-    'sections.manor.rooms.hall.onenter: unknown key (expected bg, title, onEnter, hotspots, refuse, decor, view, device)',
+    'sections.manor.rooms.hall.onenter: unknown key (expected bg, title, onEnter, hotspots, refuse, decor, view, device, labels)',
     'sections.manor.rooms.study.title: missing',
   ]);
   expect(found.every((f) => f.severity === 'E' && f.file === FILE && f.line > 0)).toBe(true);
@@ -378,6 +401,31 @@ test('lint: world/unknown-asset red on fixture', () => {
   const text = JSON.stringify(w, null, 2);
   const prop = found.find((f) => f.message.startsWith('prop '));
   expect(text.split(String.fromCharCode(10))[(prop?.line ?? 0) - 1]).toContain('"prop": "ghost_prop"');
+});
+
+test('story: a world prop that is a src still is not an unknown asset', () => {
+  // R1c: the study's medal hotspot draws `medal_sun`, which R1b may ship as real art. A `src` still is not a key of
+  // catalog.prop, so the record alone would call it undefined; the world lint must see it through `srcs`.
+  const w = base();
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]); // the control: the committed catalog is clean here
+  expect(of(lint(w, { catalog: srcCatalog(['prop/medal_sun']) }), 'world/unknown-asset')).toEqual([]);
+});
+
+test('story: a puzzle close-up cg that is a src is not an unknown asset', () => {
+  // R1c: the drawer puzzle's close-up is `drawer`, which R1b may ship as real art (a `src` cg is not a key of
+  // catalog.cg).
+  const w = base();
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]);
+  expect(of(lint(w, { catalog: srcCatalog(['cg/drawer']) }), 'world/unknown-asset')).toEqual([]);
+});
+
+test("story: a visual state's prop that is a src is not an unknown asset", () => {
+  // R1c: the visual module's own read of catalog.prop. `dial_mark` is a prop no hotspot of the base world draws, so
+  // only the state's picture reads it; planted as a `src` still it must not be reported.
+  const w = base();
+  spot(w, 'study', 'medal')['states'] = { lit: { prop: 'dial_mark' } };
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]);
+  expect(of(lint(w, { catalog: srcCatalog(['prop/dial_mark']) }), 'world/unknown-asset')).toEqual([]);
 });
 
 test('lint: world/unknown-ref red on fixture', () => {
@@ -1050,6 +1098,9 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'puzzle-key/retired-reused E',
     'puzzle-key/rename-agrees E',
     'puzzle-key/retire-after-release E',
+    'world/label-size E',
+    'world/label-anchor E',
+    'world/label-id E',
   ]);
   // The registry restates world.ts's VarLiteral (its types stay out of the app program): one type (tsc).
   type InputVar = WorldLintInput['declared'] extends ReadonlyMap<VarName, infer V> ? V : never;
@@ -1754,7 +1805,7 @@ test('story: a module text is a world line with its role', () => {
 });
 
 /** R-E9's table, restated: each kernel field's role and reach. */
-const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | null]>> = {
+const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | 'visited' | null]>> = {
   'item.name': ['name', null],
   'item.desc': ['read', 'has'],
   'doc.title': ['name', null],
@@ -1763,6 +1814,8 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
   'puzzle.prompt': ['name', null],
   'puzzle.hints': ['hint', null],
   'room.title': ['name', null],
+  // Module `labels` owns `room.labels`: its text is walked with role `read`, reached by visiting the room.
+  'room.labels': ['read', 'visited'],
   'hotspot.label': ['name', null],
   'lock.locked': ['toast', null],
   'hotspot.look': ['toast', null],
@@ -1776,6 +1829,7 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
 function kernelOracle(raw: Json, text: string): unknown[][] {
   const fileLines = text.split('\n');
   const out: unknown[][] = [];
+  const moduleTexts: Array<[unknown, string, string]> = [];
   const add = (v: unknown, path: string, field: string, owner = ''): void => {
     const id = String(obj(v)['id']);
     const [role, reach] = KERNEL_ROLES[field] ?? ['?', null];
@@ -1809,7 +1863,12 @@ function kernelOracle(raw: Json, text: string): unknown[][] {
           add(h['look'], `${path}.look`, 'hotspot.look');
         }
       });
+      list(obj(r)['labels'] ?? []).forEach((l, i) => moduleTexts.push([l['text'], `${room}.labels.${i}.text`, rid]));
     }
+  }
+  // The module's lines follow every kernel line, as the walk emits them.
+  for (const [v, path, owner] of moduleTexts) {
+    add(v, path, 'room.labels', owner);
   }
   return out;
 }

@@ -6,10 +6,12 @@
 import type { AmbientKind, AssetCatalog } from '../../src/story/catalog.ts';
 import type { AmbientRig, Box, CastRig, FaceRig, Frame, LookIndex, LoopRig, Member, MotionSet, ShotRig, ShotWindow } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../../src/story/staging.ts';
+import { isSrcExpr } from '../story/catalog-ids.ts';
 import type { Shot } from '../story/shots/list.ts';
 import { SHOT_USAGE_FILE } from '../story/shots/usage.ts';
 import type { ShotNeed, WindowRefs } from '../story/shots/usage.ts';
 import { packedLabelWidth, renderPacked } from './placeholder.ts';
+import type { PlateFace } from './placeholder.ts';
 
 /** RGBA px, row-major, 4 bytes per px: a `src` shot's state as cut from its sources (§4.2). */
 export type Raster = { readonly data: Uint8Array; readonly w: number; readonly h: number };
@@ -152,6 +154,9 @@ export type ChapterNeed = { readonly ch: ChapterId; readonly need: ShotNeed };
 /**
  * SH3a review M1: every expression a chapter's need shows a character in is one the catalog defines; else the story
  * tool's build/shots.json is stale. Reported by name before any layer is built, so `exprHue`'s throw stays an invariant.
+ * R1c: a `src` expression IS defined - `chars.<c>.exprs` holds placeholders only - but a placeholder shot's cast may
+ * show only placeholder expressions, so real art in one is refused here by name: never a stale usage, never a warning
+ * and never an incomplete plate.
  */
 export function faceNeedProblems(shot: BgId, needs: readonly ChapterNeed[], catalog: AssetCatalog): string[] {
   const out: string[] = [];
@@ -159,7 +164,11 @@ export function faceNeedProblems(shot: BgId, needs: readonly ChapterNeed[], cata
     for (const [c, list] of Object.entries(need.faces) as [CharId, ShotNeed['faces'][CharId]][]) {
       const entry = Object.hasOwn(catalog.chars, c) ? catalog.chars[c] : undefined;
       for (const f of (list ?? []).filter((x) => entry === undefined || !Object.hasOwn(entry.exprs, x.expr))) {
-        out.push(`${SHOT_USAGE_FILE}: ${ch} shows ${c} in ${f.expr} in ${shot}, which assets/catalog.json does not define (run the story tool)`);
+        out.push(
+          isSrcExpr(catalog, c, f.expr)
+            ? `${SHOT_USAGE_FILE}: ${shot}: ${c} shows ${f.expr}, which is real art (a src entry); a placeholder shot's cast may show only placeholders - make the shot a src shot or change its cast`
+            : `${SHOT_USAGE_FILE}: ${ch} shows ${c} in ${f.expr} in ${shot}, which assets/catalog.json does not define (run the story tool)`,
+        );
       }
     }
   }
@@ -171,7 +180,11 @@ function exprHue(catalog: AssetCatalog, char: CharId, expr: ExprId): number {
   const entry = Object.hasOwn(catalog.chars, char) ? catalog.chars[char] : undefined;
   const image = entry !== undefined && Object.hasOwn(entry.exprs, expr) ? entry.exprs[expr] : undefined;
   if (image === undefined) {
-    throw new Error(`invariant: ${char}/${expr} is an expression of assets/catalog.json (the shot list and the story tool check it)`);
+    // R1c: real art has no placeholder hue to paint, so it is named as such; `faceNeedProblems` refuses it earlier.
+    const why = isSrcExpr(catalog, char, expr)
+      ? `${char}/${expr} is real art (a src entry); a placeholder shot's cast may show only placeholders`
+      : `${char}/${expr} is an expression of assets/catalog.json (the shot list and the story tool check it)`;
+    throw new Error(`invariant: ${why}`);
   }
   return image.placeholder.hue;
 }
@@ -236,6 +249,28 @@ export function placeholderLayers(shot: Shot, faces: ShotFaces, catalog: AssetCa
   });
   const ambient = ambientLayers(shot, catalog, plate);
   return { shot: shot.id, frame: shot.frame, w: plate.w, h: plate.h, cast, ...(ambient.length > 0 ? { ambient } : {}) };
+}
+
+/**
+ * R0: the rest faces a placeholder plate must show. The runtime plans neither a face layer nor its hair locks at rest
+ * (`shot-view.ts`, "A face at rest lists nothing (the plate shows it)"), so per face-view member, back to front: its
+ * head mask in the REST expression's vocabulary hue (the non-rest layers' own 45 % / 55 % fill, so a rest face and a
+ * non-rest layer differ only by hue), then its hair locks in their own fills. A back-view member, a member with no
+ * head mask and a cast-less shot yield nothing.
+ */
+export function plateFaces(layers: ShotLayers, catalog: AssetCatalog): readonly PlateFace[] {
+  const out: PlateFace[] = [];
+  for (const m of layers.cast) {
+    const head = m.masks.head;
+    if (head === null) {
+      continue;
+    }
+    out.push({ box: head, fill: hsl(exprHue(catalog, m.char, m.rest), 45, 55) });
+    for (const h of m.hair) {
+      out.push({ box: h.layer.box, fill: h.layer.fill });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

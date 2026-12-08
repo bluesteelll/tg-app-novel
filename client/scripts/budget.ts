@@ -1198,6 +1198,11 @@ function preloadNote(p: { k: number; n: number; onTap: readonly string[] }): str
  * is a CG, never a key of it. An id R and a neighbour share is counted in both terms: an upper bound. A summed row
  * notes how many neighbours preload (`neighbourPreloads`): a report, never a FAIL (decision table O5).
  */
+/** A room's label bytes (usage.json's `labels`, per-player §6.5): generated textures, never manifest assets. */
+function labelBytes(room: RoomUsage): number {
+  return (room.labels ?? []).reduce((s, b) => s + b, 0);
+}
+
 function roomRows(a: AssetInputs, limits: Limits): Row[] {
   const rows: Row[] = [];
   for (const [key, room] of Object.entries(a.rooms).sort(([x], [y]) => (x < y ? -1 : 1))) {
@@ -1218,10 +1223,25 @@ function roomRows(a: AssetInputs, limits: Limits): Row[] {
     const sum = (ids: readonly AssetId[]): number => [...decodedOf(manifest.value, ids, lacking).values()].reduce((s, b) => s + b, 0);
     const max = (ids: readonly AssetId[]): number => Math.max(0, ...decodedOf(manifest.value, ids, lacking).values());
     const img = (bg: AssetId): AssetId[] => imgIds(manifest.value, bg);
-    const pair = Math.max(0, ...neighbourRooms.map((n) => sum(img(n.bg)) + sum(n.props)));
-    const total = sum(img(room.bg)) + sum(room.props) + Math.max(pair, max(room.closeups));
+    // A label is a generated texture, never a file: its bytes are charged here and never looked up in the manifest
+    // (an id pushed into `own` would fail the row). The room's own labels are on stage with its bg; a neighbour's
+    // ride with the neighbour's set inside the transition pair.
+    let pair = 0;
+    let pairLabels = 0;
+    for (const n of neighbourRooms) {
+      const bytes = sum(img(n.bg)) + sum(n.props);
+      const labels = labelBytes(n);
+      if (bytes + labels > pair) {
+        pair = bytes + labels;
+        pairLabels = labels;
+      }
+    }
+    const ownLabels = labelBytes(room);
+    const closeups = max(room.closeups);
+    const total = sum(img(room.bg)) + sum(room.props) + ownLabels + Math.max(pair, closeups);
+    const labelsInRow = ownLabels + (pair >= closeups ? pairLabels : 0);
     const sheets = [room.bg, ...neighbourRooms.map((n) => n.bg)].some((bg) => img(bg).length > 1);
-    const note = `bg + ${room.props.length} props + max(neighbour bg + props, close-up)${sheets ? ' (+ sheets)' : ''}`;
+    const note = `bg + ${room.props.length} props + max(neighbour bg + props, close-up)${sheets ? ' (+ sheets)' : ''}${labelsInRow > 0 ? ` + labels ${mib2(labelsInRow)} MiB` : ''}`;
     if (lacking.length > 0) {
       rows.push(failed(name, limits.roomSet, `not in ${ch}'s manifest: ${lacking.join(', ')}`, 'MiB'));
       continue;

@@ -164,6 +164,21 @@ export function halfAsk(id: AssetId, tier: Tier): HalfAsk {
   }
 }
 
+/**
+ * R1 (review I1): a `src` image's own canvas, by its id. A half that is asked for on a canvas (`halfAsk`'s char arm,
+ * `CHAR_HALF_CANVAS_H`) is made by the encoder only when the source is exactly that high, so a source of any other
+ * height would ship with no half pair and no problem - and at the half tier the runtime then loads the full file
+ * (MEMORY-PLAN 4.C, principle 4). A source is never trimmed, padded or resized, so it is refused here, by name, before
+ * anything is encoded. One problem line, or null when the source is on the canvas its half tier asks for.
+ */
+export function srcCanvasProblem(id: AssetId, src: string, h: number): string | null {
+  const ask = halfAsk(id, 'public'); // the canvas is the namespace's, not the tier's: an unused source is refused alike
+  if (typeof ask !== 'object' || h === ask.canvasH) {
+    return null;
+  }
+  return `${id}: assets/src/${src}: ${h} px high, a character source is ${ask.canvasH} px high (its half tier needs that canvas; a source is never trimmed or resized)`;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The catalog, by asset id
 
@@ -184,6 +199,9 @@ export function catalogIds(c: AssetCatalog): AssetId[] {
   add('sfx', Object.keys(c.sfx));
   add('prop', Object.keys(c.prop));
   add('cover', Object.keys(c.cover));
+  for (const id of Object.keys(c.srcs ?? {})) {
+    ids.push(id); // R1: a `src` image's id, which the namespace record does not hold
+  }
   return ids.sort() as AssetId[]; // every key passed the catalog decoder's id rule
 }
 
@@ -214,6 +232,15 @@ export function catalogImage(c: AssetCatalog, id: AssetId): CatalogImage | undef
     default:
       return undefined;
   }
+}
+
+/**
+ * R1: the `src` form of an image id (own properties only): the PNG under `assets/src/` the tool encodes it from.
+ * Undefined for a placeholder, and for a bg's shot directory or a loop's frames, which their own pipelines extract.
+ */
+export function catalogImageSrc(c: AssetCatalog, id: AssetId): string | undefined {
+  const srcs = c.srcs;
+  return srcs !== undefined && Object.hasOwn(srcs, id) ? srcs[id] : undefined;
 }
 
 /** The catalog entry of an audio id (own properties only), or undefined. */

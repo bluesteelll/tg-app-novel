@@ -5,7 +5,7 @@ import castText from '../../../story/cast.json?raw';
 import { assetIndex, decodeAssetCatalog, decodeCast } from './catalog.ts';
 import type { AssetCatalog, CatalogIssue } from './catalog.ts';
 import { EMPTY_SNAPSHOT } from './staging.ts';
-import type { AssetIndex, ParsedTags } from './staging.ts';
+import type { AssetIndex, CharId, ParsedTags } from './staging.ts';
 import { LINE_ID_RE, SPEAKER_RE, parseTags, splitSpeaker } from './tags.ts';
 
 // A hand-built index of the demo ids (docs/PROTOTYPE-PLAN.md L3a). It does not go through the catalog decoder, so
@@ -336,6 +336,56 @@ function committedCatalog(): AssetCatalog {
   return r.value;
 }
 
+/**
+ * The committed catalog with a `src` form planted for each asset id (R1c): a `src` entry replaces the placeholder and
+ * is carried by `srcs`, so its id is not a key of its namespace record any more.
+ */
+function srcCatalog(ids: readonly string[]): AssetCatalog {
+  const raw = rawCatalog();
+  for (const id of ids) {
+    const [ns, name, expr] = id.split('/');
+    if (ns === 'char') {
+      const entry = (raw['chars'][String(name)] ?? {}) as Record<string, unknown>;
+      const exprs = (entry['exprs'] ?? {}) as Record<string, unknown>;
+      exprs[String(expr)] = { src: `${id}.png` };
+      raw['chars'][String(name)] = { ...entry, exprs };
+    } else {
+      (raw[String(ns)] as Record<string, unknown>)[String(name)] = { src: `${id}.png` };
+    }
+  }
+  const r = decodeAssetCatalog(raw);
+  if (!r.ok) {
+    throw new Error(`invariant: the planted catalog decodes: ${JSON.stringify(r.error)}`);
+  }
+  return r.value;
+}
+
+/** The decoded keys of a record, sorted. */
+const keys = (o: object): string[] => Object.keys(o).sort();
+/**
+ * Subset pins (STORIES-PLAN SQ9): the decoded keys restricted to the L3a demo ids equal those ids, so a later
+ * catalog addition cannot reopen this file while a removed or renamed demo id still fails by name. R1c: a demo id
+ * that became real art is a `src` entry, which its namespace record does not hold, so the namespace's `srcs` names
+ * count beside the record's keys.
+ */
+const pinned = (o: object, ids: readonly string[], srcs: readonly string[] = []): string[] =>
+  [...new Set([...keys(o).filter((k) => ids.includes(k)), ...srcs.filter((k) => ids.includes(k))])].sort();
+
+/** The names a namespace's `src` entries define (`srcs` is keyed by asset id: `cg/<id>`, `char/<c>/<expr>`). */
+const srcNames = (catalog: AssetCatalog, ns: string): string[] =>
+  Object.keys(catalog.srcs ?? {})
+    .filter((id) => id.startsWith(`${ns}/`))
+    .map((id) => id.slice(id.lastIndexOf('/') + 1));
+const L3A_BG = ['archive', 'cafe', 'room', 'street'];
+const L3A_CHARS = ['ally', 'stranger'];
+const L3A_EXPRS: Readonly<Record<string, readonly string[]>> = {
+  ally: ['angry', 'neutral', 'smile', 'worried'],
+  stranger: ['neutral', 'serious', 'smile'],
+};
+const L3A_CG = ['letter', 'reveal'];
+const L3A_BGM = ['calm', 'mystery', 'tension'];
+const L3A_SFX = ['door', 'phone', 'steps'];
+
 function issues(r: { ok: true } | { ok: false; error: CatalogIssue[] }): CatalogIssue[] {
   return r.ok ? [] : r.error;
 }
@@ -466,30 +516,18 @@ test('staging: empty snapshot is frozen and holds no props', () => {
 
 test('catalog: demo catalog and cast decode', () => {
   const catalog = committedCatalog();
-  const keys = (o: object): string[] => Object.keys(o).sort();
-  // Subset pins (STORIES-PLAN SQ9): the decoded keys restricted to the L3a demo ids equal those ids, so a later
-  // catalog addition cannot reopen this file while a removed or renamed demo id still fails by name.
-  const pinned = (o: object, ids: readonly string[]): string[] => keys(o).filter((k) => ids.includes(k));
-  const L3A_BG = ['archive', 'cafe', 'room', 'street'];
-  expect(pinned(catalog.bg, L3A_BG)).toEqual(L3A_BG);
-  const L3A_CHARS = ['ally', 'stranger'];
+  expect(pinned(catalog.bg, L3A_BG, srcNames(catalog, 'bg'))).toEqual(L3A_BG);
+  // A character's key is written for every decoded character, whatever its expressions are, so no `srcs` arm.
   expect(pinned(catalog.chars, L3A_CHARS)).toEqual(L3A_CHARS);
-  const L3A_EXPRS: Readonly<Record<string, readonly string[]>> = {
-    ally: ['angry', 'neutral', 'smile', 'worried'],
-    stranger: ['neutral', 'serious', 'smile'],
-  };
   expect(
     Object.fromEntries(
       Object.entries(catalog.chars)
         .filter(([c]) => L3A_CHARS.includes(c))
-        .map(([c, v]) => [c, pinned(v.exprs, L3A_EXPRS[c] ?? [])]),
+        .map(([c, v]) => [c, pinned(v.exprs, L3A_EXPRS[c] ?? [], srcNames(catalog, `char/${c}`))]),
     ),
   ).toEqual(L3A_EXPRS);
-  const L3A_CG = ['letter', 'reveal'];
-  expect(pinned(catalog.cg, L3A_CG)).toEqual(L3A_CG);
-  const L3A_BGM = ['calm', 'mystery', 'tension'];
+  expect(pinned(catalog.cg, L3A_CG, srcNames(catalog, 'cg'))).toEqual(L3A_CG);
   expect(pinned(catalog.bgm, L3A_BGM)).toEqual(L3A_BGM);
-  const L3A_SFX = ['door', 'phone', 'steps'];
   expect(pinned(catalog.sfx, L3A_SFX)).toEqual(L3A_SFX);
   // The cast the fixtures were written against, inline: a speaker added to story/cast.json moves no pin here.
   const cast = { ally: { char: 'ally' }, stranger: { char: 'stranger' }, voice: { char: null } };
@@ -497,6 +535,18 @@ test('catalog: demo catalog and cast decode', () => {
     ok: true,
     value: { ally: { char: 'ally' }, stranger: { char: 'stranger' }, voice: { char: null } },
   });
+});
+
+test('catalog: the pinned L3a ids count a src form', () => {
+  // R1c: a demo id that R1b ships as real art is a `src` entry, which its namespace record does not hold. The subset
+  // pins must count the src form, or the art drop would redden them as a removed demo id.
+  const planted = srcCatalog(['cg/letter', 'char/ally/smile']);
+  expect(pinned(planted.cg, L3A_CG, srcNames(planted, 'cg'))).toEqual(L3A_CG);
+  expect(pinned(planted.chars['ally' as CharId]?.exprs ?? {}, L3A_EXPRS['ally'] ?? [], srcNames(planted, 'char/ally'))).toEqual(L3A_EXPRS['ally']);
+  // The control: the committed catalog, where both are placeholders.
+  const committed = committedCatalog();
+  expect(pinned(committed.cg, L3A_CG, srcNames(committed, 'cg'))).toEqual(L3A_CG);
+  expect(pinned(committed.chars['ally' as CharId]?.exprs ?? {}, L3A_EXPRS['ally'] ?? [], srcNames(committed, 'char/ally'))).toEqual(L3A_EXPRS['ally']);
 });
 
 test('catalog: malformed catalog is an error value', () => {

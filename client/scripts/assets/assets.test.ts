@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ASSET_ID_RE, decodeAssetCatalog, decodeAssetManifest, decodeCoverManifest } from '../../src/story/catalog.ts';
 import type { AssetCatalog, CatalogImage, CatalogIssue, ChapterListEntry, Trim } from '../../src/story/catalog.ts';
 import { decodeLook, decodeLoops, decodeShotRigs, stepWindow } from '../../src/story/shots.ts';
-import type { FaceRig, ShotRig } from '../../src/story/shots.ts';
+import type { Box, FaceRig, ShotRig } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId, PropId } from '../../src/story/staging.ts';
 import { main } from '../assets.ts';
 import type { Encoders } from '../assets.ts';
@@ -21,7 +21,7 @@ import { placeholderHue } from '../story/shots/list.ts';
 import type { Shot } from '../story/shots/list.ts';
 import { parseShotFileId } from '../story/shots/usage.ts';
 import type { ShotNeed } from '../story/shots/usage.ts';
-import { SHARP_CODEC, decodeRaster, encodeAvif, encodeImage, encodeRaster, halfRgba } from './encode.ts';
+import { SHARP_CODEC, decodeRaster, encodeAvif, encodeImage, encodeRaster, halfRgba, imageFacts } from './encode.ts';
 import type { Codec, EncodedRaster } from './encode.ts';
 import { alphaProblems, decodeShotSource, extractShot } from './extract.ts';
 import { syntheticShot } from './fixtures/shot/synthetic.ts';
@@ -29,9 +29,9 @@ import type { Knobs } from './fixtures/shot/synthetic.ts';
 import { ASSET_FILE_RE, ASSET_OUT, assetFileName, assetUsage, catalogImage, decodeAssetFingerprints, gatedCopies, halfAsk, sha256Hex, tierOf, urlPath } from './manifest.ts';
 import type { AssetUsage } from './manifest.ts';
 import { CANONICAL_SIZE, imageKind, renderPlaceholder } from './placeholder.ts';
-import type { ImageKind } from './placeholder.ts';
-import { packShot, placeholderDepth, placeholderLayers, shotFileRaster, shotRig } from './shots.ts';
-import type { ChapterNeed, Raster } from './shots.ts';
+import type { ImageKind, PlateFace } from './placeholder.ts';
+import { facesOf, packShot, placeholderDepth, placeholderLayers, plateFaces, shotFileRaster, shotFileSvg, shotRig } from './shots.ts';
+import type { ChapterNeed, Raster, ShotLayers } from './shots.ts';
 import { synthWav } from './synth.ts';
 
 const CLIENT_DIR = fileURLToPath(new URL('../..', import.meta.url));
@@ -160,12 +160,112 @@ describe('catalog', () => {
       raw.bg = { cafe: { src } };
       expect(issues(decodeAssetCatalog(raw)), String(src)).toEqual([at('bg.cafe.src')]);
     }
-    // An unknown key beside src is reported; src is a bg's form only (another image namespace keeps its one form).
+    // An unknown key beside src is reported; a cg's own source is its own PNG (R1), so a shot directory is no cg's src.
     raw.bg = { cafe: { src: 'shot/cafe', hue: 30 } };
     expect(issues(decodeAssetCatalog(raw))).toEqual([at('bg.cafe.hue')]);
     const cg = rawCatalog();
+    cg.cg = { letter: { src: 'cg/letter.png' } };
+    const decoded = decodeAssetCatalog(cg);
+    expect(issues(decoded)).toEqual([]);
+    expect(decoded.ok && decoded.value.srcs).toEqual({ 'cg/letter': 'cg/letter.png' });
     cg.cg = { letter: { src: 'shot/letter' } };
-    expect(issues(decodeAssetCatalog(cg))).toEqual([at('cg.letter.src'), at('cg.letter.placeholder')]);
+    expect(issues(decodeAssetCatalog(cg))).toEqual([at('cg.letter.src')]);
+  });
+
+  test('catalog: a cg src form decodes', () => {
+    // R1: a cg is its placeholder or its own PNG under `assets/src/` (`src: "cg/<id>.png"`). A `src` entry is carried by
+    // the catalog's `srcs`, by asset id, so the cg record keeps holding placeholders only.
+    const raw = rawCatalog();
+    raw.cg = { letter: { src: 'cg/letter.png' }, photo: { placeholder: { hue: 50 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.cg).toEqual({ photo: { placeholder: { hue: 50 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'cg/letter': 'cg/letter.png' });
+    const cg = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.cg = { letter: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    // A src beside a placeholder is one issue; another id, a directory, a deeper path, a non-PNG, a non-string: refused
+    // at the entry's src, and only there.
+    expect(cg({ placeholder: { hue: 50 }, src: 'cg/letter.png' })).toEqual([at('cg.letter.src')]);
+    for (const src of ['cg/photo.png', 'cg/letter', 'cg/letter/plate.png', 'letter.png', 'shot/letter', 'cg/letter.webp', 7]) {
+      expect(cg({ src }), String(src)).toEqual([at('cg.letter.src')]);
+    }
+    expect(cg({ src: 'cg/letter.png', hue: 30 })).toEqual([at('cg.letter.hue')]);
+  });
+
+  test('catalog: a char expression src form decodes', () => {
+    // R1: a character expression is its placeholder or its own PNG (`src: "char/<char>/<expr>.png"`), carried by `srcs`.
+    const raw = rawCatalog();
+    raw.chars = { ally: { exprs: { neutral: { placeholder: { hue: 200 } }, smile: { src: 'char/ally/smile.png' } } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.chars).toEqual({ ally: { exprs: { neutral: { placeholder: { hue: 200 } } } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'char/ally/smile': 'char/ally/smile.png' });
+    const expr = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.chars = { ally: { exprs: { neutral: entry } } };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(expr({ placeholder: { hue: 200 }, src: 'char/ally/neutral.png' })).toEqual([at('chars.ally.exprs.neutral.src')]);
+    for (const src of ['char/ally/smile.png', 'char/bob/neutral.png', 'char/ally/neutral', 'neutral.png', 'char/ally/neutral/plate.png', 7]) {
+      expect(expr({ src }), String(src)).toEqual([at('chars.ally.exprs.neutral.src')]);
+    }
+    expect(expr({ src: 'char/ally/neutral.png', hue: 200 })).toEqual([at('chars.ally.exprs.neutral.hue')]);
+    // A character whose every expression is a source still decodes: the record holds no placeholder for it.
+    const all = rawCatalog();
+    all.chars = { ally: { exprs: { neutral: { src: 'char/ally/neutral.png' } } } };
+    const d = decodeAssetCatalog(all);
+    expect(issues(d)).toEqual([]);
+    expect(d.ok && d.value.chars).toEqual({ ally: { exprs: {} } });
+  });
+
+  test('catalog: a cover src form decodes', () => {
+    // R1: a cover is its placeholder or its own PNG (`src: "cover/<id>.png"`), carried by `srcs`; no assertion refused
+    // a cover src before this lane.
+    const raw = rawCatalog();
+    raw.cover = { manor: { src: 'cover/manor.png' }, tide: { placeholder: { hue: 15 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.cover).toEqual({ tide: { placeholder: { hue: 15 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'cover/manor': 'cover/manor.png' });
+    const cover = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.cover = { manor: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(cover({ placeholder: { hue: 15 }, src: 'cover/manor.png' })).toEqual([at('cover.manor.src')]);
+    for (const src of ['cover/tide.png', 'cover/manor', 'cover/manor/plate.png', 'manor.png', 'cover/manor.avif', 7]) {
+      expect(cover({ src }), String(src)).toEqual([at('cover.manor.src')]);
+    }
+    expect(cover({ src: 'cover/manor.png', hue: 15 })).toEqual([at('cover.manor.hue')]);
+  });
+
+  test('catalog: a still prop src form decodes', () => {
+    // R1: a still prop is its placeholder or its own PNG (`src: "prop/<id>.png"`), carried by `srcs`; a loop keeps its
+    // own `loop/<id>` directory form, and a `loop` beside a still src is refused.
+    const raw = rawCatalog();
+    raw.prop = { note: { src: 'prop/note.png' }, key: { placeholder: { hue: 120 } } };
+    const r = decodeAssetCatalog(raw);
+    expect(issues(r)).toEqual([]);
+    expect(r.ok && r.value.prop).toEqual({ key: { placeholder: { hue: 120 } } });
+    expect(r.ok && r.value.srcs).toEqual({ 'prop/note': 'prop/note.png' });
+    const prop = (entry: unknown): CatalogIssue[] => {
+      const c = rawCatalog();
+      c.prop = { note: entry };
+      return issues(decodeAssetCatalog(c));
+    };
+    expect(prop({ placeholder: { hue: 120 }, src: 'prop/note.png' })).toEqual([at('prop.note.src')]);
+    for (const src of ['prop/key.png', 'prop/note', 'prop/note/plate.png', 'note.png', 'loop/note', 'prop/note.gif', 7]) {
+      expect(prop({ src }), String(src)).toEqual([at('prop.note.src')]);
+    }
+    expect(prop({ src: 'prop/note.png', hue: 120 })).toEqual([at('prop.note.hue')]);
+    expect(prop({ src: 'prop/note.png', loop: { placeholder: { hue: 20, frames: 6 }, fps: 8 } })).toEqual([at('prop.note.src')]);
+    // A loop prop's own form is untouched by this lane.
+    const loop = rawCatalog();
+    loop.prop = { fire: { loop: { src: 'loop/fire', fps: 8 } } };
+    expect(issues(decodeAssetCatalog(loop))).toEqual([]);
   });
 
   test('catalog: a loop prop decodes with its frames and fps', () => {
@@ -269,8 +369,56 @@ function rootAttrs(svg: string): { width: string; height: string; viewBox: strin
   return { width: attr('width'), height: attr('height'), viewBox: attr('viewBox') };
 }
 
+/** An SVG's RGBA px, as sharp rasterizes it at its own size: exactly what the encoder is handed. */
+async function rasterOf(svg: string): Promise<{ data: Uint8Array; w: number; h: number }> {
+  const { data, info } = await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data: new Uint8Array(data), w: info.width, h: info.height };
+}
+
+/** The RGB a flat CSS fill rasterizes to: the expected px, with no colour maths duplicated in the test. */
+async function rgbOf(fill: string): Promise<readonly [number, number, number]> {
+  const { data } = await rasterOf(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect x="0" y="0" width="2" height="2" fill="${fill}"/></svg>`);
+  return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0];
+}
+
+/** The px at a box's centre. */
+function centre(px: { readonly data: Uint8Array; readonly w: number }, [x, y, w, h]: Box): readonly [number, number, number] {
+  const i = (Math.round(y + h / 2) * px.w + Math.round(x + w / 2)) * 4;
+  return [px.data[i] ?? 0, px.data[i + 1] ?? 0, px.data[i + 2] ?? 0];
+}
+
 describe('placeholder', () => {
   const HUE30: CatalogImage = { placeholder: { hue: 30 } };
+
+  test('assets: renderPlaceholder without faces is the trunk string', () => {
+    // R0's pin (STOP S3): the two-argument call is the string every other lane's sampler expects, byte for byte.
+    expect(renderPlaceholder('bg/cafe' as AssetId, HUE30).svg).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="2048" viewBox="0 0 1080 2048">' +
+        '<rect x="0" y="0" width="1080" height="2048" fill="hsl(30 40% 32%)"/>' +
+        '<rect x="0" y="1270" width="1080" height="778" fill="hsl(30 35% 22%)"/>' +
+        '<text x="540" y="1024" text-anchor="middle" font-family="sans-serif" font-size="77" fill="hsl(30 30% 92%)">bg/cafe</text>' +
+        '</svg>',
+    );
+    // An empty list adds no separator, no rect and no reordering.
+    expect(renderPlaceholder('bg/cafe' as AssetId, HUE30, []).svg).toBe(renderPlaceholder('bg/cafe' as AssetId, HUE30).svg);
+  });
+
+  test('assets: renderPlaceholder paints the faces under the label', async () => {
+    // R0's red-first (RULING 246 I5): a pixel check, never a rect count - a bg placeholder already draws two rects.
+    const faces = [
+      { box: [260, 324, 560, 580] as Box, fill: 'hsl(225 45% 55%)' },
+      { box: [430, 324, 220, 230] as Box, fill: 'hsl(225 30% 24%)' },
+    ] as const;
+    const painted = renderPlaceholder('bg/cafe' as AssetId, HUE30, faces);
+    const px = await rasterOf(painted.svg);
+    // Each face at its own box, the later one over the earlier where they overlap.
+    expect(centre(px, faces[0].box)).toEqual(await rgbOf('hsl(225 45% 55%)'));
+    expect(centre(px, faces[1].box)).toEqual(await rgbOf('hsl(225 30% 24%)'));
+    // Nothing else moves: the band outside the faces, and the label, which stays the last thing drawn.
+    expect(centre(px, [0, 0, 100, 100])).toEqual(await rgbOf('hsl(30 40% 32%)'));
+    expect(painted.svg.endsWith('>bg/cafe</text></svg>')).toBe(true);
+    expect(painted.svg.lastIndexOf('<rect')).toBeLessThan(painted.svg.indexOf('<text'));
+  });
 
   test('placeholder: canonical sizes per namespace', () => {
     const cases: ReadonlyArray<readonly [string, number, number]> = [
@@ -1269,6 +1417,38 @@ function shotsUsage(chapters: Readonly<Record<string, ShotChapter>>): unknown {
 const SHOT_FILES: Readonly<Record<string, unknown>> = { 'assets/catalog.json': SHOT_CATALOG, 'story/shots.json': SHOT_LIST };
 const SHOT_REPO: Readonly<Record<string, unknown>> = { ...SHOT_FILES, 'server/content/build/shots.json': shotsUsage(SHOT_CHAPTERS) };
 
+/** The fixture's shot catalog, decoded. */
+function shotCatalog(): AssetCatalog {
+  const decoded = decodeAssetCatalog(SHOT_CATALOG);
+  if (!decoded.ok) {
+    throw new Error('invariant: the fixture catalog decodes');
+  }
+  return decoded.value;
+}
+
+/** The fixture's `cafe` shot: a close-up of ally, face view, at rest in neutral. */
+function cafeShot(): Shot {
+  return { id: 'cafe' as BgId, loc: 'cafe' as Shot['loc'], frame: 'close', cast: [{ char: 'ally' as CharId, view: 'face', rest: 'neutral' as ExprId, figure: false }] };
+}
+
+/** A shot's layers as the pure side builds them, and the rest faces its plate must carry. */
+function shotFaces(shot: Shot, catalog: AssetCatalog): { readonly layers: ShotLayers; readonly faces: readonly PlateFace[] } {
+  const layers = placeholderLayers(shot, facesOf([]), catalog, CANONICAL_SIZE.bg);
+  return { layers, faces: plateFaces(layers, catalog) };
+}
+
+/** FAKE_ENCODERS recording every SVG the tool hands to the encoder, by its placeholder label. */
+function recordingSvgs(svgs: Record<string, string>): Encoders {
+  return {
+    ...FAKE_ENCODERS,
+    encodeImage: (svg, o) => {
+      const text = new TextDecoder().decode(svg);
+      svgs[/<text\b[^>]*>([^<]+)<\/text>/.exec(text)?.[1] ?? '(no label)'] = text;
+      return FAKE_ENCODERS.encodeImage(svg, o);
+    },
+  };
+}
+
 /**
  * Shots §4.1 (lane SH3c): `cafe` as a src shot (`bg.cafe = { src: 'shot/cafe' }`), ally with `surprised` too; free ch1
  * shows ally at rest and smiling, both spoken, paid ch2 ally surprised. So `bg/cafe`, `sheet/cafe`,
@@ -1479,6 +1659,107 @@ describe('assets', () => {
   });
   afterEach(() => {
     rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("assets: a placeholder plate paints a face member's rest head and hair", async () => {
+    // R0: the tool paints the plate it encodes from the catalog branch with the shot's rest faces (the runtime plans
+    // no layer for them), and nothing else: the packed files stay the pure packer's bytes.
+    writeRepo(repo, SHOT_REPO);
+    const svgs: Record<string, string> = {};
+    const r = await runTool(repo, recordingSvgs(svgs));
+    expect(r.code, r.err.join('\n')).toBe(0);
+    const { layers, faces } = shotFaces(cafeShot(), shotCatalog());
+    const [head, hair] = faces;
+    if (head === undefined || hair === undefined) {
+      throw new Error('invariant: the fixture shot has a face member with a hair lock');
+    }
+    const px = await rasterOf(svgs['bg/cafe'] ?? '');
+    expect(centre(px, head.box)).toEqual(await rgbOf(head.fill));
+    expect(centre(px, hair.box)).toEqual(await rgbOf(hair.fill));
+    // The plate's own bands are untouched outside the faces.
+    expect(centre(px, [0, 0, 100, 100])).toEqual(await rgbOf('hsl(18 40% 32%)'));
+    // Every packed file is the pure packer's bytes, and none of them carries the plate's rest paint.
+    for (const [id, file] of packShot(layers).files) {
+      expect(svgs[id], id).toBe(shotFileSvg(file));
+    }
+    for (const id of Object.keys(svgs).filter((k) => /^(sheet|face|talk)\//.test(k))) {
+      expect(svgs[id], id).not.toContain(head.fill);
+    }
+  });
+
+  test("assets: a cast-less shot's plate and a bg that is no shot are not painted", async () => {
+    const svgs: Record<string, string> = {};
+    // A repository without a shot list: every bg is a plain placeholder.
+    writeRepo(repo);
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    expect(svgs['bg/cafe']).toBe(renderPlaceholder('bg/cafe' as AssetId, { placeholder: { hue: 18 } }).svg);
+    // The shot pipeline's implied cast-less `archive`: its plate is the two-argument string too.
+    writeRepo(repo, SHOT_REPO);
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    expect(svgs['bg/archive']).toBe(renderPlaceholder('bg/archive' as AssetId, { placeholder: { hue: 45 } }).svg);
+  });
+
+  test('assets: the half tier carries the rest face', async () => {
+    // The encoder halves the plate raster (`encode.ts` `halfRgba`): the rest head survives it.
+    writeRepo(repo, SHOT_REPO);
+    const svgs: Record<string, string> = {};
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    const { faces } = shotFaces(cafeShot(), shotCatalog());
+    const head = faces[0];
+    if (head === undefined) {
+      throw new Error('invariant: the fixture shot has a face member');
+    }
+    const full = await rasterOf(svgs['bg/cafe'] ?? '');
+    const half = halfRgba(full.data, full.w, full.h);
+    const i = (Math.floor((head.box[1] + head.box[3] / 2) / 2) * (full.w / 2) + Math.floor((head.box[0] + head.box[2] / 2) / 2)) * 4;
+    const want = await rgbOf(head.fill);
+    for (const k of [0, 1, 2] as const) {
+      expect(Math.abs((half[i + k] ?? 0) - want[k]), `channel ${k}`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("assets: every face-view shot's plate carries its rest face", async () => {
+    // RULING 246 I3: the paint is not optional. Every shot of the list with a face-view member carries its rest head
+    // and hair; a back-view shot and a cast-less shot keep the two-argument plate. A future face-view shot that loses
+    // the paint goes red here.
+    const shots: readonly Shot[] = [
+      { id: 'cafe' as BgId, loc: 'cafe' as Shot['loc'], frame: 'close', cast: [{ char: 'ally' as CharId, view: 'face', rest: 'neutral' as ExprId, figure: false }] },
+      { id: 'archive' as BgId, loc: 'archive' as Shot['loc'], frame: 'wide', cast: [{ char: 'ally' as CharId, view: 'back', rest: 'neutral' as ExprId, figure: false }] },
+      { id: 'room' as BgId, loc: 'room' as Shot['loc'], frame: 'insert', cast: [] },
+    ];
+    const list = { locs: [{ id: 'cafe', light: null }, { id: 'archive', light: null }, { id: 'room', light: null }], shots };
+    const chapters = {
+      ch1: {
+        shots: {
+          cafe: cafeNeed([['neutral', true]], 'ch1'),
+          archive: { cast: { ally: { view: 'back', rest: 'neutral', figure: false } }, faces: {}, frame: 'wide', loc: 'archive', camTargets: [], motions: [], room: null },
+          room: { cast: {}, faces: {}, frame: 'insert', loc: 'room', camTargets: [], motions: [], room: null },
+        },
+        assets: ['bg/archive', 'bg/cafe', 'bg/room', 'sheet/archive', 'sheet/cafe', 'talk/cafe/ally/neutral'],
+      },
+      ch2: { shots: {}, assets: [] },
+    };
+    writeRepo(repo, { 'assets/catalog.json': SHOT_CATALOG, 'story/shots.json': list, 'server/content/build/shots.json': shotsUsage(chapters) });
+    const svgs: Record<string, string> = {};
+    const r = await runTool(repo, recordingSvgs(svgs));
+    expect(r.code, r.err.join('\n')).toBe(0);
+    expect(shots.filter((s) => s.cast.some((m) => m.view === 'face')).map((s) => s.id), 'non-vacuous: one face-view shot').toEqual(['cafe']);
+    const catalog = shotCatalog();
+    for (const entry of shots) {
+      const id = `bg/${entry.id}` as AssetId;
+      const { faces } = shotFaces(entry, catalog);
+      const plate = svgs[id] ?? '';
+      const head = faces[0];
+      if (head === undefined) {
+        const image = catalogImage(catalog, id);
+        if (image === undefined) {
+          throw new Error('invariant: the fixture catalog has the shot bg');
+        }
+        expect(plate, entry.id).toBe(renderPlaceholder(id, image).svg);
+        continue;
+      }
+      expect(centre(await rasterOf(plate), head.box), entry.id).toEqual(await rgbOf(head.fill));
+    }
   });
 
   test("assets: a placeholder bg's ambient is packed into its shot's sheet and its rig", () => {
@@ -2422,6 +2703,189 @@ describe('assets', () => {
       for (const f of ['avif', 'webp'] as const) {
         expect(alphaProblems(`prop/fire ${tier} ${f}`, await decodeRaster(shipped(e, f)), px)).toEqual([]);
       }
+    }
+  }, 60_000);
+
+  test('assets: a src image of a cg, a char expression, a still prop and a cover is encoded in a temp root', async () => {
+    // R1: `assets/src/<asset id>.png` for a cg, a character expression, a still prop and a cover is encoded from px by
+    // the existing sharp path (its AVIF q searched against R6), and written into the manifest, the tier
+    // and the fingerprint files exactly as a placeholder is. The real encoders run here, on planted real PNGs.
+    const catalog = {
+      ...REPO_CATALOG,
+      cg: { letter: { src: 'cg/letter.png' } },
+      chars: { ally: { exprs: { neutral: { placeholder: { hue: 200 } }, smile: { src: 'char/ally/smile.png' } } } },
+      prop: { note: { src: 'prop/note.png' } },
+      cover: { manor: { src: 'cover/manor.png' } },
+    };
+    // ch1 (free) names the placeholder expression beside the src one (one canvas for both, MEMORY-PLAN 4.B), the src
+    // expression and the still prop; ch2 (paid) alone names the cg, so its files are gated and fingerprinted.
+    const usage = {
+      chapters: {
+        ch1: { assets: ['char/ally/neutral', 'char/ally/smile', 'prop/note'], knots: {} },
+        ch2: { assets: ['cg/letter'], knots: {} },
+      },
+    };
+    writeRepo(repo, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+    /** A src image's px: one flat colour, opaque everywhere (`feather` 0, a cover) or inside a feathered transparent margin. */
+    const srcPx = (w: number, h: number, rgb: readonly [number, number, number], feather: number): Raster => {
+      const data = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const d = Math.min(x, y, w - 1 - x, h - 1 - y);
+          const a = feather === 0 ? 1 : Math.max(0, Math.min(1, (d - feather) / feather));
+          data.set([rgb[0], rgb[1], rgb[2], Math.round(255 * a)], (y * w + x) * 4);
+        }
+      }
+      return { data, w, h };
+    };
+    const wanted: ReadonlyArray<readonly [AssetId, { readonly w: number; readonly h: number }, boolean]> = [
+      ['cg/letter' as AssetId, CANONICAL_SIZE.cg, true],
+      ['char/ally/smile' as AssetId, CANONICAL_SIZE.char, true],
+      ['prop/note' as AssetId, CANONICAL_SIZE.prop, true],
+      ['cover/manor' as AssetId, CANONICAL_SIZE.cover, false],
+    ];
+    const sources = new Map<AssetId, Raster>();
+    for (const [id, size, halfDue] of wanted) {
+      const px = srcPx(size.w, size.h, [200, 40, 90], halfDue ? 16 : 0);
+      sources.set(id, px);
+      plant(repo, `assets/src/${id}.png`, await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+    }
+    const r = await runTool(repo, { encodeImage, synthWav, encodeRaster });
+    expect(r.code, r.err.join('\n')).toBe(0);
+    // Every src image is an image entry at its source's size, in the manifest its tier puts it in (a cover in
+    // covers.json), with its half pair where the namespace asks for one - and never for a cover.
+    const ch1 = JSON.parse(readRel(repo, 'client/src/story-gen/free/ch1.assets.json')) as { assets: Record<string, RawEntry> };
+    const ch2 = JSON.parse(readRel(repo, 'server/content/chapters/ch2/assets.json')) as { assets: Record<string, RawEntry> };
+    const covers = JSON.parse(readRel(repo, 'client/src/story-gen/covers.json')) as { assets: Record<string, RawEntry> };
+    const entryOf: Record<string, RawEntry | undefined> = {
+      'cg/letter': ch2.assets['cg/letter'],
+      'char/ally/smile': ch1.assets['char/ally/smile'],
+      'prop/note': ch1.assets['prop/note'],
+      'cover/manor': covers.assets['cover/manor'],
+    };
+    const fileOf = (e: RawEntry | undefined, f: 'avif' | 'webp'): Uint8Array => {
+      const url = String((e?.[f] as { url?: unknown } | undefined)?.url);
+      const dir = url.startsWith('/api/assets/') ? join(repo, 'server', 'content', 'assets') : join(repo, 'client', 'public', 'assets');
+      return readFileSync(join(dir, url.slice(url.lastIndexOf('/') + 1)));
+    };
+    for (const [id, px] of sources) {
+      const entry = entryOf[id];
+      const halfDue = wanted.find(([w]) => w === id)?.[2] === true;
+      expect(entry?.['kind'], id).toBe('image');
+      expect([entry?.['w'], entry?.['h']], id).toEqual([px.w, px.h]);
+      const half = entry?.['half'] as RawEntry | undefined;
+      expect(half !== undefined, `${id}: half`).toBe(halfDue);
+      // The real codecs, each slot its own format: an AVIF in the .avif slot, a WebP in the .webp slot.
+      for (const [tier, e] of [['full', entry], ['half', half]] as const) {
+        if (e === undefined) {
+          continue;
+        }
+        // libheif reports AVIF as format 'heif' with AV1 compression (verified on sharp 0.35.5), so the .avif slot
+        // is proven by both, as `encode: avif and webp carry the reported dims` asserts.
+        const avifMeta = await sharp(fileOf(e, 'avif')).metadata();
+        expect({ format: avifMeta.format, compression: avifMeta.compression }, `${id} ${tier} avif`).toEqual({
+          format: 'heif',
+          compression: 'av1',
+        });
+        expect((await imageFacts(fileOf(e, 'webp')))?.format, `${id} ${tier} webp`).toBe('webp');
+        // R6 on every shipped file, independently of the tool's own check: both tiers, both slots, each against the
+        // px its tier was encoded from (the half's is the halved source).
+        const source = tier === 'full' ? px : halfOf(px);
+        for (const f of ['avif', 'webp'] as const) {
+          expect(alphaProblems(`${id} ${tier} ${f}`, await decodeRaster(fileOf(e, f)), source), `${id} ${tier} ${f}`).toEqual([]);
+        }
+      }
+      // The source's own px survive: nothing is painted over the art (RULING 241 (b): what a real plate shows is what
+      // ships, measured here on the planted PNG).
+      const shipped = await decodeRaster(fileOf(entry, 'avif'));
+      const i = (Math.floor(px.h / 2) * px.w + Math.floor(px.w / 2)) * 4;
+      for (const k of [0, 1, 2] as const) {
+        expect(Math.abs((shipped.data[i + k] ?? 0) - (px.data[i + k] ?? 0)), `${id}: channel ${k}`).toBeLessThanOrEqual(12);
+      }
+    }
+    // What the client loads (review I2): every manifest the tool wrote, read back from disk and decoded by the
+    // runtime's own decoders, so the rules they enforce at load time hold for a src image - the exact keys,
+    // `decodedBytes = w × h × 4`, the half's exact halving, a char half on the CHAR_HALF_CANVAS_H canvas and the half
+    // under its entry's own prefix (principle 0: a public half of a gated file would ship that art free).
+    expect(decodeAssetManifest(ch1)).toEqual({ ok: true, value: ch1 });
+    expect(decodeAssetManifest(ch2)).toEqual({ ok: true, value: ch2 });
+    expect(decodeCoverManifest(covers)).toEqual({ ok: true, value: covers });
+    // The tier: the paid-only cg is gated and named in fingerprints.assets.json by the hash of the bytes written.
+    const fp = decodeAssetFingerprints(JSON.parse(readRel(repo, 'server/content/build/fingerprints.assets.json')));
+    const gated = fp.ok ? fp.value.files.filter((x) => x.asset === 'cg/letter') : [];
+    expect(gated.map((x) => x.name).sort()).toEqual(listDir(repo, 'server/content/assets').filter((n) => n.startsWith('cg-letter-')));
+    expect(gated.length).toBeGreaterThan(0);
+    const entry = entryOf['cg/letter'];
+    const byName = new Map<string, Uint8Array>();
+    for (const e of [entry, entry?.['half'] as RawEntry | undefined]) {
+      for (const f of ['avif', 'webp'] as const) {
+        const url = String((e?.[f] as { url?: unknown } | undefined)?.url);
+        byName.set(url.slice(url.lastIndexOf('/') + 1), fileOf(e, f));
+      }
+    }
+    for (const x of gated) {
+      const bytes = byName.get(x.name);
+      expect(bytes, x.name).toBeDefined();
+      expect(sha256Hex(bytes ?? new Uint8Array()), x.name).toBe(x.sha256);
+    }
+    expect(String((entry?.['avif'] as { url?: unknown } | undefined)?.url)).toMatch(/^\/api\/assets\/cg-letter-[0-9a-f]{8}\.avif$/);
+  }, 120_000);
+
+  test('assets: a src character expression off the half canvas is refused', async () => {
+    // R1 (review I1): a char's half is asked on the CHAR_HALF_CANVAS_H canvas (`halfAsk`) and the encoder makes it only
+    // when the source is exactly that high, so a source of any other even height would ship with no half pair and no
+    // problem - and at the half tier the runtime then loads the full file (MEMORY-PLAN 4.C, principle 4). The tool
+    // refuses it by name instead: a source is never trimmed, padded or resized.
+    // An all-src character, so nothing else can refuse the run: `canvasProblems` accepts one canvas per character, and
+    // this expression is its character's only one (RULING 269's all-src character).
+    const catalog = {
+      ...REPO_CATALOG,
+      chars: { ally: { exprs: { smile: { src: 'char/ally/smile.png' } } } },
+    };
+    const usage = {
+      chapters: {
+        ...REPO_USAGE.chapters,
+        ch1: { ...REPO_USAGE.chapters.ch1, assets: ['bg/cafe', 'bgm/calm', 'char/ally/smile'] },
+      },
+    };
+    writeRepo(repo, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+    const px = featheredNoise(1024, 1024);
+    plant(repo, 'assets/src/char/ally/smile.png', await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+    const calls: string[] = [];
+    const r = await runTool(repo, recordingEncoders(FAKE_ENCODERS, calls));
+    expect(r.code, r.err.join('\n')).toBe(1);
+    expect(r.err).toEqual([
+      'assets: char/ally/smile: assets/src/char/ally/smile.png: 1024 px high, a character source is 1536 px high (its half tier needs that canvas; a source is never trimmed or resized)',
+    ]);
+    expect(calls).toEqual([]);
+    wroteNothing(repo, 'a char off the half canvas');
+  }, 60_000);
+
+  test('assets: a src image that is not an even-sided raster of at most 2048 px a side is refused', async () => {
+    // R1 (review M3): `srcImage`'s raster rule, the one `encodeRaster` would otherwise throw on. Each case is one
+    // input problem by name: no encode, nothing written.
+    const catalog = { ...REPO_CATALOG, cg: { letter: { src: 'cg/letter.png' } } };
+    const usage = {
+      chapters: {
+        ...REPO_USAGE.chapters,
+        ch1: { ...REPO_USAGE.chapters.ch1, assets: ['bg/cafe', 'bgm/calm', 'char/ally/neutral', 'cg/letter'] },
+      },
+    };
+    const cases: ReadonlyArray<{ name: string; size: readonly [number, number]; err: string }> = [
+      { name: 'an odd side', size: [1023, 1024], err: 'assets: cg/letter: assets/src/cg/letter.png: 1023×1024 is not an even-sided raster of at most 2048 px a side' },
+      { name: 'a side over 2048', size: [2050, 64], err: 'assets: cg/letter: assets/src/cg/letter.png: 2050×64 is not an even-sided raster of at most 2048 px a side' },
+    ];
+    for (const c of cases) {
+      const root = join(repo, c.name.replaceAll(' ', '-'));
+      writeRepo(root, { 'assets/catalog.json': catalog, 'server/content/build/usage.json': usage });
+      const px = featheredNoise(c.size[0], c.size[1]);
+      plant(root, 'assets/src/cg/letter.png', await sharp(px.data, { raw: { width: px.w, height: px.h, channels: 4 } }).png().toBuffer());
+      const calls: string[] = [];
+      const r = await runTool(root, recordingEncoders(FAKE_ENCODERS, calls));
+      expect(r.code, c.name).toBe(1);
+      expect(r.err, c.name).toEqual([c.err]);
+      expect(calls, c.name).toEqual([]);
+      wroteNothing(root, c.name);
     }
   }, 60_000);
 

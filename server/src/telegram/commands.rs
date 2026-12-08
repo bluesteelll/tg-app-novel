@@ -1,6 +1,7 @@
 //! The bot's commands (PP "Bot commands"; payments-stars: `/terms`, `/support`, `/paysupport`): `/start` with a
-//! button that opens the Mini App, `/terms`, `/support`, `/paysupport`, `/privacy`, and the admin's `/refund <charge>`
-//! (or `/refund <charge> <payer>` for a charge the database does not hold, D2).
+//! button that opens the Mini App, `/terms`, `/support`, `/paysupport`, `/privacy`, the admin's `/refund <charge>`
+//! (or `/refund <charge> <payer>` for a charge the database does not hold, D2) and the admin's `/erase <user_id>`
+//! (the erasure of one player, R3). Neither admin command is in the published menu.
 //! Only a text message in a private chat with a sender is answered, in the sender's language (K29), in that chat: a
 //! group never sees a reply (`/paysupport` lists the sender's payments). Free text gets no reply and no Bot API call.
 //!
@@ -37,6 +38,8 @@ pub enum Command<'a> {
     Privacy,
     /// `/refund`, with the rest of the text trimmed (`None` when there is none).
     Refund(Option<&'a str>),
+    /// `/erase`, with the rest of the text trimmed (`None` when there is none).
+    Erase(Option<&'a str>),
     /// Any other `/name`.
     Unknown,
 }
@@ -51,6 +54,7 @@ impl Command<'_> {
             Command::PaySupport => "paysupport",
             Command::Privacy => "privacy",
             Command::Refund(_) => "refund",
+            Command::Erase(_) => "erase",
             Command::Unknown => "unknown",
         }
     }
@@ -71,14 +75,18 @@ pub fn parse_command(text: &str) -> Option<Command<'_>> {
         "paysupport" => Command::PaySupport,
         "privacy" => Command::Privacy,
         "refund" => Command::Refund(Some(rest.trim()).filter(|arg| !arg.is_empty())),
+        "erase" => Command::Erase(Some(rest.trim()).filter(|arg| !arg.is_empty())),
         _ => Command::Unknown,
     })
 }
 
 /// A text message (D6): answered only when it is a command in a private chat with a sender, in the sender's language,
 /// in that chat. A reply the gateway fails to send is logged. `Err` (the webhook answers 500 and Telegram redelivers
-/// the command) only when an admin refund's database step failed; a `/paysupport` read failure is answered and
-/// acknowledged — a 500 would hold the chat's later updates, the payer's `successful_payment` included (critique O2).
+/// the command) only when an admin refund's or an admin erasure's database step failed; a `/paysupport` read failure
+/// is answered and acknowledged — a 500 would hold the chat's later updates, the payer's `successful_payment` included
+/// (critique O2). An `/erase` that failed is redelivered on purpose (the erasure must not wait for a human), which
+/// holds the admin chat's later updates for as long as the redelivery is pending: an admin who is also a payer may see
+/// their own `successful_payment` delayed (R3 decision 3, S-R3h).
 pub async fn on_text(st: &AppState, m: &Message) -> Result<(), sqlx::Error> {
     let (Some(text), Some(from)) = (m.text.as_deref(), m.from.as_deref()) else {
         return Ok(());
@@ -115,6 +123,11 @@ pub async fn on_text(st: &AppState, m: &Message) -> Result<(), sqlx::Error> {
             // leaks.
             None => plain(m, t.unknown_command.clone()),
             Some(admin) => plain(m, refund_reply(st, t, arg, admin).await?),
+        },
+        Command::Erase(arg) => match admin {
+            // The same gate, before any lookup: nothing about the target leaks.
+            None => plain(m, t.unknown_command.clone()),
+            Some(_) => plain(m, erase_reply(st, t, arg).await?),
         },
         Command::Unknown => plain(m, t.unknown_command.clone()),
     };
@@ -301,6 +314,50 @@ async fn refund_reply(
         }
         Err(RefundError::Db(e)) => Err(e),
     }
+}
+
+/// The `/erase` argument as the user to erase: one positive id; anything else is `None`.
+fn erase_arg(arg: Option<&str>) -> Option<UserId> {
+    let mut words = arg?.split_whitespace();
+    let (Some(word), None) = (words.next(), words.next()) else {
+        return None;
+    };
+    word.parse::<i64>().ok().filter(|id| *id > 0).map(UserId)
+}
+
+/// The admin's `/erase <user_id>`: the usage without a usable id, else the record line - the id and the time in unix
+/// seconds - of an erasure that ran in one transaction (`db::erase`). The tally is logged per table, never the id: the
+/// record line is the reply, and the erasure leaves no dated trace in the database. An id the database does not hold is
+/// erased like any other, so a redelivery or a replay after a restore changes nothing. A database error is `Err`:
+/// Telegram redelivers the command and the erasure completes without the operator (decision 3; answering 200 would
+/// lose a deletion request until a human retries).
+async fn erase_reply(
+    st: &AppState,
+    t: &LangTexts,
+    arg: Option<&str>,
+) -> Result<String, sqlx::Error> {
+    let Some(user) = erase_arg(arg) else {
+        return Ok(t.erase_usage.clone());
+    };
+    let at = st.clock.now();
+    let tally = match st.repo.erase_user(user).await {
+        Ok(tally) => tally,
+        Err(e) => {
+            tracing::error!(command = "erase", error = %e, "erasure failed; Telegram redelivers");
+            return Err(e);
+        }
+    };
+    tracing::info!(
+        command = "erase",
+        tables = tally.tables.len(),
+        rows = tally.total(),
+        tally = ?tally.tables,
+        "erasure committed"
+    );
+    Ok(fill(
+        &t.erase_done,
+        &[("user", &user.0.to_string()), ("at", &at.to_string())],
+    ))
 }
 
 /// `sendMessage` of `reply`, cut at [`CALL_DEADLINE`]; a failure is logged with the command's name.

@@ -2,8 +2,9 @@ import sharp from 'sharp';
 import { describe, expect, test } from 'vitest';
 
 import type { AssetCatalog } from '../../src/story/catalog.ts';
-import type { AssetId, BgId, CharId, ExprId } from '../../src/story/staging.ts';
+import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../../src/story/staging.ts';
 import type { Shot } from '../story/shots/list.ts';
+import { SHOT_USAGE_FILE } from '../story/shots/usage.ts';
 import type { ShotNeed } from '../story/shots/usage.ts';
 import type { Box, Member } from '../../src/story/shots.ts';
 import { decodeLook, stepWindow } from '../../src/story/shots.ts';
@@ -14,19 +15,21 @@ import {
   bandOf,
   castProblems,
   depthBase64,
+  faceNeedProblems,
   facesOf,
   headGroups,
   manifestLook,
   packShot,
   placeholderDepth,
   placeholderLayers,
+  plateFaces,
   plateProblems,
   plateauBits,
   plateauOf,
   shotFiles,
   shotFileSvg,
 } from './shots.ts';
-import type { CastLayers, Lattice, PackedFile, ShotLayers, ShotPack } from './shots.ts';
+import type { CastLayers, ChapterNeed, Lattice, PackedFile, ShotLayers, ShotPack } from './shots.ts';
 
 const PLATE = { w: 1080, h: 2048 } as const;
 
@@ -43,6 +46,19 @@ const CATALOG = {
   prop: {},
   cover: {},
 } as unknown as AssetCatalog; // a literal catalog of decoded shape
+
+/**
+ * The same fixture catalog with `ally/smile` as real art (R1c): a `src` entry, which `chars.ally.exprs` does not hold
+ * and `srcs` carries by asset id.
+ */
+const SRC_CATALOG = {
+  ...CATALOG,
+  chars: {
+    ally: { exprs: { neutral: { placeholder: { hue: 200 } }, angry: { placeholder: { hue: 10 } } } },
+    bob: { exprs: { neutral: { placeholder: { hue: 90 } } } },
+  },
+  srcs: { 'char/ally/smile': 'char/ally/smile.png' },
+} as unknown as AssetCatalog;
 
 function shot(id: string, frame: Shot['frame'], cast: ReadonlyArray<readonly [string, 'face' | 'back']>): Shot {
   return {
@@ -486,6 +502,31 @@ describe('shots checks', () => {
     expect(depthBase64(grid)).toHaveLength(416);
     expect([...Buffer.from(depthBase64(grid), 'base64')]).toEqual([...grid]);
   });
+
+  test('shots: plateFaces lists a head mask and its hair locks, and nothing for a back view', () => {
+    // R0: at rest the runtime plans neither a face layer nor its hair locks, so the plate must show them: per
+    // face-view member its head mask in the REST expression's hue (the non-rest layers' own 45 % / 55 % fill), then
+    // its hair locks in their own fills. A back view has no head mask and paints nothing; neither does a cast-less shot.
+    const two = shot('cafe_two', 'two', [['ally', 'face'], ['bob', 'back']]);
+    const layers = placeholderLayers(two, facesOf([need(two, { ally: [['neutral', true], ['smile', true]] })]), CATALOG, PLATE);
+    const [ally, bob] = layers.cast;
+    if (ally === undefined || bob === undefined) {
+      throw new Error('invariant: the fixture has two cast members');
+    }
+    const head = ally.masks.head;
+    const lock = ally.hair[0];
+    if (head === null || lock === undefined) {
+      throw new Error('invariant: a face member has a head mask and a hair lock');
+    }
+    // The rest (neutral, hue 200), not the smile (hue 160) the same fixture also needs.
+    expect(plateFaces(layers, CATALOG)).toEqual([
+      { box: head, fill: 'hsl(200 45% 55%)' },
+      { box: lock.layer.box, fill: 'hsl(200 30% 24%)' },
+    ]);
+    expect(bob.masks.head).toBeNull();
+    const alone = shot('cafe_wide', 'wide', []);
+    expect(plateFaces(placeholderLayers(alone, facesOf([]), CATALOG, PLATE), CATALOG)).toEqual([]);
+  });
 });
 
 describe('shots look', () => {
@@ -525,4 +566,21 @@ describe('shots look', () => {
     // No window, no look: the manifest then carries no `look` key.
     expect(manifestLook({})).toBeNull();
   });
+});
+
+test('assets: a shot whose cast shows a src expression is refused, not a stale usage', () => {
+  // R1c: a placeholder shot's cast may show only placeholder expressions. `ally/smile` as a `src` entry is real art,
+  // which chars.ally.exprs does not hold, so the tool refuses the shot list by name before any layer is built - never
+  // a stale build/shots.json, never a warning and never an incomplete plate.
+  const two = shot('cafe_two', 'two', [['ally', 'face'], ['bob', 'back']]);
+  const shown: readonly ChapterNeed[] = [{ ch: 'ch1' as ChapterId, need: need(two, { ally: [['neutral', true], ['smile', false]] }) }];
+  expect(faceNeedProblems('cafe_two' as BgId, shown, CATALOG)).toEqual([]); // the control: a placeholder cast is clean
+  expect(faceNeedProblems('cafe_two' as BgId, shown, SRC_CATALOG)).toEqual([
+    `${SHOT_USAGE_FILE}: cafe_two: ally shows smile, which is real art (a src entry); a placeholder shot's cast may show only placeholders - make the shot a src shot or change its cast`,
+  ]);
+  // An expression that is neither a placeholder nor a src keeps the stale-usage wording.
+  const stale: readonly ChapterNeed[] = [{ ch: 'ch1' as ChapterId, need: need(two, { ally: [['grin', false]] }) }];
+  expect(faceNeedProblems('cafe_two' as BgId, stale, CATALOG)).toEqual([
+    `${SHOT_USAGE_FILE}: ch1 shows ally in grin in cafe_two, which assets/catalog.json does not define (run the story tool)`,
+  ]);
 });

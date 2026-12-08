@@ -824,6 +824,17 @@ test('controller: stats reports the cue fields before the mount', () => {
   c.destroy();
 });
 
+test('controller: stats reports the label fields before the mount', () => {
+  const c = createSceneController();
+  const s = c.stats();
+  // No model before the mount, so the three label figures are reported as zero (dropping the pre-mount literal
+  // leaves them undefined).
+  expect(s.labels).toBe(0);
+  expect(s.labelBytes).toBe(0);
+  expect(s.labelLoops).toBe(0);
+  c.destroy();
+});
+
 test('controller: a cue that arrives before the mount plays nothing', () => {
   const c = createSceneController();
   const plays: Array<() => void> = [];

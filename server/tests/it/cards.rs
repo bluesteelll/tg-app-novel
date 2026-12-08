@@ -1117,6 +1117,7 @@ fn achievements_repo_called_only_from_cards_api() {
             "src/api/cards.rs" => &CARD_CALLS,
             "src/api/social.rs" => &SOCIAL_CALLS,
             "src/db/mod.rs" => &["achievement_unlocks"],
+            "src/db/erase.rs" => &["achievement_unlocks"],
             _ => &[],
         };
         for (line, word) in

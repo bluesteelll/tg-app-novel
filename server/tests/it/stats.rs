@@ -1790,6 +1790,7 @@ fn stats_repo_called_only_from_stats_api() {
             "src/db/achievements.rs" => &["stat_events"],
             "src/db/social.rs" => &["stat_events"],
             "src/db/mod.rs" => &["stat_events"],
+            "src/db/erase.rs" => &["stat_events"],
             _ => &[],
         };
         for (line, word) in code_identifiers(text).filter(|(_, w)| STATS_REPO_WORDS.contains(w)) {

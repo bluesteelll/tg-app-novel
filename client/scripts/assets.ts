@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { AssetCatalog, ChapterListEntry, Result } from '../src/story/catalog.ts';
 import type { AssetId, BgId, ChapterId } from '../src/story/staging.ts';
 import type { WorldSource } from '../src/world/types.ts';
-import { decodeDepth, decodeRaster, encodeImage, encodeRaster, halfRgba, imageFacts } from './assets/encode.ts';
+import { MAX_SIDE, decodeDepth, decodeRaster, encodeImage, encodeRaster, halfRgba, imageFacts } from './assets/encode.ts';
 import type { EncodedImage, HalfAsk } from './assets/encode.ts';
 import { DEFAULT_Q, alphaProblems, cropRaster, decodeShotSource, extractShot, roomPropRects } from './assets/extract.ts';
 import type { RoomRect } from './assets/extract.ts';
@@ -24,16 +24,19 @@ import {
   canvasProblems,
   catalogAudio,
   catalogImage,
+  catalogImageSrc,
   decodeAssetCatalog,
   decodeWorldSource,
   gatedCopies,
   halfAsk,
   isShotFile,
   planAssets,
+  srcCanvasProblem,
   tierAll,
 } from './assets/manifest.ts';
 import type { ChapterShotKeys, Encoded } from './assets/manifest.ts';
 import { CANONICAL_SIZE, renderPlaceholder } from './assets/placeholder.ts';
+import type { PlateFace } from './assets/placeholder.ts';
 import {
   castProblems,
   faceNeedProblems,
@@ -46,6 +49,7 @@ import {
   packShot,
   placeholderDepth,
   placeholderLayers,
+  plateFaces,
   plateProblems,
   shotFileRaster,
   shotFileSvg,
@@ -128,6 +132,8 @@ type ShotPacking = {
   readonly warnings: readonly string[];
   readonly rasters: ReadonlyMap<AssetId, RasterJob>;
   readonly svgFiles: ReadonlyMap<AssetId, PackedFile>;
+  /** Per placeholder shot, the rest faces its plate must show (R0); a `src` shot's plate is never painted. */
+  readonly plateFaces: ReadonlyMap<BgId, readonly PlateFace[]>;
 };
 
 /** A `src` shot, extracted and packed: the shot, its R8 warnings, its files to encode. */
@@ -245,6 +251,7 @@ async function packShots(root: string, usage: ShotUsage, list: ShotList, catalog
   const warnings: string[] = [];
   const rasters = new Map<AssetId, RasterJob>();
   const svgFiles = new Map<AssetId, PackedFile>();
+  const plates = new Map<BgId, readonly PlateFace[]>();
   // R8 reads each chapter's world once; a world that does not decode is one problem, whichever shots it draws.
   const worlds = new Map<ChapterId, WorldSource | null>();
   const world = (ch: ChapterId): WorldSource | null => {
@@ -285,12 +292,13 @@ async function packShots(root: string, usage: ShotUsage, list: ShotList, catalog
       const layers = placeholderLayers(shot, facesOf(ns.map((n) => n.need)), catalog, CANONICAL_SIZE.bg);
       const pack = packShot(layers);
       shots.set(s, { shot, layers, pack, depth: null });
+      plates.set(s, plateFaces(layers, catalog));
       for (const [id, f] of pack.files) {
         svgFiles.set(id, f);
       }
     }
   }
-  return { shots, problems, refused, warnings, rasters, svgFiles };
+  return { shots, problems, refused, warnings, rasters, svgFiles, plateFaces: plates };
 }
 
 /**
@@ -329,6 +337,31 @@ async function srcLoop(root: string, atlas: AssetId, src: string): Promise<Resul
 async function loopRaster(file: PackedFile<string>): Promise<Raster> {
   const items = await Promise.all(file.items.map(async (it) => ({ ...it, fill: await decodeRaster(readFileSync(it.fill)) })));
   return shotFileRaster({ ...file, items });
+}
+
+/**
+ * R1: a `src` image's own PNG (`assets/src/<src>`): an 8-bit PNG by its header (D5), even-sided and at most `MAX_SIDE`
+ * px a side, as `encodeRaster` requires of a raster, and on the canvas its half tier asks for (`srcCanvasProblem`).
+ * Every problem is returned by name, nothing thrown.
+ */
+async function srcImage(root: string, id: AssetId, src: string): Promise<Result<Uint8Array, string[]>> {
+  const abs = path.join(root, 'assets', 'src', ...src.split('/'));
+  if (!existsSync(abs)) {
+    return { ok: false, error: [`${id}: assets/src/${src}: missing (a src image is its own PNG under assets/src/)`] };
+  }
+  const bytes = readFileSync(abs);
+  const f = await imageFacts(bytes);
+  if (f === null || f.format !== 'png' || f.depth !== 'uchar') {
+    return { ok: false, error: [`${id}: assets/src/${src}: ${f === null ? 'not an image' : `${f.format}, ${f.depth}`}, not an 8-bit PNG (D5)`] };
+  }
+  if (f.w % 2 !== 0 || f.h % 2 !== 0 || f.w > MAX_SIDE || f.h > MAX_SIDE) {
+    return { ok: false, error: [`${id}: assets/src/${src}: ${f.w}×${f.h} is not an even-sided raster of at most ${MAX_SIDE} px a side`] };
+  }
+  const canvas = srcCanvasProblem(id, src, f.h);
+  if (canvas !== null) {
+    return { ok: false, error: [canvas] };
+  }
+  return { ok: true, value: bytes };
 }
 
 /**
@@ -475,6 +508,19 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
       loopSvgs.set(atlas, file);
     }
   }
+  // R1: a still image's `src` form (a cg, a character expression, a still prop, a cover): its own PNG under
+  // `assets/src/`, encoded from px like a `src` loop atlas (its AVIF q searched against R6), never trimmed
+  // or resized. Every problem is an input error, reported before anything is encoded.
+  const srcRasters = new Map<AssetId, RasterJob>();
+  for (const [id, src] of Object.entries(source?.srcs ?? {})) {
+    const r = await srcImage(root, id as AssetId, src);
+    if (r.ok) {
+      const bytes = r.value;
+      srcRasters.set(id as AssetId, { px: () => decodeRaster(bytes), q: DEFAULT_Q, search: true });
+    } else {
+      problems.push(...r.error);
+    }
+  }
   // Shots §2.4: with a shot list, the effective catalog (an implied placeholder bg per declared shot it lacks, SH2's
   // cut Q7) and build/shots.json, which the story tool writes beside usage.json; without one, today's path exactly.
   const shotList = source !== null && hasShotList ? read(SHOTS_FILE, (raw) => decodeShotList(raw, source)) : null;
@@ -490,7 +536,7 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
   const packing: ShotPacking =
     shotList !== null && shotUsage !== null && catalog !== null
       ? await packShots(root, shotUsage, shotList, catalog)
-      : { shots: new Map(), problems: [], refused: new Set(), warnings: [], rasters: new Map(), svgFiles: new Map() };
+      : { shots: new Map(), problems: [], refused: new Set(), warnings: [], rasters: new Map(), svgFiles: new Map(), plateFaces: new Map() };
   const { shots } = packing;
   problems.push(...packing.problems);
   // R8 is a warning (cut D6): printed whatever the run's outcome, never an exit code.
@@ -541,11 +587,13 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
     }
     const image = catalogImage(catalog, id);
     const audio = catalogAudio(catalog, id);
-    const raster = packing.rasters.get(id) ?? loopRasters.get(id);
+    const src = catalogImageSrc(catalog, id);
+    const raster = packing.rasters.get(id) ?? loopRasters.get(id) ?? (src === undefined ? undefined : srcRasters.get(id));
     const packed = packing.svgFiles.get(id) ?? loopSvgs.get(id);
     if (raster !== undefined) {
       // A `src` shot's plate (opaque: its q exactly), its packed file or a `src` loop atlas (RULINGS 267: its AVIF q
-      // searched against R6), then the tool's own R6 on the shipped bytes; never trimmed, its half pair like any bg (§4.4).
+      // searched against R6), a `src` image's own PNG (its AVIF q searched against R6 from q 50), then the tool's own
+      // R6 on the shipped bytes; never trimmed, its half pair like any bg (§4.4).
       // A gated one carries its id (fix3 I1): its px may be a public file's (a copy of the rest, a reused source
       // directory), its bytes never are (I-0, scan-dist's hash arm).
       const px = await raster.px();
@@ -568,7 +616,14 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
       const svg = new TextEncoder().encode(shotFileSvg(packed));
       encoded.set(id, { kind: 'image', ...(await encoders.encodeImage(svg, { trim: false, half: halfAsk(id, tier) })) });
     } else if (image !== undefined) {
-      const svg = renderPlaceholder(id, image).svg;
+      // R0: a packed shot's plate is painted with its cast's rest faces; a bg that is no shot keeps its two bands
+      // and its label. A packed shot with no entry is a bug, never an empty paint.
+      const shot = id.startsWith('bg/') ? (id.slice(3) as BgId) : null;
+      const painted = shot === null ? undefined : packing.plateFaces.get(shot);
+      if (shot !== null && packing.shots.has(shot) && painted === undefined) {
+        throw new Error(`invariant: ${shot} is packed, so its plate carries its cast's rest faces`);
+      }
+      const svg = renderPlaceholder(id, image, painted ?? []).svg;
       const trim = TRIMMED_NAMESPACES.includes(id.slice(0, id.indexOf('/')));
       const half = halfAsk(id, tier);
       encoded.set(id, { kind: 'image', ...(await encoders.encodeImage(new TextEncoder().encode(svg), { trim, half })) });

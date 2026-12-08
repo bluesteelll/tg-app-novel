@@ -17,10 +17,12 @@ mod common;
 mod content;
 mod dto_samples;
 mod economy;
+mod erase;
 mod gifts;
 mod legal;
 mod payments;
 mod puzzles;
+mod reconcile;
 mod referrals;
 mod refunds;
 mod saves;
@@ -212,9 +214,9 @@ async fn state_reopens_migrated_database() {
         .iter()
         .map(|(version, _)| *version)
         .collect();
-    if versions != [1, 2, 3, 4, 5, 6, 7, 8] {
+    if versions != [1, 2, 3, 4, 5, 6, 7, 8, 9] {
         failures.push(format!(
-            "first start: expected versions [1, 2, 3, 4, 5, 6, 7, 8], got {versions:?}"
+            "first start: expected versions [1, 2, 3, 4, 5, 6, 7, 8, 9], got {versions:?}"
         ));
     }
     match AppState::new(common::test_config(&db)).await {

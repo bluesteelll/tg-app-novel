@@ -20,6 +20,8 @@ import { decodeDevices, decodePartAtom, encodeDevices, normalizeDevices } from '
 import type { DevicesData } from './devices.ts';
 import { decodeFlagAtom, decodeFlags, encodeFlags, normalizeFlags } from './flags.ts';
 import type { FlagsData } from './flags.ts';
+import { decodeLabels, encodeLabels, normalizeLabels } from './labels.ts';
+import type { LabelsData } from './labels.ts';
 import { decodeUse, encodeUse, normalizeUse } from './use.ts';
 import type { UseData } from './use.ts';
 import { decodeVisual, encodeVisual, normalizeVisual } from './visual.ts';
@@ -101,7 +103,17 @@ const carry = {
   normalize: normalizeCarry,
 } satisfies MechanicData<'carry', CarryData>;
 
-export const MECHANIC_DATA = [core, use, visual, view, combine, flags, devices, carry] as const;
+const labels = {
+  id: 'labels',
+  // Data only: a room's labels are drawn by the scene; no rule of a section acts on them, so there is no rules half.
+  rules: 'none',
+  owns: { room: ['labels'], facts: [] },
+  decode: decodeLabels,
+  encode: encodeLabels as (d: unknown) => OwnedRaw,
+  normalize: normalizeLabels,
+} satisfies MechanicData<'labels', LabelsData>;
+
+export const MECHANIC_DATA = [core, use, visual, view, combine, flags, devices, carry, labels] as const;
 
 /** A data registry as a decode takes it: `MECHANIC_DATA`, or a test's fixture modules beside it. */
 export type DataRegistry = readonly MechanicData<string, unknown, unknown>[];
