@@ -151,6 +151,10 @@ with the release and install the three pieces:
      `TRUSTED_PROXY_ADDRS=127.0.0.1/32` (add `::1/128` only if `LISTEN_ADDR` moves to the IPv6 loopback).
      The forwarded address is read only when the socket peer is in that range; otherwise the app keys on
      the socket peer (`server/src/api/client_addr.rs`, R6).
+   - **The file is validated on the host before it is loaded**: `caddy validate --config /etc/caddy/Caddyfile`
+     must exit 0. It is a precondition of the host round (R4b): the lane that wrote the artifacts has no
+     Caddy and never ran it, and a `caddy reload` of a file the adapter refuses leaves the proxy down, with
+     nothing listening on 443.
 2. **The unit** - `ops/systemd/novel.service` to `/etc/systemd/system/novel.service`, then
    `systemctl daemon-reload`. It stops the server with `KillSignal=SIGINT`, because the server shuts
    down gracefully on Ctrl+C only ([main.rs:169-176](../../server/src/main.rs#L169)) and systemd's default
