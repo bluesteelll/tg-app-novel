@@ -168,10 +168,22 @@ player's id twice: this cannot be undone.
 1. Run the access query above first, so you know what the player has.
 
 2. Send it while the player is idle: the erasure holds a row lock on the player's `users` row for the whole
-   transaction, so a write of theirs that overlaps it waits behind it and fails closed on the pinned 2 s `lock_timeout`,
-   and the command then answers 500 until Telegram redelivers it. In the bot's private chat, as an admin, send
-   `/erase <USER_ID>` - the Telegram user id, a number. The reply is the record line: the id and the time in unix
-   seconds. An id that is not a positive number is refused with the usage text and nothing runs.
+   transaction, and what happens to a write of theirs that overlaps it depends on which lock that write needs. A write
+   that needs a lock on the `users` row - the key-share lock of an insert into a child table, the `FOR NO KEY UPDATE` of
+   `pre_checkout` and of `create_order`, the login upsert - waits behind the erasure, and ITS OWN request fails closed on
+   the pinned 2 s `lock_timeout`. A write that needs no `users` lock - an `UPDATE` of an existing child row - does not
+   wait at all: the ERASURE waits for it, and the command answers 500 until Telegram redelivers it. Either way the
+   erasure completes on the redelivery and no row of the player survives.
+   A payer who is not idle may see their Stars checkout refused instead of retried: `pre_checkout` locks the same row,
+   and blocked past the pinned 2 s `lock_timeout` the bot answers Telegram's pre-checkout query with a temporary
+   refusal, so Telegram cancels the checkout. No charge, no grant and no entitlement happen; the player can retry.
+   One accepted side effect of the anonymised-row rule (step 4), for a player who was never erased: a player whose
+   Telegram first name is genuinely empty and who sends no language tag is read as anonymised, so neither column ever
+   refreshes again - and the order and payment texts read `language_code` from the row, so such a player keeps the
+   fallback language for them even after setting a language in Telegram.
+   In the bot's private chat, as an admin, send `/erase <USER_ID>` - the Telegram user id, a number. The reply is the
+   record line: the id and the time in unix seconds. An id that is not a positive number is refused with the usage text
+   and nothing runs.
 
 3. Copy that record line into your erasure record on the host, with the backups, never in the repository: it holds
    player ids. The erasure leaves no dated trace in the database (the server logs the per-table tally, never the id).

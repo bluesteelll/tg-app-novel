@@ -264,10 +264,16 @@ fn is_policy_version(s: &str) -> bool {
 /// edit lands with a new meta version and a new row; an edited row is a review STOP. Test-only: no run-time code
 /// reads the pin, and the gate contract runs `cargo test` before every merge.
 #[cfg(test)]
-const POLICY_PINS: &[(&str, &str)] = &[(
-    "2026-10-31",
-    "ec987fb14e73b201baf92881d3f7fd4c06436b88b4116f09cda75a32d1a1bb2c",
-)];
+const POLICY_PINS: &[(&str, &str)] = &[
+    (
+        "2026-10-31",
+        "ec987fb14e73b201baf92881d3f7fd4c06436b88b4116f09cda75a32d1a1bb2c",
+    ),
+    (
+        "2026-12-07",
+        "bb93b4c93845b06652b1d19c9332e91b445296f98de964d16d780ee2d07c1de8",
+    ),
+];
 
 /// The first pin condition [`check_pins`] finds broken.
 #[cfg(test)]
