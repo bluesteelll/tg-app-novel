@@ -180,7 +180,12 @@ function smileColour(): Rgb {
   const catalog = decodeAssetCatalog(JSON.parse(text.startsWith(String.fromCharCode(0xfeff)) ? text.slice(1) : text));
   const hue = catalog.ok ? catalog.value.chars[KEEPER]?.exprs[SMILE]?.placeholder.hue : undefined;
   if (hue === undefined) {
-    throw new Error('assets/catalog.json has no keeper smile');
+    // R1c: a `src` expression is real art, which the placeholder record does not hold; say which it is, never "no
+    // keeper smile" (a placeholder shot's cast may show only placeholders, so the layer this reads is never drawn).
+    const src = catalog.ok && Object.hasOwn(catalog.value.srcs ?? {}, `char/${KEEPER}/${SMILE}`);
+    throw new Error(src
+      ? `assets/catalog.json's ${KEEPER} ${SMILE} is real art (a src entry): a placeholder shot's cast may show only placeholders`
+      : 'assets/catalog.json has no keeper smile');
   }
   // CSS Color 4's hsl-to-rgb, s and l as fractions.
   const [s, l] = [0.45, 0.55];

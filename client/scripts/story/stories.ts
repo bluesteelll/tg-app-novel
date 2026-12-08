@@ -6,6 +6,7 @@ import { CHAPTER_ID_RE, ENDING_NAME_RE, KNOT_NAME_RE, STORY_ID_RE } from '../../
 import type { AssetCatalog, ChapterListEntry, EndingName, Result, StoryId } from '../../src/story/catalog.ts';
 import type { AssetId, ChapterId, KnotName } from '../../src/story/staging.ts';
 import { YIELD_KINDS, tagKind } from '../../src/story/tags.ts';
+import { hasCover } from './catalog-ids.ts';
 import { classify } from './classify.ts';
 import type { SourceLine } from './classify.ts';
 import type { StoryNames } from './emit.ts';
@@ -142,7 +143,7 @@ export function decodeStories(raw: unknown, chapters: readonly ChapterListEntry[
     const coverName = typeof cover === 'string' ? (COVER_RE.exec(cover)?.[1] ?? null) : null;
     if (coverName === null) {
       report(`${path}.cover`, `${shown(cover)} does not match ${COVER_RE.source}`);
-    } else if (!Object.hasOwn(assets.cover, coverName)) {
+    } else if (!hasCover(assets, coverName)) {
       report(`${path}.cover`, `'${String(cover)}' is not in assets/catalog.json`);
     }
     const endings: Record<string, { chapter: ChapterId; knot: KnotName }> = {};

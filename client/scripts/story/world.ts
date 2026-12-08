@@ -33,6 +33,7 @@ import type {
   WorldSource,
   WorldText,
 } from '../../src/world/types.ts';
+import { hasCg, hasProp } from './catalog-ids.ts';
 import type { WorldNeedles } from './emit.ts';
 import type { StoryLine } from './graph.ts';
 import { LINT_CODES } from './lint.ts';
@@ -560,7 +561,7 @@ export function lintWorld(
   for (const s of p.spots) {
     const h = s.hotspot;
     if ((h.kind === 'take' || h.kind === 'object') && h.prop !== null) {
-      asset(has(catalog.prop, h.prop), `${s.spath}.prop`, `prop '${h.prop}'`);
+      asset(hasProp(catalog, h.prop), `${s.spath}.prop`, `prop '${h.prop}'`);
     }
     if (h.kind === 'exit' && h.sfx !== null) {
       asset(has(catalog.sfx, h.sfx), `${s.spath}.sfx`, `sfx '${h.sfx}'`);
@@ -568,7 +569,7 @@ export function lintWorld(
   }
   for (const [pid, pz] of entriesOf(w.puzzles)) {
     if (pz.closeup !== null) {
-      asset(has(catalog.cg, pz.closeup), `puzzles.${pid}.closeup`, `close-up cg '${pz.closeup}'`);
+      asset(hasCg(catalog, pz.closeup), `puzzles.${pid}.closeup`, `close-up cg '${pz.closeup}'`);
     }
   }
 

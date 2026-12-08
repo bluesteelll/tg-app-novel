@@ -10,6 +10,7 @@ import { hotspotKey, own } from '../../../src/explore/reduce.ts';
 import type { IsRule, StateArt } from '../../../src/mechanics/data/visual.ts';
 import type { PropId } from '../../../src/story/staging.ts';
 import type { RoomId } from '../../../src/world/types.ts';
+import { hasProp } from '../catalog-ids.ts';
 import type { Finding, LintCode } from '../lint.ts';
 import { condFindings } from './conditions.ts';
 import type { CondSite } from './conditions.ts';
@@ -30,7 +31,7 @@ export function visualFindings(input: WorldLintInput): Finding[] {
   };
   const d = input.world.mods.visual;
   const prop = (id: PropId, path: string, what: string): void => {
-    if (!Object.hasOwn(input.catalog.prop, id)) {
+    if (!hasProp(input.catalog, id)) {
       report('world/unknown-asset', path, `${what} '${id}' is not in assets/catalog.json`);
     }
   };
