@@ -27,6 +27,7 @@ const REAL = {
   runbook: path.join(ROOT, "docs", "runbooks", "deploy.md"),
   catalog: path.join(ROOT, "server", "catalog.json"),
   main: path.join(ROOT, "server", "src", "main.rs"),
+  config: path.join(ROOT, "server", "src", "config.rs"),
   db: path.join(ROOT, "server", "src", "db", "mod.rs"),
   gateway: path.join(ROOT, "server", "src", "telegram", "gateway.rs"),
 };
@@ -50,6 +51,7 @@ const RED_FIRST = {
   "bad-caddy-passthrough": "caddy/passthrough",
   "bad-caddy-second-instance": "caddy/second-instance",
   "bad-caddy-public-upstream": "caddy/loopback-upstream",
+  "bad-caddy-wrong-loopback-port": "caddy/loopback-upstream",
   "bad-unit-basics": "unit/basics",
   "bad-unit-sigterm": "unit/kill-signal",
   "bad-unit-no-killsignal": "unit/kill-signal",
@@ -152,6 +154,23 @@ function iniValues(lines, key) {
 function matchInt(text, re) {
   const m = text.match(re);
   return m ? Number.parseInt(m[1], 10) : null;
+}
+
+// The app's own loopback default (server/src/config.rs): the proxy must name exactly that port, or
+// every request answers 502 while every case stays green.
+function appListenAddr() {
+  const config = readText("config", null);
+  if (config.text === null) {
+    return { error: "server/src/config.rs is missing: the app's LISTEN_ADDR default cannot be read" };
+  }
+  const m = config.text.match(/SocketAddr::from\(\(\[127,\s*0,\s*0,\s*1\],\s*(\d+)\)\)/);
+  if (!m) {
+    return {
+      error:
+        "server/src/config.rs no longer defaults LISTEN_ADDR to SocketAddr::from(([127, 0, 0, 1], <port>))",
+    };
+  }
+  return { host: "127.0.0.1", port: m[1] };
 }
 
 // The stop budget, from the tree's own constants, so the threshold is never an invented number:
@@ -286,6 +305,7 @@ function checkCaddy(fixtureDir, add) {
 
   // caddy/second-instance and caddy/loopback-upstream.
   const proxies = rows.filter((row) => row.name === "reverse_proxy");
+  const listen = appListenAddr();
   if (proxies.length !== 1) {
     add("caddy/second-instance", "the file has " + proxies.length + " reverse_proxy directives: one instance, one upstream");
   }
@@ -295,10 +315,22 @@ function checkCaddy(fixtureDir, add) {
       add("caddy/second-instance", "line " + row.line + " names " + upstreams.length + " upstreams: one instance");
     }
     for (const upstream of upstreams) {
-      if (!/^(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?$/.test(upstream)) {
+      if (listen.error) {
+        add("caddy/loopback-upstream", listen.error);
+        continue;
+      }
+      const loopback = /^(127\.0\.0\.1|\[::1\]):(\d+)$/.exec(upstream);
+      if (!loopback) {
         add(
           "caddy/loopback-upstream",
-          "the upstream " + upstream + " is not the app's loopback LISTEN_ADDR (server/src/config.rs:170-177)",
+          "the upstream " + upstream + " is not a loopback address with a port; the app listens on " +
+            listen.host + ":" + listen.port + " (server/src/config.rs:170-177)",
+        );
+      } else if (loopback[2] !== listen.port) {
+        add(
+          "caddy/loopback-upstream",
+          "the upstream " + upstream + " names port " + loopback[2] +
+            ", not the port of the app's LISTEN_ADDR default " + listen.port + " (server/src/config.rs:170-177)",
         );
       }
     }
