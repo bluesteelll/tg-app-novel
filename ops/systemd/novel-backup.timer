@@ -1,0 +1,14 @@
+# The nightly run of novel-backup.service. `Persistent=true` catches up a run the host missed;
+# the delay spreads it away from other hosts' nightly jobs.
+
+[Unit]
+Description=Nightly tg-app-novel payments backup
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=600
+Persistent=true
+Unit=novel-backup.service
+
+[Install]
+WantedBy=timers.target
