@@ -9,10 +9,12 @@
 # What it does, in order:
 #   1. pg_dump --format=custom into a private temporary file (mode 600, removed on exit).
 #   2. pg_restore --list on that file: the read-back check. No list, no artifact.
-#   3. age encrypts it into the destination; the plaintext is shredded.
-#   4. The kept artifact is decrypted into a temporary file and restored into a scratch
+#   3. age encrypts it into the destination under a pending name; the plaintext is shredded.
+#   4. The pending artifact is decrypted into a temporary file and restored into a scratch
 #      database, which is then dropped: the real check, run on the bytes that are kept.
-#   5. Retention: encrypted dumps older than NOVEL_BACKUP_RETENTION_DAYS are deleted.
+#   5. Only then is the pending artifact renamed to its final name, so a run that fails
+#      earlier leaves no dump in the destination; cleanup removes the pending file.
+#   6. Retention: encrypted dumps older than NOVEL_BACKUP_RETENTION_DAYS are deleted.
 #
 # Environment (required unless a default is named):
 #   DATABASE_URL                 the production database, in libpq spelling (see the runbook)
@@ -84,10 +86,18 @@ work="$(mktemp -d "${TMPDIR:-/var/tmp}/novel-backup.XXXXXX")"
 plain="$work/payments.dump"
 plain_check="$work/payments.check.dump"
 final="$backup_dir/novel-payments-$stamp.dump.age"
+# The pending name lives inside the destination, so the rename never crosses a filesystem, and
+# retention's pattern does not match it: an unverified dump is never a kept one.
+pending_name=".novel-payments-$stamp.dump.age.pending"
+pending="$backup_dir/$pending_name"
 scratch_created=""
 
 cleanup() {
 	shred -u -- "$plain" "$plain_check" 2>/dev/null || rm -f -- "$plain" "$plain_check"
+	if [ -n "$pending" ]; then
+		rm -f -- "$pending"
+		echo "no artifact is kept for this run: the unverified dump was removed from $backup_dir" >&2
+	fi
 	rmdir -- "$work" 2>/dev/null || true
 	if [ -n "$scratch_created" ]; then
 		"$pg_bin/psql" "$DATABASE_URL" -c "DROP DATABASE IF EXISTS $scratch_db" >/dev/null 2>&1 || true
@@ -99,10 +109,10 @@ trap cleanup EXIT
 "$pg_bin/pg_dump" --format=custom --file="$plain" "$DATABASE_URL"
 
 # 3. The kept artifact is the encrypted one; the plaintext never leaves the temporary file.
-age --recipient "$NOVEL_BACKUP_AGE_RECIPIENT" --output "$final" < "$plain"
+age --recipient "$NOVEL_BACKUP_AGE_RECIPIENT" --output "$backup_dir/$pending_name" < "$plain"
 
 # 4. The real check, on the kept bytes: decrypt, list, restore into a scratch database, drop it.
-age --decrypt --identity "$identity" --output "$plain_check" "$final"
+age --decrypt --identity "$identity" --output "$plain_check" "$pending"
 
 base="${DATABASE_URL%%\?*}"
 query=""
@@ -121,6 +131,10 @@ scratch_url="${base%/*}/$scratch_db$query"
 scratch_created=1
 scratch_created=""
 
-# 5. Retention.
+# 5. The kept artifact: no restore check runs here, so it is renamed without one.
+mv -- "$pending" "$final"
+pending=""
+
+# 6. Retention.
 
 echo "backup ok: $final"

@@ -60,6 +60,7 @@ const RED_FIRST = {
   "bad-backup-destination-unguarded": "backup/destination",
   "bad-backup-unencrypted": "backup/encrypted",
   "bad-backup-no-restore-check": "backup/restore-check",
+  "bad-backup-kept-before-check": "backup/kept-after-check",
   "bad-runbook-single-instance": "runbook/single-instance",
   "bad-runbook-both-tasks": "runbook/both-tasks",
   "bad-runbook-trusted-proxy": "runbook/trusted-proxy",
@@ -502,6 +503,33 @@ function checkBackup(fixtureDir, add) {
   }
   if (!/find[^\n]*-delete/.test(code)) {
     add("backup/restore-check", "the script prunes no old dump: retention is missing");
+  }
+
+  // backup/kept-after-check: the artifact reaches its final name only after the restore into
+  // the scratch database succeeded, and an unverified one is removed, so a failed night leaves
+  // no dump in the destination for the retention window.
+  const keptTarget = codeLines.find((line) => /(^|[\s"'/=(])(age|gpg)(\s|$)/.test(line)) || "";
+  if (/\$final\b/.test(keptTarget)) {
+    add(
+      "backup/kept-after-check",
+      "the encryption writes the kept artifact straight to its final name ($final): it must reach that name only after the restore check",
+    );
+  }
+  const renameIndex = codeLines.findIndex((line) => /^mv\s/.test(line) && /\$final\b/.test(line));
+  const restoreIndex = codeLines.findIndex((line) => /pg_restore[^\n]*--dbname=/.test(line));
+  if (renameIndex < 0) {
+    add("backup/kept-after-check", "nothing renames a verified artifact into its final name ($final)");
+  } else if (restoreIndex >= 0 && renameIndex < restoreIndex) {
+    add(
+      "backup/kept-after-check",
+      "the artifact reaches its final name before the restore into the scratch database runs",
+    );
+  }
+  if (!codeLines.some((line) => /^(shred|rm)\b/.test(line) && /\$pending\b/.test(line))) {
+    add(
+      "backup/kept-after-check",
+      "nothing removes the unverified artifact ($pending): a failed run leaves it in the destination",
+    );
   }
 }
 

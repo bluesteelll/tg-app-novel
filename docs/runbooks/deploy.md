@@ -158,8 +158,10 @@ with the release and install the three pieces:
    **encrypted** (`age`, to `NOVEL_BACKUP_AGE_RECIPIENT`) and lives outside the release directories and
    the repository - the script refuses a destination inside either (`NOVEL_BACKUP_DIR`, default
    `/var/backups/novel-payments`). Every run lists the dump with `pg_restore --list` and then restores
-   the kept artifact into a scratch database it drops again, so a corrupt dump fails the run instead of
-   being kept; the role needs `CREATEDB` for that, as in [Roll back](#roll-back) step 3. The manual
+   the encrypted artifact into a scratch database it drops again, and only a run that passed both
+   renames the dump from its pending name inside the destination to its final one; a run that fails
+   earlier removes it, so a corrupt dump fails the run and leaves no dump behind for the retention
+   window to keep. The role needs `CREATEDB` for that, as in [Roll back](#roll-back) step 3. The manual
    backup of step 4 stays: it is the release backup taken while no server runs.
 
 `npm --prefix client run ops:check` is the falsifier of these artifacts. It exits non-zero when the proxy
