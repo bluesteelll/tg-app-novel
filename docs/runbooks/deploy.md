@@ -19,6 +19,8 @@ loads it from `CONTENT_DIR` and serves it only after the entitlement check
 - `pg_dump`, `pg_restore` and `psql` from the PostgreSQL 18 `bin` directory (`<PG_BIN>`), for the backup in step 4
   and a rollback; for a rollback across a migration also the right to create a database (the role's `CREATEDB`, or
   the host's panel).
+- The host's proxy and backup tools of [The host: one process behind a proxy](#the-host-one-process-behind-a-proxy):
+  Caddy 2 for the TLS proxy and `age` for the encrypted backup destination.
 - A host with PostgreSQL 18 and an empty or already migrated database. Off loopback, `DATABASE_URL` must say
   `sslmode=verify-full` ([db/mod.rs:160-187](../../server/src/db/mod.rs#L160)). The server creates no database: a
   missing one is a startup error ([server/src/lib.rs:65-72](../../server/src/lib.rs#L65)).
@@ -111,6 +113,61 @@ cargo build -p server --release --locked
 6. If `PUBLIC_APP_URL` or `WEBHOOK_SECRET` changed, run `.\server.exe setup` with the same environment
    ([webhook.md](webhook.md#registering)). A release that renames a puzzle or moves one to another chapter also runs the key record's release step ([Puzzle keys](#puzzle-keys)).
 
+## The host: one process behind a proxy
+
+The first production deployment is a **single instance** (Q1, RULING 232 (b)): `server serve` holds the
+per-user share window in memory ([lib.rs:59-61](../../server/src/lib.rs#L59)) and spawns one automatic
+refund sweep per process ([main.rs:156](../../server/src/main.rs#L156)), so a second process would be a
+second window and a second sweep, and the steps above assume one. A scaled-out host is a new lane with
+its own round, never a second unit.
+
+One process serves everything: `server serve` answers `/api`, the Telegram webhook and, with
+`STATIC_DIR`, the built client ([main.rs:1-3](../../server/src/main.rs#L1)). The artifacts in `ops/` put
+it behind a TLS-terminating proxy and stop it the way it wants to be stopped. Copy `ops/` to the host
+with the release and install the three pieces:
+
+1. **The proxy** - `ops/caddy/Caddyfile` to `/etc/caddy/Caddyfile`, with `NOVEL_HOST` set in Caddy's
+   environment. It listens on 443 and is the only public listener; the app stays on loopback
+   (`LISTEN_ADDR`, [config.rs:170-177](../../server/src/config.rs#L170), default `127.0.0.1:8787`) and is
+   never published directly. It serves no file from disk, so it can never route `CONTENT_DIR`; it caches
+   nothing and rewrites no `Cache-Control` on `/api` and `/telegram/webhook`, and it removes no response
+   header, so `x-build-id` reaches the client (item 4 of
+   [Clients open during a deploy](#clients-open-during-a-deploy)). It replaces the forwarded-address
+   headers with the real client's, so the app never reads a client-supplied one; what Caddy does with an
+   inbound `X-Forwarded-For` by default is a researcher fact (RULING 232 (e)) and the file does not depend
+   on it.
+   - **The proxy's source address range is the value of `TRUSTED_PROXY_ADDRS`**: the proxy and the app
+     share the host, so the app's socket peer is the loopback address the proxy connects from - set
+     `TRUSTED_PROXY_ADDRS=127.0.0.1/32` (add `::1/128` only if `LISTEN_ADDR` moves to the IPv6 loopback).
+     The forwarded address is read only when the socket peer is in that range; otherwise the app keys on
+     the socket peer (`server/src/api/client_addr.rs`, R6).
+2. **The unit** - `ops/systemd/novel.service` to `/etc/systemd/system/novel.service`, then
+   `systemctl daemon-reload`. It stops the server with `KillSignal=SIGINT`, because the server shuts
+   down gracefully on Ctrl+C only ([main.rs:169-176](../../server/src/main.rs#L169)) and systemd's default
+   SIGTERM would cut the in-flight webhook answers and the sweep's abort-and-await
+   ([main.rs:160-165](../../server/src/main.rs#L160)); it reads `/etc/novel/novel.env` and restarts on
+   failure. Its `TimeoutStopSec` leaves room for the graceful drain of the in-flight requests **and for
+   both background tasks: the automatic refund sweep that exists today and the nightly Star
+   reconciliation that R5 adds beside it** - a third background task means resizing it together with
+   `BACKGROUND_TASKS` in `ops/check-ops.mjs`. With the unit installed, step 3 is `systemctl stop novel`
+   and step 5 `systemctl start novel`; `systemctl enable novel` once.
+3. **The scheduled backup** - `ops/backup/payments-backup.sh` to
+   `/usr/local/lib/novel/payments-backup.sh` (mode 0755, root-owned), and
+   `ops/systemd/novel-backup.service` with `novel-backup.timer` to `/etc/systemd/system/`, then
+   `systemctl enable --now novel-backup.timer`. The dump holds player ids, so the artifact it keeps is
+   **encrypted** (`age`, to `NOVEL_BACKUP_AGE_RECIPIENT`) and lives outside the release directories and
+   the repository - the script refuses a destination inside either (`NOVEL_BACKUP_DIR`, default
+   `/var/backups/novel-payments`). Every run lists the dump with `pg_restore --list` and then restores
+   the kept artifact into a scratch database it drops again, so a corrupt dump fails the run instead of
+   being kept; the role needs `CREATEDB` for that, as in [Roll back](#roll-back) step 3. The manual
+   backup of step 4 stays: it is the release backup taken while no server runs.
+
+`npm --prefix client run ops:check` is the falsifier of these artifacts. It exits non-zero when the proxy
+routes `CONTENT_DIR`, caches `/api`, rewrites its `Cache-Control` or accepts the client's forwarded
+address; when the unit sends SIGTERM, omits `KillSignal=SIGINT`, stops sooner than the budget the tree's
+own constants give, or assumes a second instance; when the backup destination is inside the release
+directories or the repository, or the dump is neither encrypted nor restore-checked; and when
+`server/catalog.json` still carries its `PLACEHOLDER` sentinel (OPEN-QUESTIONS Q89).
 ## Verify
 
 - The log shows `bot texts checked`, `opening database` with the target (never the password) and
