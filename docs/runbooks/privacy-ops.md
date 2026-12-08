@@ -152,60 +152,72 @@ a puzzle outcome, the story version, the client-measured age and the server's re
 (OPEN-QUESTIONS Q23, resolved 2026-10-31). Rows on the player's device (DeviceStorage) and in Telegram's CloudStorage
 are not on the server.
 
-### Answer a deletion request (manual erasure)
+### Answer a deletion request (`/erase`)
 
-The erase command is a later lane; until it exists, run the designed order by hand (META-PLAN "Privacy", Erasure):
-one transaction, children first, no cascades. The same order is data, `ERASURE_ORDER` in
+The erasure is the admin bot command `/erase <USER_ID>`, gated exactly like `/refund`: anyone else who types it gets
+the unknown-command reply and nothing is looked up. It runs the designed order (META-PLAN "Privacy", Erasure) in ONE
+transaction, children first, no cascades: the same order as data, `ERASURE_ORDER` in
 [server/src/db/mod.rs](../../server/src/db/mod.rs), held to the schema by the erasure gates in
-[server/tests/it/schema.rs](../../server/tests/it/schema.rs). Payments and orders stay for accounting, so the `users`
-row is anonymised, not deleted; ledger rows with a charge stay with their payment. The refund records stay too, as
-accounting records like `payments`: the block touches neither `auto_refunds` nor `unrecorded_refunds`. Check the
+[server/tests/it/schema.rs](../../server/tests/it/schema.rs) and run by
+[server/src/db/erase.rs](../../server/src/db/erase.rs). Payments and orders stay for accounting, so the `users` row is
+anonymised, not deleted; ledger rows with a charge stay with their payment. The refund records stay too, as accounting
+records like `payments`: the command touches neither `auto_refunds` nor `unrecorded_refunds`. The decline marks other
+players set on this player stay as well - they are the other player's record, not this player's data. Check the
 player's id twice: this cannot be undone.
 
-```powershell
-@'
-BEGIN;
-DELETE FROM achievement_unlocks WHERE user_id = :uid;
-DELETE FROM stat_events WHERE user_id = :uid;
-DELETE FROM hint_unlocks WHERE user_id = :uid;
-DELETE FROM puzzle_values WHERE user_id = :uid;
-DELETE FROM puzzle_progress WHERE user_id = :uid;
-DELETE FROM saves WHERE user_id = :uid;
-DELETE FROM consents WHERE user_id = :uid;
-DELETE FROM friend_requests WHERE from_id = :uid OR to_id = :uid;
-DELETE FROM friendships WHERE user_lo = :uid OR user_hi = :uid;
-DELETE FROM friend_blocks WHERE user_id = :uid OR blocked_id = :uid;
-DELETE FROM user_handles WHERE user_id = :uid;
-DELETE FROM invite_codes WHERE user_id = :uid;
-DELETE FROM referrals WHERE invitee_id = :uid;
-UPDATE referrals SET inviter_id = NULL WHERE inviter_id = :uid;
-UPDATE resource_ledger SET counterpart_id = NULL WHERE counterpart_id = :uid AND user_id <> :uid;
-DELETE FROM resource_ledger WHERE user_id = :uid AND charge_id IS NULL;
-DELETE FROM resource_balances WHERE user_id = :uid;
-DELETE FROM entitlements WHERE user_id = :uid;
-UPDATE users SET first_name = '', language_code = NULL WHERE id = :uid;
-COMMIT;
-'@ | & "<PG_BIN>\psql" "<DATABASE_URL>" -v ON_ERROR_STOP=1 -v uid=<USER_ID>
-```
+1. Run the access query above first, so you know what the player has.
 
-On Linux, call `"<PG_BIN>/psql"` with the same arguments and feed the SQL from a quoted here-document (`<<'SQL'` ...
-`SQL`) instead of `@'` ... `'@ |`. `ON_ERROR_STOP` ends the session at the first failing statement, before `COMMIT`,
-so nothing is applied. The columns are the migrations' ([0002_puzzles.sql](../../server/migrations/0002_puzzles.sql),
+2. Send it while the player is idle: the erasure holds a row lock on the player's `users` row for the whole
+   transaction, and what happens to a write of theirs that overlaps it depends on which lock that write needs. A write
+   that needs a lock on the `users` row - the key-share lock of an insert into a child table, the `FOR NO KEY UPDATE` of
+   `pre_checkout` and of `create_order`, the login upsert - waits behind the erasure, and ITS OWN request fails closed on
+   the pinned 2 s `lock_timeout`. A write that needs no `users` lock - an `UPDATE` of an existing child row - does not
+   wait at all: the ERASURE waits for it, and the command answers 500 until Telegram redelivers it. Either way the
+   erasure completes on the redelivery and no row of the player survives.
+   A payer who is not idle may see their Stars checkout refused instead of retried: `pre_checkout` locks the same row,
+   and blocked past the pinned 2 s `lock_timeout` the bot answers Telegram's pre-checkout query with a temporary
+   refusal, so Telegram cancels the checkout. No charge, no grant and no entitlement happen; the player can retry.
+   One accepted side effect of the anonymised-row rule (step 4), for a player who was never erased: a player whose
+   Telegram first name is genuinely empty and who sends no language tag is read as anonymised, so neither column ever
+   refreshes again - and the order and payment texts read `language_code` from the row, so such a player keeps the
+   fallback language for them even after setting a language in Telegram.
+   In the bot's private chat, as an admin, send `/erase <USER_ID>` - the Telegram user id, a number. The reply is the
+   record line: the id and the time in unix seconds. An id that is not a positive number is refused with the usage text
+   and nothing runs.
+
+3. Copy that record line into your erasure record on the host, with the backups, never in the repository: it holds
+   player ids. The erasure leaves no dated trace in the database (the server logs the per-table tally, never the id).
+
+4. Run the access query again: it returns the `users` row with an empty name, the payments, the refund records, the
+   orders and the ledger rows with a charge, and nothing else of the player. The `users` row keeps its empty name and
+   its NULL language when the player logs in again: the upsert of `POST /api/auth` refreshes `last_seen_at` and leaves
+   an anonymised row's two columns alone. Tell the player what was kept and why (payments, orders, refund records and
+   the ledger rows of a charge, for accounting).
+
+Re-run `/erase <USER_ID>` if the access query shows rows of the player again. The row lock excludes the writers that
+overlap the erasure, not the ones that come after it: the command does not close the player's session, so a launch, a
+save, a stats batch or a puzzle attempt that reaches the database after the erasure commits writes its row for the same
+id. A refund of a charge of the erased player does the same - `payments` survives by design, so the refund's clawback
+writes new `resource_ledger` and `resource_balances` rows for the id - so re-run `/erase` after such a refund too.
+
+A second `/erase <USER_ID>` succeeds and changes nothing, so replay it after a restore from a backup older than the
+erasure ([deploy.md](deploy.md#roll-back), step 4), before the server starts on the restored database.
+
+If the database step fails, the command answers nothing and the webhook answers 500: Telegram redelivers the command
+and the erasure completes without you, and the server log names the error. While a redelivery is pending the admin
+chat's later updates wait, so **an admin who is also a payer may see their own `successful_payment` delayed**.
+
+The columns are the migrations' ([0002_puzzles.sql](../../server/migrations/0002_puzzles.sql),
 [0004_economy.sql](../../server/migrations/0004_economy.sql), [0005_social.sql](../../server/migrations/0005_social.sql),
 [0006_achievements.sql](../../server/migrations/0006_achievements.sql),
-[0008_puzzle_values.sql](../../server/migrations/0008_puzzle_values.sql)). The docs lane D2 ran this block twice, as
-written then, on a probe cluster with the tree's migrations ([deploy.md](deploy.md#roll-back), the last paragraph).
-The values lane GM6s1 ran the access query and this block with `puzzle_values` added, as written, on a scratch
-database migrated through `0008` on PostgreSQL 18.6: the first access showed the player's `puzzle_values` row, the
-block reached `COMMIT`, and the second access showed no `puzzle_values` row and the anonymised `users` row. Run the
-access query above first, then this, on a copy or at a quiet hour. Tell the player what was kept and why (payments,
-orders, refund records and the ledger rows of a charge, for accounting).
-
-Then add the erasure to your erasure record: the player's id and the time in unix seconds
-(`[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`; on Linux `date +%s`). Keep the record on the host with the backups, never in the
-repository: it holds player ids. The erasure leaves no dated trace in the database, and a database restore from a
-backup older than the erasure brings the rows back. A rollback then runs the erasure again from this record, before
-the server starts on the restored database ([deploy.md](deploy.md#roll-back), step 4).
+[0008_puzzle_values.sql](../../server/migrations/0008_puzzle_values.sql)). The order was verified by hand before the
+command existed: the docs lane D2 ran it twice, as written then, on a probe cluster with the tree's migrations
+([deploy.md](deploy.md#roll-back), the last paragraph), and the values lane GM6s1 ran the access query and the order
+with `puzzle_values` added, as written, on a scratch database migrated through `0008` on PostgreSQL 18.6 - the first
+access showed the player's `puzzle_values` row, the order reached `COMMIT`, and the second access showed no
+`puzzle_values` row and the anonymised `users` row. A database restore from a backup older than the erasure brings the
+rows back, so a rollback runs the erasure again from your record, before the server starts on the restored database
+([deploy.md](deploy.md#roll-back), step 4).
 
 ## Verify
 

@@ -27,6 +27,8 @@
     "refund_unrecorded_done": "Payment {charge} refunded to user {payer}. It is not in the database: nothing was revoked, and the refund is recorded.",
     "refund_failed": "Could not refund payment {charge}: {error}. Nothing changed, please try again.",
     "refund_unknown_outcome": "The refund of payment {charge} is not confirmed ({error}): Telegram may already have returned the Stars. Repeat /refund {charge}; repeating is safe.",
+    "erase_usage": "Usage: /erase <user id>. The player's personal data is erased for good; payments, orders and refunds stay for accounting. Check the id twice.",
+    "erase_done": "User {user} erased. Record line: {user} {at}",
     "cmd_start": "Start the game",
     "cmd_paysupport": "Payment support",
     "cmd_support": "Support",
