@@ -16,13 +16,17 @@ pub mod meta;
 pub mod puzzles;
 pub mod telegram;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::post;
 
+use crate::api::Metrics;
+use crate::api::client_addr::Cidr;
 use crate::api::legal::{Policy, PolicyError};
+use crate::api::limits::Limits;
 use crate::api::share::{RateWindow, SHARE_WINDOW_SECS, SHARES_PER_HOUR};
 use crate::api::static_files::{BuildId, StaticDir};
 use crate::auth::Keys;
@@ -59,6 +63,16 @@ pub struct AppState {
     /// The per-user window of `POST /api/share` ([`SHARES_PER_HOUR`] per rolling hour), in memory: one per state and
     /// shared by its clones (a re-clocked test state keeps it); a restart forgets it.
     pub share_limit: Arc<RateWindow>,
+    /// The global backstop limiter of `/api` (per user, per client address), in memory: one per state and shared by
+    /// its clones; a restart forgets it.
+    pub limits: Arc<Limits>,
+    /// The proxy source ranges whose `X-Forwarded-For` is read (`TRUSTED_PROXY_ADDRS`); empty: no proxy is trusted,
+    /// so the socket peer is the key.
+    pub trusted_proxies: Arc<Vec<Cidr>>,
+    /// The metrics registry every `/api` answer is counted in.
+    pub metrics: Arc<Metrics>,
+    /// The address the metrics surface listens on (`METRICS_LISTEN_ADDR`); loopback only.
+    pub metrics_addr: SocketAddr,
 }
 
 impl AppState {
@@ -90,6 +104,10 @@ impl AppState {
             policy: Arc::new(policy),
             gateway: Arc::new(gateway),
             share_limit: Arc::new(RateWindow::new(SHARES_PER_HOUR, SHARE_WINDOW_SECS)),
+            limits: Arc::new(Limits::production()),
+            trusted_proxies: Arc::new(Vec::new()),
+            metrics: Arc::new(Metrics::new()),
+            metrics_addr: config::DEFAULT_METRICS_LISTEN_ADDR,
         })
     }
 
@@ -106,6 +124,32 @@ impl AppState {
     /// The same state calling the Bot API through `gateway` (tests and the dev app install a fake).
     pub fn with_gateway(self, gateway: Arc<dyn BotGateway>) -> AppState {
         AppState { gateway, ..self }
+    }
+
+    /// The same state reading the forwarded address only from a socket peer inside `proxies`
+    /// (`TRUSTED_PROXY_ADDRS`; the app's side of the proxy contract, [`api::client_addr`]).
+    pub fn with_trusted_proxies(self, proxies: Vec<Cidr>) -> AppState {
+        AppState {
+            trusted_proxies: Arc::new(proxies),
+            ..self
+        }
+    }
+
+    /// The same state serving its metrics on `addr` (`METRICS_LISTEN_ADDR`, loopback only).
+    pub fn with_metrics_addr(self, addr: SocketAddr) -> AppState {
+        AppState {
+            metrics_addr: addr,
+            ..self
+        }
+    }
+
+    /// The same state limiting through `limits` (tests exhaust a small window; production uses
+    /// [`Limits::production`]).
+    pub fn with_limits(self, limits: Limits) -> AppState {
+        AppState {
+            limits: Arc::new(limits),
+            ..self
+        }
     }
 }
 
@@ -148,7 +192,7 @@ pub fn app(state: AppState, static_dir: Option<&StaticDir>) -> Router {
 /// so none of its layers apply).
 fn routes(state: AppState, build_id: Option<&BuildId>) -> Router {
     Router::new()
-        .nest("/api", api::router(build_id))
+        .nest("/api", api::router(build_id, state.clone()))
         .route(
             "/telegram/webhook",
             post(telegram::webhook::webhook)

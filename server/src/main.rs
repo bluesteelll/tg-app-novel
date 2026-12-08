@@ -4,10 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::future::IntoFuture;
 use std::process::ExitCode;
 
 use server::api::static_files::{self, StaticDir};
-use server::config::{Config, TelegramEnv};
+use server::config::{self, Config, TelegramEnv};
 use server::telegram::gateway::FrankensteinGateway;
 use server::telegram::{payments, reconcile, setup, texts};
 use server::{AppState, db};
@@ -98,6 +99,22 @@ async fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The two variables R6 adds are not part of `Config` (its struct literal is built by the test harness, which is
+    // not this lane's file): they are read here, through the same lookup seam, and passed into the state.
+    let metrics_addr = match config::metrics_listen_addr_from_env() {
+        Ok(addr) => addr,
+        Err(e) => {
+            error!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let trusted_proxies = match config::trusted_proxy_addrs_from_env() {
+        Ok(ranges) => ranges,
+        Err(e) => {
+            error!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // First: every later step refuses under prod on its own (the policy placeholders, a closed database), so only a
     // check placed before them can be seen refusing.
     if !bot_texts_ok(cfg.telegram_env) {
@@ -128,6 +145,9 @@ async fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let state = state
+        .with_trusted_proxies(trusted_proxies)
+        .with_metrics_addr(metrics_addr);
     let repo = state.repo.clone();
     let result = run(listen_addr, state, static_dir.as_ref()).await;
     // The pool lives until the server has stopped; close it so the pool closes its connections.
@@ -152,14 +172,52 @@ async fn run(
 ) -> std::io::Result<()> {
     let sweep_state = state.clone();
     let reconciliation_state = state.clone();
+    let metrics_addr = state.metrics_addr;
+    let metrics = state.metrics.clone();
     let app = server::app(state, static_dir);
     let listener = TcpListener::bind(listen_addr).await?;
     info!(addr = %listener.local_addr()?, "listening");
     let sweep = tokio::spawn(payments::run_auto_refund_sweep(sweep_state));
     let reconciliation = tokio::spawn(reconcile::run_reconciliation(reconciliation_state));
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    // The metrics surface is a second listener in THIS task, never a third spawned one: the deploy unit's stop
+    // timeout is sized for exactly the two background tasks above. A refused metrics port does not stop the API.
+    let metrics_listener = match TcpListener::bind(metrics_addr).await {
+        Ok(listener) => {
+            info!(addr = %listener.local_addr()?, "metrics listening");
+            Some(listener)
+        }
+        Err(e) => {
+            error!("metrics listener refused on {metrics_addr}: {e}");
+            None
+        }
+    };
+    let api = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .into_future();
+    let served = match metrics_listener {
+        Some(metrics_listener) => {
+            let mut api = Box::pin(api);
+            let mut metrics = Box::pin(
+                axum::serve(metrics_listener, server::api::metrics_router(metrics)).into_future(),
+            );
+            // Whichever ends first, the API is what the process is for: a metrics listener that stops on its own is
+            // logged and the API keeps serving until its own graceful shutdown is done.
+            tokio::select! {
+                res = &mut api => res,
+                res = &mut metrics => {
+                    match res {
+                        Ok(()) => warn!("metrics listener closed"),
+                        Err(e) => error!("metrics listener ended: {e}"),
+                    }
+                    api.await
+                }
+            }
+        }
+        None => api.await,
+    };
     sweep.abort();
     match sweep.await {
         Ok(()) => {}
