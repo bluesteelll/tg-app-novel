@@ -63,9 +63,7 @@ fn header<'a>(reply: &'a common::Reply, name: &str) -> Option<&'a str> {
 
 /// The session token of `user` at the state's clock, without the `Bearer ` scheme.
 fn bearer_of(st: &AppState, user: i64) -> String {
-    bearer(st, user)
-        .trim_start_matches("Bearer ")
-        .to_owned()
+    bearer(st, user).trim_start_matches("Bearer ").to_owned()
 }
 
 /// A state at `T0` whose users are `users` and whose limiter is [`WINDOW_MAX`] per [`WINDOW_SECS`].
@@ -434,8 +432,18 @@ mod request_id {
         let (st, _db) = state(&[A]).await;
         let mut failures = Vec::new();
         for (case, path, user, id) in [
-            ("an authenticated answer", "/api/entitlements", Some(A), "r6-given-1"),
-            ("an unauthenticated answer", "/api/entitlements", None, "r6-given-2"),
+            (
+                "an authenticated answer",
+                "/api/entitlements",
+                Some(A),
+                "r6-given-1",
+            ),
+            (
+                "an unauthenticated answer",
+                "/api/entitlements",
+                None,
+                "r6-given-2",
+            ),
             ("a per-IP route", "/api/health", None, "R6.Given_3"),
         ] {
             let reply = send(
@@ -534,6 +542,7 @@ mod metrics {
             "novel_http_requests_total",
             "route=",
             "status=",
+            "route=\"/api/health\"",
             "{handle}",
             "{order_id}",
         ] {
