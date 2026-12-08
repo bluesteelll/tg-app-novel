@@ -2780,7 +2780,13 @@ describe('assets', () => {
         if (e === undefined) {
           continue;
         }
-        expect((await imageFacts(fileOf(e, 'avif')))?.format, `${id} ${tier} avif`).toBe('avif');
+        // libheif reports AVIF as format 'heif' with AV1 compression (verified on sharp 0.35.5), so the .avif slot
+        // is proven by both, as `encode: avif and webp carry the reported dims` asserts.
+        const avifMeta = await sharp(fileOf(e, 'avif')).metadata();
+        expect({ format: avifMeta.format, compression: avifMeta.compression }, `${id} ${tier} avif`).toEqual({
+          format: 'heif',
+          compression: 'av1',
+        });
         expect((await imageFacts(fileOf(e, 'webp')))?.format, `${id} ${tier} webp`).toBe('webp');
       }
       // R6 on the shipped bytes, and the source's own px survive: nothing is painted over the art (RULING 241 (b):
