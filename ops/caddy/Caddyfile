@@ -22,11 +22,9 @@
 #     (RULING 232 (e)); this file does not depend on it.
 #  4. No second instance: one upstream address, no `lb_policy`, no second site.
 
-{
-	# The deploy host's own certificate (Q9: Cloudflare as DNS only, TLS on the host).
-	auto_https on
-}
-
+# No global options block: Automatic HTTPS is Caddy's default for an `https://` site address, so
+# the deploy host's own certificate (Q9: Cloudflare as DNS only, TLS on the host) needs no
+# directive here. `auto_https` exists to switch parts of that default off.
 https://{$NOVEL_HOST:novel.example.invalid} {
 	# Compression is the proxy's job (server/src/api/static_files.rs:8-9); it rewrites no
 	# Cache-Control and removes no header the app sets.
