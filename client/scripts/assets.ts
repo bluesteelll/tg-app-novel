@@ -34,6 +34,7 @@ import {
 } from './assets/manifest.ts';
 import type { ChapterShotKeys, Encoded } from './assets/manifest.ts';
 import { CANONICAL_SIZE, renderPlaceholder } from './assets/placeholder.ts';
+import type { PlateFace } from './assets/placeholder.ts';
 import {
   castProblems,
   faceNeedProblems,
@@ -46,6 +47,7 @@ import {
   packShot,
   placeholderDepth,
   placeholderLayers,
+  plateFaces,
   plateProblems,
   shotFileRaster,
   shotFileSvg,
@@ -128,6 +130,8 @@ type ShotPacking = {
   readonly warnings: readonly string[];
   readonly rasters: ReadonlyMap<AssetId, RasterJob>;
   readonly svgFiles: ReadonlyMap<AssetId, PackedFile>;
+  /** Per placeholder shot, the rest faces its plate must show (R0); a `src` shot's plate is never painted. */
+  readonly plateFaces: ReadonlyMap<BgId, readonly PlateFace[]>;
 };
 
 /** A `src` shot, extracted and packed: the shot, its R8 warnings, its files to encode. */
@@ -245,6 +249,7 @@ async function packShots(root: string, usage: ShotUsage, list: ShotList, catalog
   const warnings: string[] = [];
   const rasters = new Map<AssetId, RasterJob>();
   const svgFiles = new Map<AssetId, PackedFile>();
+  const plates = new Map<BgId, readonly PlateFace[]>();
   // R8 reads each chapter's world once; a world that does not decode is one problem, whichever shots it draws.
   const worlds = new Map<ChapterId, WorldSource | null>();
   const world = (ch: ChapterId): WorldSource | null => {
@@ -285,12 +290,13 @@ async function packShots(root: string, usage: ShotUsage, list: ShotList, catalog
       const layers = placeholderLayers(shot, facesOf(ns.map((n) => n.need)), catalog, CANONICAL_SIZE.bg);
       const pack = packShot(layers);
       shots.set(s, { shot, layers, pack, depth: null });
+      plates.set(s, plateFaces(layers, catalog));
       for (const [id, f] of pack.files) {
         svgFiles.set(id, f);
       }
     }
   }
-  return { shots, problems, refused, warnings, rasters, svgFiles };
+  return { shots, problems, refused, warnings, rasters, svgFiles, plateFaces: plates };
 }
 
 /**
@@ -490,7 +496,7 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
   const packing: ShotPacking =
     shotList !== null && shotUsage !== null && catalog !== null
       ? await packShots(root, shotUsage, shotList, catalog)
-      : { shots: new Map(), problems: [], refused: new Set(), warnings: [], rasters: new Map(), svgFiles: new Map() };
+      : { shots: new Map(), problems: [], refused: new Set(), warnings: [], rasters: new Map(), svgFiles: new Map(), plateFaces: new Map() };
   const { shots } = packing;
   problems.push(...packing.problems);
   // R8 is a warning (cut D6): printed whatever the run's outcome, never an exit code.
@@ -568,7 +574,14 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
       const svg = new TextEncoder().encode(shotFileSvg(packed));
       encoded.set(id, { kind: 'image', ...(await encoders.encodeImage(svg, { trim: false, half: halfAsk(id, tier) })) });
     } else if (image !== undefined) {
-      const svg = renderPlaceholder(id, image).svg;
+      // R0: a packed shot's plate is painted with its cast's rest faces; a bg that is no shot keeps its two bands
+      // and its label. A packed shot with no entry is a bug, never an empty paint.
+      const shot = id.startsWith('bg/') ? (id.slice(3) as BgId) : null;
+      const painted = shot === null ? undefined : packing.plateFaces.get(shot);
+      if (shot !== null && packing.shots.has(shot) && painted === undefined) {
+        throw new Error(`invariant: ${shot} is packed, so its plate carries its cast's rest faces`);
+      }
+      const svg = renderPlaceholder(id, image, painted ?? []).svg;
       const trim = TRIMMED_NAMESPACES.includes(id.slice(0, id.indexOf('/')));
       const half = halfAsk(id, tier);
       encoded.set(id, { kind: 'image', ...(await encoders.encodeImage(new TextEncoder().encode(svg), { trim, half })) });
