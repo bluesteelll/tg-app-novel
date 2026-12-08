@@ -184,6 +184,9 @@ export function catalogIds(c: AssetCatalog): AssetId[] {
   add('sfx', Object.keys(c.sfx));
   add('prop', Object.keys(c.prop));
   add('cover', Object.keys(c.cover));
+  for (const id of Object.keys(c.srcs ?? {})) {
+    ids.push(id); // R1: a `src` image's id, which the namespace record does not hold
+  }
   return ids.sort() as AssetId[]; // every key passed the catalog decoder's id rule
 }
 
@@ -214,6 +217,15 @@ export function catalogImage(c: AssetCatalog, id: AssetId): CatalogImage | undef
     default:
       return undefined;
   }
+}
+
+/**
+ * R1: the `src` form of an image id (own properties only): the PNG under `assets/src/` the tool encodes it from.
+ * Undefined for a placeholder, and for a bg's shot directory or a loop's frames, which their own pipelines extract.
+ */
+export function catalogImageSrc(c: AssetCatalog, id: AssetId): string | undefined {
+  const srcs = c.srcs;
+  return srcs !== undefined && Object.hasOwn(srcs, id) ? srcs[id] : undefined;
 }
 
 /** The catalog entry of an audio id (own properties only), or undefined. */

@@ -87,6 +87,12 @@ export type AssetCatalog = {
   prop: Readonly<Record<PropId, CatalogProp>>;
   /** STORIES-PLAN Y15: always public, exactly 360×640. */
   cover: Readonly<Record<CoverId, CatalogImage>>;
+  /**
+   * R1: the `src` form of an image entry, by asset id (`cg/<id>`, `char/<char>/<expr>`, `prop/<id>`, `cover/<id>`):
+   * `assets/src/<asset id>.png`. A namespace record holds placeholders only, so a `src` entry is carried here and its
+   * id is not a key of its record. The decoder always writes it; a hand-built catalog may leave it out.
+   */
+  readonly srcs?: Readonly<Record<string, string>>;
 };
 /** STAGING-DSL §5: speaker → sprite character (or none). */
 export type Cast = Readonly<Record<SpeakerId, { char: CharId | null }>>;
@@ -165,6 +171,49 @@ const imageEntry: EntryDecoder<CatalogImage> = (entry, path, report) => {
   return hue === null ? null : { placeholder: { hue } };
 };
 
+/** Where a decoded catalog collects an image entry's `src` form, by asset id. */
+type SrcSink = (id: string, src: string) => void;
+
+/** The asset id an entry path names: `cg.letter` → `cg/letter`, `chars.ally.exprs.smile` → `char/ally/smile`. */
+function assetIdOf(path: string): string {
+  const parts = path.split('.');
+  const id = parts[parts.length - 1] ?? '';
+  const ns = parts[0];
+  return ns === 'chars' ? `char/${parts[1] ?? ''}/${id}` : `${ns ?? ''}/${id}`;
+}
+
+/**
+ * R1: an image namespace's entry, with its `src` form: exactly one of `placeholder` and `src`, and a `src` is the
+ * entry's own PNG, `assets/src/<asset id>.png`. A `src` entry is handed to `sink` and stays out of the namespace's
+ * placeholder-typed record, so every reader of `.placeholder` keeps its type; the id is defined through `srcs`.
+ */
+function imageSrcEntry(sink: SrcSink): EntryDecoder<CatalogImage> {
+  return (entry, path, report) => {
+    if (!Object.hasOwn(entry, 'src')) {
+      return imageEntry(entry, path, report);
+    }
+    if (Object.hasOwn(entry, 'placeholder')) {
+      report(`${path}.src`, "beside 'placeholder' (an image holds one of 'placeholder' and 'src')");
+      return null;
+    }
+    for (const k of Object.keys(entry).filter((name) => name !== 'src')) {
+      report(`${path}.${k}`, "unknown key (an image holds 'placeholder' or 'src')");
+    }
+    const id = assetIdOf(path);
+    const want = `${id}.png`;
+    const src = entry['src'];
+    if (src !== want) {
+      report(`${path}.src`, `${JSON.stringify(src) ?? 'undefined'} is not '${want}' (an image's source is its own PNG under assets/src/)`);
+      return null;
+    }
+    if (Object.keys(entry).length !== 1) {
+      return null;
+    }
+    sink(id, want);
+    return null;
+  };
+}
+
 /**
  * A bg's placeholder (shots §2.4, §5.7): the image placeholder plus an optional `ambient` list of built kinds. The hue
  * is decoded by `imageEntry`, untouched, on the params without that key, so every other namespace and every bg that
@@ -217,10 +266,10 @@ const bgEntry: EntryDecoder<CatalogBg> = (entry, path, report) => {
   return Object.keys(entry).length === 1 ? { src } : null;
 };
 
-/** A prop: an image's placeholder, or exactly one loop form with its fps; a `loop` beside a placeholder is one issue. */
-const propEntry: EntryDecoder<CatalogProp> = (entry, path, report) => {
+/** A prop: an image's placeholder or its own PNG, or exactly one loop form with its fps; a `loop` beside a placeholder is one issue. */
+const propEntry = (sink: SrcSink): EntryDecoder<CatalogProp> => (entry, path, report) => {
   if (!Object.hasOwn(entry, 'loop')) {
-    return imageEntry(entry, path, report);
+    return imageSrcEntry(sink)(entry, path, report);
   }
   const lp = `${path}.loop`;
   if (Object.hasOwn(entry, 'placeholder')) {
@@ -329,8 +378,9 @@ function distinctTones(ns: 'bgm' | 'sfx', clips: Readonly<Record<string, Catalog
   }
 }
 
-function characters(value: unknown, report: Report): Record<string, { exprs: Record<string, CatalogImage> }> {
+function characters(value: unknown, report: Report, sink: SrcSink): Record<string, { exprs: Record<string, CatalogImage> }> {
   const out: Record<string, { exprs: Record<string, CatalogImage> }> = {};
+  const still = imageSrcEntry(sink);
   if (!isObject(value)) {
     report('chars', 'not an object');
     return out;
@@ -355,7 +405,7 @@ function characters(value: unknown, report: Report): Record<string, { exprs: Rec
       report(`${path}.exprs`, 'missing: a character needs at least one expression');
       continue;
     }
-    const exprs = entries(entry['exprs'], `${path}.exprs`, report, imageEntry);
+    const exprs = entries(entry['exprs'], `${path}.exprs`, report, still);
     if (isObject(entry['exprs']) && Object.keys(entry['exprs']).length === 0) {
       report(`${path}.exprs`, 'empty: a character needs at least one expression');
     }
@@ -384,20 +434,26 @@ export function decodeAssetCatalog(raw: unknown): Result<AssetCatalog, CatalogIs
     }
     return raw[ns];
   };
+  // R1: every image namespace's `src` form is collected here, by asset id; a namespace record keeps placeholders only.
+  const srcs: Record<string, string> = {};
+  const sink: SrcSink = (id, src) => {
+    srcs[id] = src;
+  };
+  const still = imageSrcEntry(sink);
   const bg = entries(field('bg'), 'bg', report, bgEntry);
-  const chars = characters(field('chars'), report);
-  const cg = entries(field('cg'), 'cg', report, imageEntry);
+  const chars = characters(field('chars'), report, sink);
+  const cg = entries(field('cg'), 'cg', report, still);
   const bgm = entries(field('bgm'), 'bgm', report, audioEntry);
   const sfx = entries(field('sfx'), 'sfx', report, audioEntry);
-  const prop = entries(field('prop'), 'prop', report, propEntry);
-  const cover = entries(field('cover'), 'cover', report, imageEntry);
+  const prop = entries(field('prop'), 'prop', report, propEntry(sink));
+  const cover = entries(field('cover'), 'cover', report, still);
   distinctTones('bgm', bgm, report);
   distinctTones('sfx', sfx, report);
   if (issues.length > 0) {
     return { ok: false, error: issues };
   }
   // The brands are earned here: every key passed ID_RE and the reserved-word check above.
-  const value = { bg, chars, cg, bgm, sfx, prop, cover } as AssetCatalog;
+  const value = { bg, chars, cg, bgm, sfx, prop, cover, srcs } as AssetCatalog;
   return { ok: true, value };
 }
 
@@ -453,9 +509,10 @@ export function assetIndex(c: AssetCatalog): AssetIndex {
         return false;
       }
       const entry = c.chars[char as CharId]; // an own key, checked on the line above
-      return entry !== undefined && Object.hasOwn(entry.exprs, expr);
+      // R1: a `src` expression is defined too - it is not a key of the record its namespace keeps.
+      return (entry !== undefined && Object.hasOwn(entry.exprs, expr)) || Object.hasOwn(c.srcs ?? {}, `char/${char}/${expr}`);
     },
-    hasCg: (id) => Object.hasOwn(c.cg, id),
+    hasCg: (id) => Object.hasOwn(c.cg, id) || Object.hasOwn(c.srcs ?? {}, `cg/${id}`),
     hasTrack: (id) => Object.hasOwn(c.bgm, id),
     hasSfx: (id) => Object.hasOwn(c.sfx, id),
   };
