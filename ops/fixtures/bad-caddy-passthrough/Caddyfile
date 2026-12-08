@@ -1,0 +1,7 @@
+https://{$NOVEL_HOST:novel.example.invalid} {
+	rewrite /api/* /v2{uri}
+	reverse_proxy 127.0.0.1:8787 {
+		header_up X-Forwarded-For {remote_host}
+		header_down -x-build-id
+	}
+}

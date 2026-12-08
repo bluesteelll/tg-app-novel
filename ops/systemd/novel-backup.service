@@ -1,0 +1,14 @@
+# The scheduled payments-DB backup (docs/runbooks/deploy.md, "The scheduled backup").
+# Runs ops/backup/payments-backup.sh as root: it creates and drops a scratch database and reads
+# the age identity. It never touches the running server, so it is safe beside novel.service.
+
+[Unit]
+Description=tg-app-novel payments backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/novel/novel-backup.env
+ExecStart=/usr/local/lib/novel/payments-backup.sh

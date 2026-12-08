@@ -1,5 +1,4 @@
 {
-  "//": "PLACEHOLDER values: chapter prices (Q3) and the whole economy section — pack sizes and prices (Q30), referral bonus and caps (Q31), gift limits (Q32), minimum play (Q33), the hint cost per tier and the pack invoice texts — are the owner's, docs/OPEN-QUESTIONS.md (META-PLAN M17, RULINGS 25).",
   "chapters": {
     "defaultPriceStars": 1,
     "priceStars": {},

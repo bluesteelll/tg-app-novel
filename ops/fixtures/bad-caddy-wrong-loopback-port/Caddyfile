@@ -1,0 +1,5 @@
+https://{$NOVEL_HOST:novel.example.invalid} {
+	reverse_proxy 127.0.0.1:9999 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}

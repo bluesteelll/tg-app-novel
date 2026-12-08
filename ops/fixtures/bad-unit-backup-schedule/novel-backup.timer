@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly tg-app-novel payments backup
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Unit=novel-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,37 @@
+# The service unit of the first production deployment
+# (docs/runbooks/deploy.md, "The host: one process behind a proxy").
+#
+# One instance (Q1, RULING 232 (b)): `server serve` holds the per-user share window in memory
+# (server/src/lib.rs:59-61) and spawns one auto-refund sweep per process
+# (server/src/main.rs:156), so a second unit would be a second window and a second sweep. This
+# file is not a template: no `%i`, one `ExecStart`.
+
+[Unit]
+Description=tg-app-novel server (one instance)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=novel
+Group=novel
+WorkingDirectory=/srv/novel/current
+EnvironmentFile=/etc/novel/novel.env
+ExecStart=/srv/novel/current/server serve
+
+# The server shuts down gracefully on Ctrl+C only, which is SIGINT on Linux
+# (server/src/main.rs:169-176). systemd's default SIGTERM would cut the in-flight webhook
+# answers and the sweep's abort-and-await (server/src/main.rs:160-165), so the stop signal is
+# named here. ops/check-ops.mjs refuses a unit that sends SIGTERM or omits this line.
+
+# The stop budget: the graceful drain of the in-flight requests plus the abort-and-await of
+# BOTH background tasks - the auto-refund sweep that exists today (server/src/main.rs:156-165)
+# and the nightly Star reconciliation that R5 adds beside it (cut 4.7). ops/check-ops.mjs
+# computes the budget from the tree's own constants and refuses a shorter value.
+TimeoutStopSec=90s
+
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
