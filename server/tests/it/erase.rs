@@ -2,13 +2,20 @@
 //! `ERASURE_ORDER`, children first, `users` anonymised last, and the accounting rows stay. Every state calls the Bot
 //! API through `RecordingGateway`: no test reaches Telegram.
 
-use serde_json::Value;
+use axum::body::Body;
+use axum::http::Request;
+use axum::http::header::CONTENT_TYPE;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
 use server::AppState;
+use server::auth::{data_check_string, secret_key};
 use server::db::erase::statement;
 use server::db::{Clause, ERASURE_ORDER};
+use server::ids::UserId;
 use server::puzzles::Lang;
 use server::telegram::gateway::OutMessage;
 use server::telegram::texts::{self, fill};
+use sha2::Sha256;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::bot::{messages, say};
@@ -579,6 +586,91 @@ fn every_clause_of_the_order_has_its_statement() {
                 }
             }
         }
+    }
+    report(&failures);
+}
+
+/// initData for `user` named `name` with the language tag `language`, issued at `T0` and signed with the test bot
+/// token: the erased player's own next launch, which the server verifies.
+fn init_data(user: i64, name: &str, language: &str) -> String {
+    let user_json = json!({ "id": user, "first_name": name, "language_code": language }).to_string();
+    let mut pairs = vec![
+        ("auth_date".to_owned(), T0.to_string()),
+        ("user".to_owned(), user_json),
+    ];
+    let mut mac = Hmac::<Sha256>::new_from_slice(&secret_key(common::TEST_BOT_TOKEN)).unwrap();
+    mac.update(data_check_string(&pairs).as_bytes());
+    pairs.push(("hash".to_owned(), hex::encode(mac.finalize().into_bytes())));
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&pairs)
+        .finish()
+}
+
+/// `POST /api/auth` with the signed initData of `user`: one launch of the Mini App.
+async fn launch(st: &AppState, user: i64, name: &str, language: &str) -> common::Reply {
+    let body = json!({ "initData": init_data(user, name, language) }).to_string();
+    let req = Request::post("/api/auth")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    common::call(st, req).await
+}
+
+/// The `users` row's name, language and `last_seen_at`.
+async fn user_row(st: &AppState, user: i64) -> Option<(String, Option<String>, i64)> {
+    let mut c = common::raw_db(st).await;
+    let row = sqlx::query_as(
+        "SELECT first_name, language_code, last_seen_at FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .fetch_optional(&mut c)
+    .await
+    .unwrap();
+    c.close().await.unwrap();
+    row
+}
+
+/// The anonymisation outlives the player's next login: the erasure keeps the `users` row and its id, and
+/// `POST /api/auth` upserts that row on every launch, so a login that carried the name and the language back would
+/// undo the erasure the moment the player reopens the Mini App. `last_seen_at` keeps moving: the row stays a live
+/// row, only its two personal columns stay cleared.
+#[tokio::test]
+async fn the_next_login_of_an_erased_user_keeps_the_anonymised_row() {
+    let (st, _db, gateway) = invoice_state(&[(ANN, Some("ru")), (BEN, Some("en"))]).await;
+    seed(&st).await;
+    let mut failures = Vec::new();
+    let (status, sent) = say(&st, &gateway, TEST_ADMIN_ID, Some("ru"), "/erase 1001").await;
+    if status != 200 || sent != [plain(TEST_ADMIN_ID, &record_line(ANN))] {
+        failures.push(format!(
+            "admin /erase 1001: expected 200 and {:?}, got {status} and {sent:?}",
+            record_line(ANN)
+        ));
+    }
+    let reply = launch(&st, ANN, "Ann", "ru").await;
+    if reply.status != 200 {
+        failures.push(format!(
+            "the erased player's next login: expected 200, got {}",
+            reply.status.as_u16()
+        ));
+    }
+    let after_login = user_row(&st, ANN).await;
+    if after_login != Some((String::new(), None, T0)) {
+        failures.push(format!(
+            "after the erased player's next login: expected the anonymised row ('', NULL, {T0}), got {after_login:?}"
+        ));
+    }
+    // The same upsert a hundred seconds later, at the repository seam: `last_seen_at` must move, the two columns
+    // must not.
+    st.repo
+        .upsert_user(UserId(ANN), "Ann", Some("ru"), T0 + 100)
+        .await
+        .unwrap();
+    let after_upsert = user_row(&st, ANN).await;
+    if after_upsert != Some((String::new(), None, T0 + 100)) {
+        failures.push(format!(
+            "after a later login of the erased player: expected ('', NULL, {}), got {after_upsert:?}",
+            T0 + 100
+        ));
     }
     report(&failures);
 }
