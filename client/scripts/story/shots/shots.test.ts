@@ -52,6 +52,35 @@ function committed(): { catalog: AssetCatalog; cast: Cast } {
 
 const COMMITTED = committed();
 
+/**
+ * The committed catalog with a `src` form planted for each asset id (R1c): a `src` entry replaces the placeholder and
+ * is carried by `srcs`, so its id is not a key of its namespace record any more.
+ */
+function srcCatalog(ids: readonly string[]): AssetCatalog {
+  const raw = JSON.parse(JSON.stringify(readRepoJson('assets/catalog.json'))) as Record<string, Record<string, unknown>>;
+  for (const id of ids) {
+    const [ns, name, expr] = id.split('/');
+    // An asset id's namespace `char` is the catalog's `chars` record, whose entries hold `exprs`.
+    const record = raw[ns === 'char' ? 'chars' : String(ns)];
+    if (record === undefined) {
+      throw new Error(`invariant: the committed catalog has the namespace ${String(ns)}`);
+    }
+    if (ns === 'char') {
+      const entry = (record[String(name)] ?? {}) as Record<string, unknown>;
+      const exprs = (entry['exprs'] ?? {}) as Record<string, unknown>;
+      exprs[String(expr)] = { src: `${id}.png` };
+      record[String(name)] = { ...entry, exprs };
+    } else {
+      record[String(name)] = { src: `${id}.png` };
+    }
+  }
+  const decoded = decodeAssetCatalog(raw);
+  if (!decoded.ok) {
+    throw new Error(`invariant: the planted catalog decodes: ${JSON.stringify(decoded.error)}`);
+  }
+  return decoded.value;
+}
+
 function bg(id: string): BgId {
   return id as BgId; // fixture shot ids
 }
@@ -261,6 +290,28 @@ test('shots: a cast member outside the vocabulary is refused', () => {
     'shots.0.cast.2.figure: not a boolean',
     "shots.0.cast.3.char: 'ally' is twice in the cast",
   ]);
+});
+
+test('shots: a cast expression that is a src is refused, naming the shot, the character and the expression', () => {
+  // R1c: a placeholder shot's cast may show only placeholder expressions. `ally/smile` planted as a `src` entry is
+  // real art, which chars.ally.exprs does not hold, so the decoder refuses the cast and names the shot, the character
+  // and the expression - never a vocabulary miss that reads as a stale story tool.
+  const list = {
+    locs: [{ id: 'cafe', light: null }],
+    shots: [{ id: 'cafe_two', loc: 'cafe', frame: 'two', cast: [{ char: 'ally', view: 'face', rest: 'smile' }] }],
+  };
+  expect(decodeShotList(list, COMMITTED.catalog).ok).toBe(true); // the control: the committed catalog decodes it
+  const r = decodeShotList(list, srcCatalog(['char/ally/smile']));
+  expect(r.ok ? [] : r.error).toEqual([
+    'shots.0.cast.0.rest: cafe_two shows ally in smile, which is real art (a src entry); a placeholder shot\'s cast may show only placeholders - make the shot a src shot or change its cast',
+  ]);
+  // An expression that is neither a placeholder nor a src keeps the vocabulary wording.
+  const ghost = {
+    locs: [{ id: 'cafe', light: null }],
+    shots: [{ id: 'cafe_two', loc: 'cafe', frame: 'two', cast: [{ char: 'ally', view: 'face', rest: 'grin' }] }],
+  };
+  const g = decodeShotList(ghost, COMMITTED.catalog);
+  expect(g.ok ? [] : g.error).toEqual(["shots.0.cast.0.rest: 'grin' is not an expression of 'ally' in assets/catalog.json"]);
 });
 
 test('shots: an undeclared catalog-less shot becomes an implied placeholder', () => {

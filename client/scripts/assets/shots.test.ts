@@ -2,8 +2,9 @@ import sharp from 'sharp';
 import { describe, expect, test } from 'vitest';
 
 import type { AssetCatalog } from '../../src/story/catalog.ts';
-import type { AssetId, BgId, CharId, ExprId } from '../../src/story/staging.ts';
+import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../../src/story/staging.ts';
 import type { Shot } from '../story/shots/list.ts';
+import { SHOT_USAGE_FILE } from '../story/shots/usage.ts';
 import type { ShotNeed } from '../story/shots/usage.ts';
 import type { Box, Member } from '../../src/story/shots.ts';
 import { decodeLook, stepWindow } from '../../src/story/shots.ts';
@@ -14,6 +15,7 @@ import {
   bandOf,
   castProblems,
   depthBase64,
+  faceNeedProblems,
   facesOf,
   headGroups,
   manifestLook,
@@ -27,7 +29,7 @@ import {
   shotFiles,
   shotFileSvg,
 } from './shots.ts';
-import type { CastLayers, Lattice, PackedFile, ShotLayers, ShotPack } from './shots.ts';
+import type { CastLayers, ChapterNeed, Lattice, PackedFile, ShotLayers, ShotPack } from './shots.ts';
 
 const PLATE = { w: 1080, h: 2048 } as const;
 
@@ -44,6 +46,19 @@ const CATALOG = {
   prop: {},
   cover: {},
 } as unknown as AssetCatalog; // a literal catalog of decoded shape
+
+/**
+ * The same fixture catalog with `ally/smile` as real art (R1c): a `src` entry, which `chars.ally.exprs` does not hold
+ * and `srcs` carries by asset id.
+ */
+const SRC_CATALOG = {
+  ...CATALOG,
+  chars: {
+    ally: { exprs: { neutral: { placeholder: { hue: 200 } }, angry: { placeholder: { hue: 10 } } } },
+    bob: { exprs: { neutral: { placeholder: { hue: 90 } } } },
+  },
+  srcs: { 'char/ally/smile': 'char/ally/smile.png' },
+} as unknown as AssetCatalog;
 
 function shot(id: string, frame: Shot['frame'], cast: ReadonlyArray<readonly [string, 'face' | 'back']>): Shot {
   return {
@@ -551,4 +566,21 @@ describe('shots look', () => {
     // No window, no look: the manifest then carries no `look` key.
     expect(manifestLook({})).toBeNull();
   });
+});
+
+test('assets: a shot whose cast shows a src expression is refused, not a stale usage', () => {
+  // R1c: a placeholder shot's cast may show only placeholder expressions. `ally/smile` as a `src` entry is real art,
+  // which chars.ally.exprs does not hold, so the tool refuses the shot list by name before any layer is built - never
+  // a stale build/shots.json, never a warning and never an incomplete plate.
+  const two = shot('cafe_two', 'two', [['ally', 'face'], ['bob', 'back']]);
+  const shown: readonly ChapterNeed[] = [{ ch: 'ch1' as ChapterId, need: need(two, { ally: [['neutral', true], ['smile', false]] }) }];
+  expect(faceNeedProblems('cafe_two' as BgId, shown, CATALOG)).toEqual([]); // the control: a placeholder cast is clean
+  expect(faceNeedProblems('cafe_two' as BgId, shown, SRC_CATALOG)).toEqual([
+    `${SHOT_USAGE_FILE}: cafe_two: ally shows smile, which is real art (a src entry); a placeholder shot's cast may show only placeholders - make the shot a src shot or change its cast`,
+  ]);
+  // An expression that is neither a placeholder nor a src keeps the stale-usage wording.
+  const stale: readonly ChapterNeed[] = [{ ch: 'ch1' as ChapterId, need: need(two, { ally: [['grin', false]] }) }];
+  expect(faceNeedProblems('cafe_two' as BgId, stale, CATALOG)).toEqual([
+    `${SHOT_USAGE_FILE}: ch1 shows ally in grin in cafe_two, which assets/catalog.json does not define (run the story tool)`,
+  ]);
 });

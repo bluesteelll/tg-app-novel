@@ -13,13 +13,16 @@ import { fileURLToPath } from 'node:url';
 import type { APIRequestContext, Page } from '@playwright/test';
 import sharp from 'sharp';
 
+import { faceNeedProblems } from '../scripts/assets/shots.ts';
+import type { ChapterNeed } from '../scripts/assets/shots.ts';
+import { SHOT_USAGE_FILE, decodeShotUsage } from '../scripts/story/shots/usage.ts';
 import { t } from '../src/i18n/index.ts';
 import { camFraming, chapterRigs, overscan, restFraming, zoomRange } from '../src/scene/shot-view.ts';
 import { decodeAssetCatalog, decodeAssetManifest } from '../src/story/catalog.ts';
 import type { AssetManifest, HalfFile, ImageEntry } from '../src/story/catalog.ts';
 import { decodeLook, decodeShotRigs, stepWindow } from '../src/story/shots.ts';
 import type { AmbientRig, Box, LookIndex, Member, ShotRig } from '../src/story/shots.ts';
-import type { AssetId, BgId, CamState, CharId, ExprId } from '../src/story/staging.ts';
+import type { AssetId, BgId, CamState, ChapterId, CharId, ExprId } from '../src/story/staging.ts';
 import {
   ANSWER_SETTLE_MS,
   arrangeOrder,
@@ -77,6 +80,7 @@ const LIGHTHOUSE = 'lighthouse' as BgId;
 const LIGHTHOUSE_LINE = 'ch3.lighthouse.l001';
 /** Between two rounds of samples in the flicker member's box: its noise lattice turns every 500 ms (hz 2). */
 const FLICKER_GAP_MS = 1_500;
+const CH4 = 'ch4' as ChapterId; // the paid chapter whose lamp room the close-up belongs to
 const CLOSE_UP = 'lamp_keeper_cu' as BgId; // a shot id of story/shots.json
 const KEEPER = 'keeper' as CharId; // a cast id of story/cast.json
 const SMILE = 'smile' as ExprId; // an expression of assets/catalog.json
@@ -176,7 +180,12 @@ function smileColour(): Rgb {
   const catalog = decodeAssetCatalog(JSON.parse(text.startsWith(String.fromCharCode(0xfeff)) ? text.slice(1) : text));
   const hue = catalog.ok ? catalog.value.chars[KEEPER]?.exprs[SMILE]?.placeholder.hue : undefined;
   if (hue === undefined) {
-    throw new Error('assets/catalog.json has no keeper smile');
+    // R1c: a `src` expression is real art, which the placeholder record does not hold; say which it is, never "no
+    // keeper smile" (a placeholder shot's cast may show only placeholders, so the layer this reads is never drawn).
+    const src = catalog.ok && Object.hasOwn(catalog.value.srcs ?? {}, `char/${KEEPER}/${SMILE}`);
+    throw new Error(src
+      ? `assets/catalog.json's ${KEEPER} ${SMILE} is real art (a src entry): a placeholder shot's cast may show only placeholders`
+      : 'assets/catalog.json has no keeper smile');
   }
   // CSS Color 4's hsl-to-rgb, s and l as fractions.
   const [s, l] = [0.45, 0.55];
@@ -1546,4 +1555,48 @@ test("shots: a shot chapter's ambient registers, steps and leaves with its shot"
   const again = await settledSources(page, 'the ambient sources on a second arrival in the fog gallery');
   console.log(`shots ambient: the fog gallery's own sources ${gone} on the first arrival -> ${again} on the second`);
   expect(again, 'the fog gallery registers the same sources on a second arrival').toBe(gone);
+});
+
+test('e2e: a shot whose cast shows a src expression is refused by the asset tool', () => {
+  // R1c: a placeholder shot's cast may show only placeholder expressions. The close-up's keeper smile planted as a
+  // `src` entry is real art, which chars.keeper.exprs does not hold, so the asset tool refuses the shot list and
+  // names the shot, the character and the expression - never a stale build/shots.json, never an incomplete plate.
+  // The catalog is a DECODED LITERAL, never a repository catalog entry (S-R1c-d); the need is the one the story
+  // tool wrote for ch4's close-up.
+  const usage = decodeShotUsage(JSON.parse(readFileSync(path.join(CLIENT_DIR, '..', ...SHOT_USAGE_FILE.split('/')), 'utf8')));
+  const need = usage.ok ? usage.value.chapters[CH4]?.shots[CLOSE_UP] : undefined;
+  if (!usage.ok || need === undefined) {
+    throw new Error(`the story tool's ${SHOT_USAGE_FILE} has no ${CLOSE_UP} need for ${CH4}: ${JSON.stringify(usage.ok ? [] : usage.error)}`);
+  }
+  const needs: readonly ChapterNeed[] = [{ ch: CH4, need }];
+  const literal = decodeAssetCatalog({
+    bg: {},
+    chars: {
+      [KEEPER]: {
+        exprs: {
+          neutral: { placeholder: { hue: 200 } },
+          worried: { placeholder: { hue: 40 } },
+          [SMILE]: { src: `char/${KEEPER}/${SMILE}.png` },
+        },
+      },
+    },
+    cg: {},
+    bgm: {},
+    sfx: {},
+    prop: {},
+    cover: {},
+  });
+  if (!literal.ok) {
+    throw new Error(`the literal src catalog does not decode: ${JSON.stringify(literal.error)}`);
+  }
+  expect(faceNeedProblems(CLOSE_UP, needs, literal.value)).toEqual([
+    `${SHOT_USAGE_FILE}: ${CLOSE_UP}: ${KEEPER} shows ${SMILE}, which is real art (a src entry); a placeholder shot's cast may show only placeholders - make the shot a src shot or change its cast`,
+  ]);
+  // The control: the committed catalog keeps the keeper smile a placeholder (S-R1c-c), so the same need is clean.
+  const text = readFileSync(path.join(CLIENT_DIR, '..', 'assets', 'catalog.json'), 'utf8');
+  const committed = decodeAssetCatalog(JSON.parse(text.startsWith(String.fromCharCode(0xfeff)) ? text.slice(1) : text));
+  if (!committed.ok) {
+    throw new Error(`assets/catalog.json does not decode: ${JSON.stringify(committed.error)}`);
+  }
+  expect(faceNeedProblems(CLOSE_UP, needs, committed.value)).toEqual([]);
 });
