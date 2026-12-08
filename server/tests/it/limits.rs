@@ -314,11 +314,11 @@ async fn two_users_do_not_share_a_window() {
     report(&failures);
 }
 
-/// With no trusted proxy configured the forwarded address is not read at all: a second `X-Forwarded-For` value from
-/// the same untrusted peer opens no second window, so the eleventh request is still 429.
+/// A configured proxy range excludes this socket peer. Changing the forwarded address leaves its window spent.
 #[tokio::test]
 async fn a_spoofed_x_forwarded_for_from_an_untrusted_peer_is_ignored() {
     let (st, _db) = state(&[A]).await;
+    let st = st.with_trusted_proxies(vec![client_addr::Cidr::parse("127.0.0.1/32").unwrap()]);
     let mut failures = Vec::new();
     for i in 1..=WINDOW_MAX {
         let reply = send(
@@ -345,7 +345,7 @@ async fn a_spoofed_x_forwarded_for_from_an_untrusted_peer_is_ignored() {
         "/api/health",
         None,
         Some(socket(CLIENT)),
-        Some(OTHER_CLIENT),
+        Some("192.0.2.19"),
         None,
     )
     .await;
@@ -419,11 +419,81 @@ async fn two_players_behind_the_trusted_proxy_do_not_share_a_window() {
 }
 
 mod request_id {
-    use axum::http::Method;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Debug;
+    use std::sync::mpsc::{Sender, channel};
 
+    use axum::http::{Method, StatusCode};
     use server::api::request_id as request_id_api;
+    use tracing::field::Field;
+    use tracing::instrument::WithSubscriber;
+    use tracing::span::{Attributes, Id};
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::{Layer, Registry};
 
     use super::{A, CLIENT, bearer_of, header, report, send, socket, state};
+
+    struct RequestSpanFields(Sender<BTreeMap<&'static str, String>>);
+
+    impl Layer<Registry> for RequestSpanFields {
+        fn on_new_span(&self, attrs: &Attributes<'_>, _: &Id, _: Context<'_, Registry>) {
+            if attrs.metadata().name() == "request"
+                && attrs.metadata().target() == "server::api::request_id"
+            {
+                let mut fields = BTreeMap::new();
+                attrs.record(&mut |field: &Field, value: &dyn Debug| {
+                    fields.insert(field.name(), format!("{value:?}"));
+                });
+                self.0.send(fields).unwrap();
+            }
+        }
+    }
+
+    /// Repeated client ids still yield distinct server spans. Only the no-store response exposes the trace.
+    #[tokio::test]
+    async fn server_trace_ids_correlate_logs_without_personalizing_the_cached_policy() {
+        let (st, _db) = state(&[]).await;
+        let (tx, rx) = channel();
+        let subscriber = tracing::Dispatch::new(Registry::default().with(RequestSpanFields(tx)));
+        let mut traces = BTreeSet::new();
+        let client_id = "reader-session-test";
+        for path in ["/api/health", "/api/health", "/api/privacy"] {
+            let reply = send(
+                &st,
+                Method::GET,
+                path,
+                None,
+                Some(socket(CLIENT)),
+                None,
+                Some(client_id),
+            )
+            .with_subscriber(subscriber.clone())
+            .await;
+            assert_eq!(reply.status, StatusCode::OK);
+            let fields = rx.try_recv().expect("a request span");
+            assert!(fields.values().all(|value| !value.contains(client_id)));
+            let trace = fields.get("trace_id").expect("server trace id on the span");
+            assert_eq!(trace.len(), 32);
+            assert!(
+                trace
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            );
+            assert!(
+                traces.insert(trace.clone()),
+                "each request needs its own trace"
+            );
+            if path == "/api/privacy" {
+                assert_eq!(header(&reply, "cache-control"), Some("public, max-age=300"));
+                assert!(!reply.headers.contains_key("x-request-id"));
+                assert!(!reply.headers.contains_key("x-trace-id"));
+            } else {
+                assert_eq!(header(&reply, "cache-control"), Some("no-store"));
+                assert_eq!(header(&reply, "x-request-id"), Some(client_id));
+                assert_eq!(header(&reply, "x-trace-id"), Some(trace.as_str()));
+            }
+        }
+    }
 
     /// A well-formed inbound `x-request-id` is answered with itself, on an authenticated answer, on a 401 and on a
     /// per-IP route alike.
@@ -476,7 +546,13 @@ mod request_id {
         let token = bearer_of(&st, A);
         let long = "x".repeat(65);
         let mut failures = Vec::new();
-        for bad in [token.as_str(), "not a valid id", long.as_str(), ""] {
+        for bad in [
+            Some(token.as_str()),
+            Some("not a valid id"),
+            Some(long.as_str()),
+            Some(""),
+            None,
+        ] {
             let reply = send(
                 &st,
                 Method::GET,
@@ -484,12 +560,15 @@ mod request_id {
                 None,
                 Some(socket(CLIENT)),
                 None,
-                Some(bad),
+                bad,
             )
             .await;
             let got = header(&reply, request_id_api::REQUEST_ID_HEADER).unwrap_or_default();
-            if got == bad {
+            if Some(got) == bad {
                 failures.push(format!("the malformed id {bad:?} was echoed"));
+            }
+            if header(&reply, "x-trace-id") != Some(got) {
+                failures.push("the generated request id differs from the trace id".into());
             }
             if !request_id_api::is_well_formed(got) {
                 failures.push(format!(
