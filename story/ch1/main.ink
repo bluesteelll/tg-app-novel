@@ -33,11 +33,12 @@ ally: Конечно. Именно туда мы и пойдём. #id:ch1.arriva
 -> manor_arrive
 
 === manor_arrive ===
-# scene: hall
+# scene: hall_gate_wide
 # bgm: tension
 Ключ подошёл к двери так, будто её запирали вчера. #id:ch1.manor_arrive.a002
 Внутри пахло воском и сырым деревом. #id:ch1.manor_arrive.a003
 Дверь за нами захлопнулась сама. Замок сухо щёлкнул. #sfx: door #id:ch1.manor_arrive.a004
+# face: ally worried
 ally: Нет-нет-нет. Она не открывается! #id:ch1.manor_arrive.a005
 * [Взять Соню за руку #id:ch1.manor_arrive.c001]
     ~ calmed_ally = true
