@@ -18,15 +18,19 @@ use frankenstein::inline_mode::{
     InlineQueryResult, InlineQueryResultArticle, InputMessageContent, InputTextMessageContent,
 };
 use frankenstein::methods::{
-    AnswerPreCheckoutQueryParams, CreateInvoiceLinkParams, RefundStarPaymentParams,
-    SavePreparedInlineMessageParams, SendMessageParams, SetChatMenuButtonParams,
-    SetMyCommandsParams, SetWebhookParams,
+    AnswerPreCheckoutQueryParams, CreateInvoiceLinkParams, GetStarTransactionsParams,
+    RefundStarPaymentParams, SavePreparedInlineMessageParams, SendMessageParams,
+    SetChatMenuButtonParams, SetMyCommandsParams, SetWebhookParams,
 };
 use frankenstein::payments::LabeledPrice;
 use frankenstein::types::{
     AllowedUpdate, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButton,
     MenuButtonWebApp, ReplyMarkup, User, WebAppInfo,
 };
+
+/// The Bot API's `StarTransaction`, re-exported: the reconciliation's page type is the Bot API's own, so a caller
+/// of [`BotGateway::star_transactions`] names it without depending on frankenstein directly.
+pub use frankenstein::payments::StarTransaction;
 
 use crate::config::{Config, PLACEHOLDER_BOT_TOKEN, TelegramEnv};
 use crate::ids::{ChargeId, OrderId, UserId};
@@ -80,6 +84,13 @@ pub trait BotGateway: Send + Sync {
     ) -> BoxFut<'_, Result<PreparedMessage, GatewayError>>;
     /// The bot's username, from `getMe`: asked on first use and cached by the implementation (a failure is not).
     fn bot_username(&self) -> BoxFut<'_, Result<String, GatewayError>>;
+    /// `getStarTransactions`: the page of at most `limit` Stars transactions starting at `offset` (the Bot API's own
+    /// maximum is 100). Read-only: the reconciliation compares and reports, it never writes through this call.
+    fn star_transactions(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> BoxFut<'_, Result<Vec<StarTransaction>, GatewayError>>;
 }
 
 /// A share as a prepared inline message (META-PLAN M14): an article whose message is `text`, with one url button
@@ -387,6 +398,15 @@ fn web_app_key(button: WebAppButton) -> InlineKeyboardButton {
         .build()
 }
 
+/// `getStarTransactions` params. Both fields of `GetStarTransactionsParams` are private in frankenstein 0.52.1, so
+/// the builder is the only way to build it (RULING 275 (e)).
+fn star_transaction_params(offset: u32, limit: u32) -> GetStarTransactionsParams {
+    GetStarTransactionsParams::builder()
+        .offset(offset)
+        .limit(limit)
+        .build()
+}
+
 /// `sendMessage` params: the chat, the plain text and, with a button, a one-button inline keyboard.
 fn message_params(msg: OutMessage) -> SendMessageParams {
     let reply_markup = msg.web_app_button.map(|button| {
@@ -543,6 +563,19 @@ impl BotGateway for FrankensteinGateway {
                 id: prepared.id,
                 expiration_date: i64::try_from(prepared.expiration_date).unwrap_or(i64::MAX),
             })
+        })
+    }
+
+    fn star_transactions(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> BoxFut<'_, Result<Vec<StarTransaction>, GatewayError>> {
+        Box::pin(async move {
+            let bot = self.bot()?;
+            let params = star_transaction_params(offset, limit);
+            let page = bounded(CALL_DEADLINE, bot.get_star_transactions(&params)).await?;
+            Ok(page.result.transactions)
         })
     }
 
@@ -877,6 +910,24 @@ mod tests {
         report(&failures);
     }
 
+    /// `getStarTransactions` params: the offset and the limit, and nothing else (both fields are private in
+    /// frankenstein 0.52.1, so the builder is the only way to build them).
+    #[test]
+    fn gateway_star_transactions_request_shape() {
+        let mut failures = Vec::new();
+        failures.extend(expect_json(
+            "getStarTransactions",
+            &to_json(&star_transaction_params(0, 100)),
+            &json!({ "offset": 0, "limit": 100 }),
+        ));
+        failures.extend(expect_json(
+            "getStarTransactions, a later page",
+            &to_json(&star_transaction_params(200, 100)),
+            &json!({ "offset": 200, "limit": 100 }),
+        ));
+        report(&failures);
+    }
+
     /// The base of each environment, and a real client builds on this host (no call is made).
     #[test]
     fn gateway_api_base_follows_telegram_env() {
@@ -996,6 +1047,10 @@ mod tests {
                     .map(drop),
             ),
             ("getMe", gateway.bot_username().await.map(drop)),
+            (
+                "getStarTransactions",
+                gateway.star_transactions(0, 100).await.map(drop),
+            ),
         ];
         let elapsed = started.elapsed();
         let mut failures: Vec<String> = results
@@ -1005,7 +1060,7 @@ mod tests {
             .collect();
         if elapsed >= Duration::from_millis(100) {
             failures.push(format!(
-                "the seven calls: expected < 100 ms together, got {elapsed:?}"
+                "the eight calls: expected < 100 ms together, got {elapsed:?}"
             ));
         }
         report(&failures);

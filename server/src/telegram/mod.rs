@@ -5,6 +5,7 @@
 pub mod commands;
 pub mod gateway;
 pub mod payments;
+pub mod reconcile;
 pub mod setup;
 pub mod texts;
 pub mod webhook;

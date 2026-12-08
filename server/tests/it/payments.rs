@@ -8,8 +8,9 @@
 //!
 //! [`RecordingGateway`] is this crate's Bot API fake: every state here installs it through `with_gateway`, so no test
 //! reaches the production gateway (whose placeholder token would answer `Disabled`, a 502, anyway). It records all
-//! seven gateway methods for the payment, refund, bot, pack and share tests that import it from here.
-//! [`HungAnswerGateway`], the other fake here, implements the seven too and never answers a pre-checkout.
+//! seven gateway methods the payment, refund, bot, pack and share tests that import it from here use, and answers
+//! `getStarTransactions` with an empty page (the reconciliation's own tests bring their own fake).
+//! [`HungAnswerGateway`], the other fake here, implements the same eight and never answers a pre-checkout.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,7 +28,7 @@ use server::ids::{ChargeId, OrderId, UserId};
 use server::puzzles::Lang;
 use server::telegram::gateway::{
     BotGateway, BoxFut, CommandSet, GatewayError, InvoiceSpec, OutMessage, PreparedMessage,
-    PreparedShare, SetupSpec, WebAppButton,
+    PreparedShare, SetupSpec, StarTransaction, WebAppButton,
 };
 use server::telegram::payments::{
     GrantOutcome, PaymentFact, RejectReason, on_successful_payment, reject_text,
@@ -362,6 +363,16 @@ impl BotGateway for RecordingGateway {
             self.record(GatewayCall::BotUsername)?;
             Ok(TEST_BOT_USERNAME.to_owned())
         })
+    }
+
+    /// An empty page: the reconciliation's own tests use their own fake (`tests/it/reconcile.rs`), and no payment,
+    /// refund, bot, pack or share test walks Telegram's list.
+    fn star_transactions(
+        &self,
+        _offset: u32,
+        _limit: u32,
+    ) -> BoxFut<'_, Result<Vec<StarTransaction>, GatewayError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -1316,6 +1327,15 @@ impl BotGateway for HungAnswerGateway {
 
     fn bot_username(&self) -> BoxFut<'_, Result<String, GatewayError>> {
         Box::pin(async { Ok(TEST_BOT_USERNAME.to_owned()) })
+    }
+
+    /// An empty page, as the recorder's: this fake exists for the hung pre-checkout answer.
+    fn star_transactions(
+        &self,
+        _offset: u32,
+        _limit: u32,
+    ) -> BoxFut<'_, Result<Vec<StarTransaction>, GatewayError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
