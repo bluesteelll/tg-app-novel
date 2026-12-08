@@ -178,6 +178,18 @@
       "loc": "room",
       "frame": "room",
       "cast": []
+    },
+    {
+      "id": "archive",
+      "loc": "archive",
+      "frame": "wide",
+      "cast": [
+        {
+          "char": "stranger",
+          "view": "face",
+          "rest": "neutral"
+        }
+      ]
     }
   ]
 }

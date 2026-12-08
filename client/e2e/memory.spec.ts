@@ -45,8 +45,10 @@ const FIRST_LINE = 'ch1.arrival.a001';
 const SMILE_LINE = 'ch1.arrival.a013';
 /** The stranger, as ch1's `street_wide` casts him: a free chapter, so his files there are public. */
 const STRANGER_CHAR = 'stranger' as CharId;
-/** story/ch2/main.ink `archive_cabinet`: `# scene: archive` (paid-only, so gated) beside the public stranger. */
+/** story/ch2/main.ink `archive_cabinet`: `# scene: archive`, the shot that casts the stranger (paid-only, so gated). */
 const ARCHIVE = 'bg/archive' as AssetId;
+/** The archive shot's packed members: the file only a cast shot has, so ch2's shot is what the entitlement gates. */
+const ARCHIVE_SHEET = 'sheet/archive' as AssetId;
 const CH2_FIRST_LINE = 'ch2.archive_cabinet.c002';
 /**
  * What ch1 carries into ch2 on the trust path (story/common/globals.ink). A copy of purchase.spec.ts's module-private
@@ -331,7 +333,7 @@ function ch2Manifest(): AssetManifest {
 function ch2Image(id: AssetId): ImageEntry {
   const entry = ch2Manifest().assets[id];
   if (entry?.kind !== 'image') {
-    throw new Error(`ch2's paid manifest has no image ${id}`);
+    throw new Error(`fixture shape absent: ch2's paid manifest has no image ${id}`);
   }
   return entry;
 }
@@ -592,12 +594,16 @@ test.describe(() => {
     // Vacuity guards: the build under test gave the gated bg/archive a half under the gated prefix (F3), and a free
     // chapter's stranger file a public one.
     const archive = ch2Image(ARCHIVE);
+    const sheet = ch2Image(ARCHIVE_SHEET);
     const publicTalk = ch1Image(ch1StrangerTalk());
     expect(archive.half, `${ARCHIVE} in ch2's paid manifest carries a half`).toBeDefined();
     expect(archive.half?.avif.url, `${ARCHIVE}'s half is a gated file`).toMatch(/^\/api\/assets\//);
+    expect(sheet.half, `${ARCHIVE_SHEET} in ch2's paid manifest carries a half`).toBeDefined();
+    expect(sheet.half?.avif.url, `${ARCHIVE_SHEET}'s half is a gated file`).toMatch(/^\/api\/assets\//);
     expect(publicTalk.half, `ch1's stranger talk file carries a half`).toBeDefined();
     expect(publicTalk.half?.avif.url, `ch1's stranger talk file is a public file`).toMatch(/^\/assets\//);
     const halfUrl = archive.half?.avif.url ?? '';
+    const sheetHalfUrl = sheet.half?.avif.url ?? '';
     // The purchase as a payment arrives (server-dev's simulated payment through the real webhook), then F4's pending
     // start of ch2, so Home's Continue opens the owned chapter at its first line.
     await grantChapter(request, 7009, 'chapter:ch2');
@@ -619,6 +625,7 @@ test.describe(() => {
     const fetched = paths(images.urls);
     console.log(`memory: LOW phone image GETs at ${CH2_FIRST_LINE}: ${fetched.join(', ')}`);
     expect(fetched, `${ARCHIVE} loads its gated half file`).toContain(halfUrl);
+    expect(fetched, `${ARCHIVE_SHEET} loads its gated half file`).toContain(sheetHalfUrl);
     const full = Object.values(ch2Manifest().assets).flatMap((e) => (e.kind === 'image' && e.half !== undefined ? [e.avif.url, e.webp.url] : []));
     expect(fetched.filter((p) => full.includes(p)), 'no full file of a ch2 entry with a half').toEqual([]);
     // LOW phones get the half tier of paid art: the owner's GETs of the gated half are 200 AVIF.
@@ -627,6 +634,8 @@ test.describe(() => {
     // Principle 0: a player without the entitlement gets a 403 for the same file.
     const denied = await request.get(halfUrl, { headers: { Authorization: `Bearer ${await devToken(request, 7010)}` } });
     expect(denied.status(), `GET ${halfUrl} without the entitlement`).toBe(403);
+    const deniedSheet = await request.get(sheetHalfUrl, { headers: { Authorization: `Bearer ${await devToken(request, 7010)}` } });
+    expect(deniedSheet.status(), `GET ${sheetHalfUrl} without the entitlement`).toBe(403);
   });
 });
 
