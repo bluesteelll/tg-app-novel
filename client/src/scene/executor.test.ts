@@ -10,6 +10,7 @@ import type { AmbientRig, Box as Box4, CastRig, LoopRig, Member, ShotRig } from 
 import type { AssetId, BgId, CamState, CgId, CharId, ExprId, Motion, PropId, PuzzleLocalId, Rect, Slot } from '../story/staging.ts';
 import type { RoomId } from '../world/types.ts';
 import { createMotionLoader } from './controller.ts';
+import controllerSource from './controller.ts?raw';
 import { SHIMMER_MS, createExecutor } from './executor.ts';
 import type { ExecutorDeps, GroupRef, LabelPlacement, LabelsCommand, Lattice, Layer, Placement, SpriteRef, StageAdapter, VisualCommand } from './executor.ts';
 import { createGpuLedger, patchPlan } from './flatten.ts';
@@ -6383,7 +6384,75 @@ test('executor: a decor state swap from a loop prop to a still image removes the
   advance(1);
   d.run(1);
   expect(drawnProps(h)).toEqual(['prop_drawer_open.avif']);
+
   expect(h.live('props').map((x) => x.key)).toEqual(['drawer_open']);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lane SH9g: a shot root's ambient draws over the plate mesh and under its cast. In live mode a shot root with a cast
+// makes a drive and a plate MESH in the same `content` the ambient node lives in, so a node left at Pixi's default 0
+// is painted over by the whole plate: its sources register and step, and no pixel moves.
+//
+// The mesh's z is READ from the production source (`controller.ts`, another lane's file) and never mirrored here: a
+// move of that row reddens the tests that compare against it, and a refactor of it throws inside them.
+
+/**
+ * The plate mesh's `zIndex` as `controller.ts` writes it, throwing when the row is not exactly one literal assignment.
+ *
+ * The match is anchored on the bare identifier `mesh`: an assignment through another name (`plateMesh.zIndex`,
+ * `this.mesh.zIndex`) is not this row, so a rename cannot silently hand the guard some other mesh's z - it leaves no
+ * match and the call throws. A second bare `mesh.zIndex` row throws too.
+ */
+function productionPlateMeshZ(): number {
+  const hits = [...controllerSource.matchAll(/(?<![\w$.])mesh\.zIndex\s*=\s*(-?\d+(?:\.\d+)?)\s*;/g)].map((m) => m[1]).filter((x): x is string => x !== undefined);
+  const [only] = hits;
+  if (hits.length !== 1 || only === undefined) {
+    throw new Error(`controller.ts has no single mesh.zIndex literal (${hits.length} matches)`);
+  }
+  return Number(only);
+}
+
+/** A two-member cast whose first member has a figure, so the cast's lowest z is `2i + 1` = 1. */
+const AMBIENT_RIG: ShotRig = shotRig([
+  { ...castMember('lamp', 'ally', ALLY_AT), figure: mem('sheet/lamp', [0, 0, 200, 120], [200, 520, 160, 200]) },
+  castMember('lamp', 'stranger', [700, 500, 160, 200]),
+]);
+/** A flicker on the shot's own `sheet` (the file the shot already holds), in the class the test asks for. */
+const ambientFlicker = (z: 'back' | 'front'): AmbientRig => ({ kind: 'flicker', member: mem('sheet/lamp', [0, 0, 100, 100], [600, 900, 300, 300]), amp: 0.5, hz: 2, z });
+/** The shot dep of a rig on the wide with the ambient rigs the test names. */
+const ambientShots = (rig: ShotRig, rigs: readonly AmbientRig[]): NonNullable<ExecutorDeps<Tex>['shots']> => ({
+  rigs: () => new Map([['lamp' as BgId, rig]]),
+  half: () => false,
+  ambient: () => new Map([['lamp' as BgId, rigs]]),
+});
+/** A cast node of the shot root's `content`. */
+const isCast = (x: Node): boolean => x.role === 'node' && /^(?:figure|face|motion):/.test(x.key);
+/** A node the ambient must draw over: a plane or a bg label's depth node. */
+const isUnder = (x: Node): boolean => x.role === 'node' && /^(?:plane|label-depth):/.test(x.key);
+
+test("executor: a shot root's back ambient draws over the plate mesh and under its cast", async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, ambientShots(AMBIENT_RIG, [ambientFlicker('back')]));
+  h.ex.setMotion({ ...warpKit(), ambient });
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), face('stranger', 'smile')], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  // The live drive made the plate mesh on the root's `content`, so the mesh really is a sibling of the ambient node.
+  expect(h.meshes().asks.filter((a) => a.parent.group === content.id)).toHaveLength(1);
+  const ambientNode = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'ambient'));
+  const cast = h.liveNodes().filter(isCast);
+  const firstCastPart = cast.reduce((a, b) => ((a.p.z ?? 0) <= (b.p.z ?? 0) ? a : b));
+  expect(ambientNode.p.z).toBeGreaterThan(productionPlateMeshZ());
+  expect(ambientNode.p.z).toBeLessThan(firstCastPart.p.z ?? 0);
+  // Structurally, with no number in it: the ambient draws over every plane and bg label, and under every cast node,
+  // so a later lane adding a node to the root's `content` cannot pass here by moving a constant.
+  const order = h.drawOrder(content);
+  const at = order.findIndex((x) => x.id === ambientNode.id);
+  expect(at).toBeGreaterThan(-1);
+  expect(order.slice(at + 1).filter(isUnder)).toEqual([]);
+  expect(order.slice(0, at).filter(isCast)).toEqual([]);
   h.ex.destroy();
   d.loop.destroy();
 });

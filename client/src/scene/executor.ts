@@ -1411,6 +1411,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
     const scale = v.shot === undefined ? backdropPlacement(adapter.size()).scale : 1;
     const group = adapter.node(v.node.content, 'ambient');
+    if (v.shot !== undefined) {
+      // A shot root's `content` is z-sorted and a live drive puts the plate MESH in it (reconcileDrive), so a node left
+      // at Pixi's default 0 is painted over by the whole plate: the ambient registers and steps, and never reaches a
+      // pixel. A legacy backdrop has no mesh, so its node keeps no z and its order is exactly today's.
+      adapter.set(group, { z: AMBIENT_BACK_Z });
+    }
     const built: AmbientRigPart<T>[] = [];
     try {
       for (const r of rigs) {
@@ -2291,6 +2297,18 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * (z >= 1): it is written on the wall, behind the room's layers (per-player §6.1).
    */
   const LABEL_Z = 0.25;
+  /**
+   * A SHOT ROOT's ambient node draws over the plate and under its cast. The slot is derived from every z written into
+   * that `content`: strictly above the plate sprite (0), a bg label's depth node (LABEL_Z), a back plane (0.5) and the
+   * plate mesh (`controller.ts` writes its `zIndex` there - the tests read that row, they never mirror it), and
+   * strictly below the lowest cast write (`2i + 1 >= 1`).
+   *
+   * The degenerate `findIndex === -1` values are deliberately NOT a bound here: a part drawn for a char `rig.cast` does
+   * not list gets `2i + 1 = -1` (figure), `2i + 2 = 0` (face) or `2i + 2.5 = 0.5` (motion), so such a part now draws
+   * UNDER the ambient instead of tying with it at 0. Nothing in this tree draws one: every part is built from
+   * `rig.cast`.
+   */
+  const AMBIENT_BACK_Z = 0.75;
   /** A label's own change (a mask revealed, a new value): the old node crossfades out over the new one. CLAIM defaults for design-animation. */
   const LABEL_CHANGE_MS = 250;
   const LABEL_CHANGE_MS_REDUCED = 150;
