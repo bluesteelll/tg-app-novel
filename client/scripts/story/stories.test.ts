@@ -33,6 +33,27 @@ function committedAssets(): AssetCatalog {
 /** The committed catalog: `cover/manor` and `cover/tide` exist, `cover/nowhere` does not. */
 const ASSETS = committedAssets();
 
+/**
+ * The committed catalog with a `src` form planted for each asset id (R1c): a `src` entry replaces the placeholder and
+ * is carried by `srcs`, so its id is not a key of its namespace record any more.
+ */
+function srcAssets(ids: readonly string[]): AssetCatalog {
+  const raw = JSON.parse(JSON.stringify(readRepoJson('assets/catalog.json'))) as Record<string, Record<string, unknown>>;
+  for (const id of ids) {
+    const [ns, name] = id.split('/');
+    const record = raw[String(ns)];
+    if (record === undefined) {
+      throw new Error(`invariant: the committed catalog has the namespace ${String(ns)}`);
+    }
+    record[String(name)] = { src: `${id}.png` };
+  }
+  const decoded = decodeAssetCatalog(raw);
+  if (!decoded.ok) {
+    throw new Error(`invariant: the planted catalog decodes: ${JSON.stringify(decoded.error)}`);
+  }
+  return decoded.value;
+}
+
 /** A list entry; a paid chapter's product is `chapter:<id>`. Test fixtures name their ids directly. */
 function ch(id: string, next: string | null, paid = false): ChapterListEntry {
   return { id: id as ChapterId, entry: `${id}/main.ink`, paid, productId: paid ? (`chapter:${id}` as ProductId) : null, next: next as ChapterId | null };
@@ -126,6 +147,17 @@ test('stories: unknown cover fails', () => {
     ok: true,
     value: [plan('manor', ['ch1', 'ch2'], {}, 'cover/tide')],
   });
+});
+
+test('stories: a cover that is a src is not absent from assets/catalog.json', () => {
+  // R1c: a story's cover may be real art. A `src` cover is not a key of catalog.cover, so the record alone would
+  // report it absent; the decoder must see it through `srcs` - and a cover no form defines must still be refused.
+  const planted = srcAssets(['cover/manor']);
+  expect(decodeStories([source()], LIST, planted)).toEqual({ ok: true, value: [plan('manor', ['ch1', 'ch2'])] });
+  expect(decodeStories([source()], LIST, ASSETS)).toEqual({ ok: true, value: [plan('manor', ['ch1', 'ch2'])] });
+  expect(printed(decodeStories([source({ cover: 'cover/nowhere' })], LIST, planted))).toEqual([
+    e("0.cover: 'cover/nowhere' is not in assets/catalog.json"),
+  ]);
 });
 
 test('stories: bad story id fails', () => {

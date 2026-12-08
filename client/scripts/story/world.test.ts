@@ -67,6 +67,27 @@ function committedCatalog(): AssetCatalog {
 }
 
 const CATALOG = committedCatalog();
+
+/**
+ * The committed catalog with a `src` form planted for each asset id (R1c): a `src` entry replaces the placeholder and
+ * is carried by `srcs`, so its id is not a key of its namespace record any more.
+ */
+function srcCatalog(ids: readonly string[]): AssetCatalog {
+  const raw = JSON.parse(JSON.stringify(readRepoJson('assets/catalog.json'))) as Json;
+  for (const id of ids) {
+    const [ns, name, expr] = id.split('/');
+    if (ns === 'char') {
+      obj(obj(at(raw, `chars.${String(name)}`))['exprs'])[String(expr)] = { src: `${id}.png` };
+    } else {
+      obj(at(raw, String(ns)))[String(name)] = { src: `${id}.png` };
+    }
+  }
+  const decoded = decodeAssetCatalog(raw);
+  if (!decoded.ok) {
+    throw new Error(`invariant: the planted catalog decodes: ${JSON.stringify(decoded.error)}`);
+  }
+  return decoded.value;
+}
 const CH1: SourceChapter = { id: 'ch1' as ChapterId, paid: false, entry: 'ch1/main.ink' }; // a fixture chapter id
 const FILE = 'story/ch1/world.json';
 /** The demo's effect knots: an exit's leave and the two events. */
@@ -285,6 +306,8 @@ type LintOptions = {
   knots?: ReadonlySet<KnotName> | null;
   yielded?: ReadonlySet<PuzzleLocalId> | null;
   declared?: Readonly<Record<string, VarLiteral>>;
+  /** The catalog the asset reads are made against (R1c: a planted `src` catalog); the committed one by default. */
+  catalog?: AssetCatalog;
 };
 
 /** The world as story/ch1/world.json (two-space JSON), decoded and linted the way the story gate runs them. */
@@ -299,7 +322,7 @@ function run(w: Json, opts: LintOptions = {}): { findings: Finding[]; sections: 
     file: FILE,
     text,
     world: decoded.world,
-    catalog: CATALOG,
+    catalog: opts.catalog ?? CATALOG,
     knots: opts.knots === undefined ? KNOTS : opts.knots,
     yielded: opts.yielded ?? null,
     declared: new Map(Object.entries(opts.declared ?? {}) as Array<[VarName, VarLiteral]>), // fixture VAR names
@@ -378,6 +401,31 @@ test('lint: world/unknown-asset red on fixture', () => {
   const text = JSON.stringify(w, null, 2);
   const prop = found.find((f) => f.message.startsWith('prop '));
   expect(text.split(String.fromCharCode(10))[(prop?.line ?? 0) - 1]).toContain('"prop": "ghost_prop"');
+});
+
+test('story: a world prop that is a src still is not an unknown asset', () => {
+  // R1c: the study's medal hotspot draws `medal_sun`, which R1b may ship as real art. A `src` still is not a key of
+  // catalog.prop, so the record alone would call it undefined; the world lint must see it through `srcs`.
+  const w = base();
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]); // the control: the committed catalog is clean here
+  expect(of(lint(w, { catalog: srcCatalog(['prop/medal_sun']) }), 'world/unknown-asset')).toEqual([]);
+});
+
+test('story: a puzzle close-up cg that is a src is not an unknown asset', () => {
+  // R1c: the drawer puzzle's close-up is `drawer`, which R1b may ship as real art (a `src` cg is not a key of
+  // catalog.cg).
+  const w = base();
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]);
+  expect(of(lint(w, { catalog: srcCatalog(['cg/drawer']) }), 'world/unknown-asset')).toEqual([]);
+});
+
+test("story: a visual state's prop that is a src is not an unknown asset", () => {
+  // R1c: the visual module's own read of catalog.prop. `dial_mark` is a prop no hotspot of the base world draws, so
+  // only the state's picture reads it; planted as a `src` still it must not be reported.
+  const w = base();
+  spot(w, 'study', 'medal')['states'] = { lit: { prop: 'dial_mark' } };
+  expect(of(lint(w), 'world/unknown-asset')).toEqual([]);
+  expect(of(lint(w, { catalog: srcCatalog(['prop/dial_mark']) }), 'world/unknown-asset')).toEqual([]);
 });
 
 test('lint: world/unknown-ref red on fixture', () => {
