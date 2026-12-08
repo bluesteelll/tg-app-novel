@@ -1,0 +1,9 @@
+https://{$NOVEL_HOST:novel.example.invalid} {
+	handle /content/* {
+		root * /srv/novel/content
+		file_server
+	}
+	reverse_proxy 127.0.0.1:8787 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}
