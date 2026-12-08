@@ -155,6 +155,21 @@ with the release and install the three pieces:
      must exit 0. It is a precondition of the host round (R4b): the lane that wrote the artifacts has no
      Caddy and never ran it, and a `caddy reload` of a file the adapter refuses leaves the proxy down, with
      nothing listening on 443.
+   - **The webhook port and the proxy (RULING 276 (d))**: Telegram accepts a webhook URL on ports 443,
+     80, 88 and 8443 only, and `server setup` registers `<PUBLIC_APP_URL>telegram/webhook`
+     ([webhook.md](webhook.md#registering)), so `PUBLIC_APP_URL` names the host on 443 - the default
+     `https://` port - and no other. The Caddyfile declares one `https://` site and no second site
+     address, so 443 is the port that answers it; Caddy's Automatic HTTPS (the file declares no
+     `auto_https`) is what answers plain HTTP on :80 with Caddy's own redirect to :443, which is also
+     an accepted port and rewrites no route. The file declares no `redir`, `rewrite`, `uri` or
+     `intercept`, so nothing redirects the webhook path, and no `tls` or `protocols` directive, so TLS
+     is Caddy's default (1.2 and up). Webhook traffic arrives from Telegram's `149.154.160.0/20` and
+     `91.108.4.0/22` over IPv4, and nothing in `ops/` publishes an allowlist that would drop it: the
+     Caddyfile has no `remote_ip` matcher, the unit restricts no address and this runbook asks for no
+     firewall rule. `/telegram/webhook` passes through untouched (rule 2 of the Caddyfile). Cloudflare's
+     125 s read timeout, 100 MB body limit and 10 ms Workers CPU do not apply here, and the reason is
+     Q9: Cloudflare is DNS only, so TLS is terminated on the host by Caddy and no Cloudflare proxy sits
+     in front of the app.
 2. **The unit** - `ops/systemd/novel.service` to `/etc/systemd/system/novel.service`, then
    `systemctl daemon-reload`. It stops the server with `KillSignal=SIGINT`, because the server shuts
    down gracefully on Ctrl+C only ([main.rs:178-185](../../server/src/main.rs#L178)) and systemd's default
