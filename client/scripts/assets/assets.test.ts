@@ -30,8 +30,8 @@ import { ASSET_FILE_RE, ASSET_OUT, assetFileName, assetUsage, catalogImage, deco
 import type { AssetUsage } from './manifest.ts';
 import { CANONICAL_SIZE, imageKind, renderPlaceholder } from './placeholder.ts';
 import type { ImageKind, PlateFace } from './placeholder.ts';
-import { packShot, placeholderDepth, placeholderLayers, shotFileRaster, shotRig } from './shots.ts';
-import type { ChapterNeed, Raster } from './shots.ts';
+import { facesOf, packShot, placeholderDepth, placeholderLayers, plateFaces, shotFileRaster, shotFileSvg, shotRig } from './shots.ts';
+import type { ChapterNeed, Raster, ShotLayers } from './shots.ts';
 import { synthWav } from './synth.ts';
 
 const CLIENT_DIR = fileURLToPath(new URL('../..', import.meta.url));
@@ -1317,6 +1317,38 @@ function shotsUsage(chapters: Readonly<Record<string, ShotChapter>>): unknown {
 const SHOT_FILES: Readonly<Record<string, unknown>> = { 'assets/catalog.json': SHOT_CATALOG, 'story/shots.json': SHOT_LIST };
 const SHOT_REPO: Readonly<Record<string, unknown>> = { ...SHOT_FILES, 'server/content/build/shots.json': shotsUsage(SHOT_CHAPTERS) };
 
+/** The fixture's shot catalog, decoded. */
+function shotCatalog(): AssetCatalog {
+  const decoded = decodeAssetCatalog(SHOT_CATALOG);
+  if (!decoded.ok) {
+    throw new Error('invariant: the fixture catalog decodes');
+  }
+  return decoded.value;
+}
+
+/** The fixture's `cafe` shot: a close-up of ally, face view, at rest in neutral. */
+function cafeShot(): Shot {
+  return { id: 'cafe' as BgId, loc: 'cafe' as Shot['loc'], frame: 'close', cast: [{ char: 'ally' as CharId, view: 'face', rest: 'neutral' as ExprId, figure: false }] };
+}
+
+/** A shot's layers as the pure side builds them, and the rest faces its plate must carry. */
+function shotFaces(shot: Shot, catalog: AssetCatalog): { readonly layers: ShotLayers; readonly faces: readonly PlateFace[] } {
+  const layers = placeholderLayers(shot, facesOf([]), catalog, CANONICAL_SIZE.bg);
+  return { layers, faces: plateFaces(layers, catalog) };
+}
+
+/** FAKE_ENCODERS recording every SVG the tool hands to the encoder, by its placeholder label. */
+function recordingSvgs(svgs: Record<string, string>): Encoders {
+  return {
+    ...FAKE_ENCODERS,
+    encodeImage: (svg, o) => {
+      const text = new TextDecoder().decode(svg);
+      svgs[/<text\b[^>]*>([^<]+)<\/text>/.exec(text)?.[1] ?? '(no label)'] = text;
+      return FAKE_ENCODERS.encodeImage(svg, o);
+    },
+  };
+}
+
 /**
  * Shots §4.1 (lane SH3c): `cafe` as a src shot (`bg.cafe = { src: 'shot/cafe' }`), ally with `surprised` too; free ch1
  * shows ally at rest and smiling, both spoken, paid ch2 ally surprised. So `bg/cafe`, `sheet/cafe`,
@@ -1527,6 +1559,107 @@ describe('assets', () => {
   });
   afterEach(() => {
     rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("assets: a placeholder plate paints a face member's rest head and hair", async () => {
+    // R0: the tool paints the plate it encodes from the catalog branch with the shot's rest faces (the runtime plans
+    // no layer for them), and nothing else: the packed files stay the pure packer's bytes.
+    writeRepo(repo, SHOT_REPO);
+    const svgs: Record<string, string> = {};
+    const r = await runTool(repo, recordingSvgs(svgs));
+    expect(r.code, r.err.join('\n')).toBe(0);
+    const { layers, faces } = shotFaces(cafeShot(), shotCatalog());
+    const [head, hair] = faces;
+    if (head === undefined || hair === undefined) {
+      throw new Error('invariant: the fixture shot has a face member with a hair lock');
+    }
+    const px = await rasterOf(svgs['bg/cafe'] ?? '');
+    expect(centre(px, head.box)).toEqual(await rgbOf(head.fill));
+    expect(centre(px, hair.box)).toEqual(await rgbOf(hair.fill));
+    // The plate's own bands are untouched outside the faces.
+    expect(centre(px, [0, 0, 100, 100])).toEqual(await rgbOf('hsl(18 40% 32%)'));
+    // Every packed file is the pure packer's bytes, and none of them carries the plate's rest paint.
+    for (const [id, file] of packShot(layers).files) {
+      expect(svgs[id], id).toBe(shotFileSvg(file));
+    }
+    for (const id of Object.keys(svgs).filter((k) => /^(sheet|face|talk)\//.test(k))) {
+      expect(svgs[id], id).not.toContain(head.fill);
+    }
+  });
+
+  test("assets: a cast-less shot's plate and a bg that is no shot are not painted", async () => {
+    const svgs: Record<string, string> = {};
+    // A repository without a shot list: every bg is a plain placeholder.
+    writeRepo(repo);
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    expect(svgs['bg/cafe']).toBe(renderPlaceholder('bg/cafe' as AssetId, { placeholder: { hue: 18 } }).svg);
+    // The shot pipeline's implied cast-less `archive`: its plate is the two-argument string too.
+    writeRepo(repo, SHOT_REPO);
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    expect(svgs['bg/archive']).toBe(renderPlaceholder('bg/archive' as AssetId, { placeholder: { hue: 45 } }).svg);
+  });
+
+  test('assets: the half tier carries the rest face', async () => {
+    // The encoder halves the plate raster (`encode.ts` `halfRgba`): the rest head survives it.
+    writeRepo(repo, SHOT_REPO);
+    const svgs: Record<string, string> = {};
+    expect((await runTool(repo, recordingSvgs(svgs))).code).toBe(0);
+    const { faces } = shotFaces(cafeShot(), shotCatalog());
+    const head = faces[0];
+    if (head === undefined) {
+      throw new Error('invariant: the fixture shot has a face member');
+    }
+    const full = await rasterOf(svgs['bg/cafe'] ?? '');
+    const half = halfRgba(full.data, full.w, full.h);
+    const i = (Math.floor((head.box[1] + head.box[3] / 2) / 2) * (full.w / 2) + Math.floor((head.box[0] + head.box[2] / 2) / 2)) * 4;
+    const want = await rgbOf(head.fill);
+    for (const k of [0, 1, 2] as const) {
+      expect(Math.abs((half[i + k] ?? 0) - want[k]), `channel ${k}`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("assets: every face-view shot's plate carries its rest face", async () => {
+    // RULING 246 I3: the paint is not optional. Every shot of the list with a face-view member carries its rest head
+    // and hair; a back-view shot and a cast-less shot keep the two-argument plate. A future face-view shot that loses
+    // the paint goes red here.
+    const shots: readonly Shot[] = [
+      { id: 'cafe' as BgId, loc: 'cafe' as Shot['loc'], frame: 'close', cast: [{ char: 'ally' as CharId, view: 'face', rest: 'neutral' as ExprId, figure: false }] },
+      { id: 'archive' as BgId, loc: 'archive' as Shot['loc'], frame: 'wide', cast: [{ char: 'ally' as CharId, view: 'back', rest: 'neutral' as ExprId, figure: false }] },
+      { id: 'room' as BgId, loc: 'room' as Shot['loc'], frame: 'insert', cast: [] },
+    ];
+    const list = { locs: [{ id: 'cafe', light: null }, { id: 'archive', light: null }, { id: 'room', light: null }], shots };
+    const chapters = {
+      ch1: {
+        shots: {
+          cafe: cafeNeed([['neutral', true]], 'ch1'),
+          archive: { cast: { ally: { view: 'back', rest: 'neutral', figure: false } }, faces: {}, frame: 'wide', loc: 'archive', camTargets: [], motions: [], room: null },
+          room: { cast: {}, faces: {}, frame: 'insert', loc: 'room', camTargets: [], motions: [], room: null },
+        },
+        assets: ['bg/archive', 'bg/cafe', 'bg/room', 'sheet/archive', 'sheet/cafe', 'talk/cafe/ally/neutral'],
+      },
+      ch2: { shots: {}, assets: [] },
+    };
+    writeRepo(repo, { 'assets/catalog.json': SHOT_CATALOG, 'story/shots.json': list, 'server/content/build/shots.json': shotsUsage(chapters) });
+    const svgs: Record<string, string> = {};
+    const r = await runTool(repo, recordingSvgs(svgs));
+    expect(r.code, r.err.join('\n')).toBe(0);
+    expect(shots.filter((s) => s.cast.some((m) => m.view === 'face')).map((s) => s.id), 'non-vacuous: one face-view shot').toEqual(['cafe']);
+    const catalog = shotCatalog();
+    for (const entry of shots) {
+      const id = `bg/${entry.id}` as AssetId;
+      const { faces } = shotFaces(entry, catalog);
+      const plate = svgs[id] ?? '';
+      const head = faces[0];
+      if (head === undefined) {
+        const image = catalogImage(catalog, id);
+        if (image === undefined) {
+          throw new Error('invariant: the fixture catalog has the shot bg');
+        }
+        expect(plate, entry.id).toBe(renderPlaceholder(id, image).svg);
+        continue;
+      }
+      expect(centre(await rasterOf(plate), head.box), entry.id).toEqual(await rgbOf(head.fill));
+    }
   });
 
   test("assets: a placeholder bg's ambient is packed into its shot's sheet and its rig", () => {
