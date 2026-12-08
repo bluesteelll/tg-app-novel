@@ -100,7 +100,8 @@
               "label": { "id": "ch1.manor.l004", "ru": "Надпись под решёткой" },
               "look": { "id": "ch1.manor.t001", "ru": "«Луна прежде солнца. Звезда — последней»." },
               "then": [] }
-          ]
+          ],
+          "decor": [ { "id": "hearth", "prop": "hearth_fire", "rect": [720, 200, 280, 280], "z": 0 } ]
         },
         "study": {
           "bg": "study",
