@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { AssetCatalog, ChapterListEntry, Result } from '../src/story/catalog.ts';
 import type { AssetId, BgId, ChapterId } from '../src/story/staging.ts';
 import type { WorldSource } from '../src/world/types.ts';
-import { decodeDepth, decodeRaster, encodeImage, encodeRaster, halfRgba, imageFacts } from './assets/encode.ts';
+import { MAX_SIDE, decodeDepth, decodeRaster, encodeImage, encodeRaster, halfRgba, imageFacts } from './assets/encode.ts';
 import type { EncodedImage, HalfAsk } from './assets/encode.ts';
 import { DEFAULT_Q, alphaProblems, cropRaster, decodeShotSource, extractShot, roomPropRects } from './assets/extract.ts';
 import type { RoomRect } from './assets/extract.ts';
@@ -24,12 +24,14 @@ import {
   canvasProblems,
   catalogAudio,
   catalogImage,
+  catalogImageSrc,
   decodeAssetCatalog,
   decodeWorldSource,
   gatedCopies,
   halfAsk,
   isShotFile,
   planAssets,
+  srcCanvasProblem,
   tierAll,
 } from './assets/manifest.ts';
 import type { ChapterShotKeys, Encoded } from './assets/manifest.ts';
@@ -338,6 +340,31 @@ async function loopRaster(file: PackedFile<string>): Promise<Raster> {
 }
 
 /**
+ * R1: a `src` image's own PNG (`assets/src/<src>`): an 8-bit PNG by its header (D5), even-sided and at most `MAX_SIDE`
+ * px a side, as `encodeRaster` requires of a raster, and on the canvas its half tier asks for (`srcCanvasProblem`).
+ * Every problem is returned by name, nothing thrown.
+ */
+async function srcImage(root: string, id: AssetId, src: string): Promise<Result<Uint8Array, string[]>> {
+  const abs = path.join(root, 'assets', 'src', ...src.split('/'));
+  if (!existsSync(abs)) {
+    return { ok: false, error: [`${id}: assets/src/${src}: missing (a src image is its own PNG under assets/src/)`] };
+  }
+  const bytes = readFileSync(abs);
+  const f = await imageFacts(bytes);
+  if (f === null || f.format !== 'png' || f.depth !== 'uchar') {
+    return { ok: false, error: [`${id}: assets/src/${src}: ${f === null ? 'not an image' : `${f.format}, ${f.depth}`}, not an 8-bit PNG (D5)`] };
+  }
+  if (f.w % 2 !== 0 || f.h % 2 !== 0 || f.w > MAX_SIDE || f.h > MAX_SIDE) {
+    return { ok: false, error: [`${id}: assets/src/${src}: ${f.w}×${f.h} is not an even-sided raster of at most ${MAX_SIDE} px a side`] };
+  }
+  const canvas = srcCanvasProblem(id, src, f.h);
+  if (canvas !== null) {
+    return { ok: false, error: [canvas] };
+  }
+  return { ok: true, value: bytes };
+}
+
+/**
  * The shipped bytes of an alpha file against its source px, both tiers, AVIF and WebP (R6, D9): the tool's own check,
  * whatever the `Encoders` seam did between (RULINGS 267 keeps it beside the search).
  */
@@ -481,6 +508,19 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
       loopSvgs.set(atlas, file);
     }
   }
+  // R1: a still image's `src` form (a cg, a character expression, a still prop, a cover): its own PNG under
+  // `assets/src/`, encoded from px like a `src` loop atlas (its AVIF q searched against R6), never trimmed
+  // or resized. Every problem is an input error, reported before anything is encoded.
+  const srcRasters = new Map<AssetId, RasterJob>();
+  for (const [id, src] of Object.entries(source?.srcs ?? {})) {
+    const r = await srcImage(root, id as AssetId, src);
+    if (r.ok) {
+      const bytes = r.value;
+      srcRasters.set(id as AssetId, { px: () => decodeRaster(bytes), q: DEFAULT_Q, search: true });
+    } else {
+      problems.push(...r.error);
+    }
+  }
   // Shots §2.4: with a shot list, the effective catalog (an implied placeholder bg per declared shot it lacks, SH2's
   // cut Q7) and build/shots.json, which the story tool writes beside usage.json; without one, today's path exactly.
   const shotList = source !== null && hasShotList ? read(SHOTS_FILE, (raw) => decodeShotList(raw, source)) : null;
@@ -547,11 +587,13 @@ export async function main(argv: readonly string[], root: string, encoders: Enco
     }
     const image = catalogImage(catalog, id);
     const audio = catalogAudio(catalog, id);
-    const raster = packing.rasters.get(id) ?? loopRasters.get(id);
+    const src = catalogImageSrc(catalog, id);
+    const raster = packing.rasters.get(id) ?? loopRasters.get(id) ?? (src === undefined ? undefined : srcRasters.get(id));
     const packed = packing.svgFiles.get(id) ?? loopSvgs.get(id);
     if (raster !== undefined) {
       // A `src` shot's plate (opaque: its q exactly), its packed file or a `src` loop atlas (RULINGS 267: its AVIF q
-      // searched against R6), then the tool's own R6 on the shipped bytes; never trimmed, its half pair like any bg (§4.4).
+      // searched against R6), a `src` image's own PNG (its AVIF q searched against R6 from q 50), then the tool's own
+      // R6 on the shipped bytes; never trimmed, its half pair like any bg (§4.4).
       // A gated one carries its id (fix3 I1): its px may be a public file's (a copy of the rest, a reused source
       // directory), its bytes never are (I-0, scan-dist's hash arm).
       const px = await raster.px();
