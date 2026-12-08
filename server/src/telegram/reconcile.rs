@@ -4,8 +4,11 @@
 //! S-R5a, S-R5b, S-R5c).
 //!
 //! What a run reads is bounded (S-R5d): the walk ends on an empty page or at [`PAGE_CAP`], and its position is
-//! stored in `reconcile_state`, so the next tail read starts where this one stopped. A run that could not read what
-//! it would skip does not store a position.
+//! stored in `reconcile_state`, so the next tail read starts where this one stopped. The stored position NEVER
+//! regresses: a run stores `max(stored, offset)`, and `offset` counts only the pages it actually read, so a full
+//! re-read that failed on its first page, or one that capped below the mark, leaves the mark as it was. The row is
+//! written on every path that got past the reads - an empty page, the page cap and a Bot API error included - and
+//! only a database error stops the write.
 //!
 //! Three facts are NOT verified, and nothing here asserts them (RULING 232 (e), RULING 274 (e)): whether
 //! `StarTransaction.id` is unique across a payment and its refund (the join is keyed by (id, direction), so it never
@@ -56,6 +59,11 @@ const LINE_REFUND_MISSING: &str =
     "\n• возврат {charge} на {amount}★ есть у Telegram, в базе не записан";
 const LINE_AMOUNT_MISMATCH: &str = "\n• сумма {charge}: Telegram {telegram}★, база {database}★";
 const LINE_PAYMENT_MISSING: &str = "\n• платёж {charge} на {amount}★ есть в базе, у Telegram нет";
+/// The alert's lines for the rows that were counted and never compared (RULING 276 (b)(4), RULING 277 (d)): an
+/// operator who reads only the alert still learns that rows were skipped.
+const LINE_SKIPPED_NON_PAYMENT: &str =
+    "\n• пропущено {n} строк не-платежей (партнёр не user и не fragment): они не сверялись";
+const LINE_SKIPPED_UNCLASSIFIED: &str = "\n• пропущено {n} строк без направления (source и receiver оба или ни одного): они не сверялись";
 
 /// What a payer or a payload is called in the alert when Telegram's partner does not name one.
 const ALERT_UNKNOWN: &str = "неизвестен";
@@ -96,6 +104,22 @@ fn payer_and_payload(partner: Option<&TransactionPartner>) -> (Option<i64>, Opti
         ),
         _ => (None, None),
     }
+}
+
+/// Whether `partner` is one of the five non-payment variants of `TransactionPartner` (RULING 276 (b)(4)): `chat`,
+/// `affiliate_program`, `telegram_ads`, `telegram_api` and `other` are not a payment into or out of the bot, so a row
+/// naming one is counted and never compared. `user` and `fragment` stay compared.
+fn is_non_payment_partner(partner: Option<&TransactionPartner>) -> bool {
+    matches!(
+        partner,
+        Some(
+            TransactionPartner::Chat(_)
+                | TransactionPartner::AffiliateProgram(_)
+                | TransactionPartner::TelegramAds(_)
+                | TransactionPartner::TelegramApi(_)
+                | TransactionPartner::Other(_)
+        )
+    )
 }
 
 /// One difference between Telegram and the database. A finding is a REPORT, never an action: nothing here is
@@ -202,6 +226,9 @@ pub struct ReconcileReport {
     pub capped: bool,
     /// How many transactions had no direction and were not compared.
     pub unclassified: u32,
+    /// How many transactions named a non-payment partner (`chat`, `affiliate_program`, `telegram_ads`,
+    /// `telegram_api`, `other`) and were counted and never compared (RULING 276 (b)(4)).
+    pub non_payment: u32,
     /// The Bot API error that ended the walk, when one did.
     pub gateway_error: Option<String>,
     /// How many findings the admin alert could not carry (the full list stays in the log).
@@ -212,8 +239,11 @@ pub struct ReconcileReport {
 /// alert. `Err` only when the database could not be read: then nothing is stored and the next run reads the same
 /// place again.
 pub async fn run_once(st: &AppState, mode: Mode) -> Result<ReconcileReport, sqlx::Error> {
+    // The stored position is read in both modes: a full re-read starts at the first transaction, but it must
+    // still leave the mark it finds untouched when it reads less than the mark.
+    let stored = st.repo.reconcile_offset().await?;
     let mut offset = match mode {
-        Mode::Tail => st.repo.reconcile_offset().await?,
+        Mode::Tail => stored,
         Mode::Full => 0,
     };
     let mut report = ReconcileReport::default();
@@ -251,10 +281,21 @@ pub async fn run_once(st: &AppState, mode: Mode) -> Result<ReconcileReport, sqlx
             }
         }
     }
-    report.next_offset = offset;
-    st.repo.set_reconcile_offset(offset, st.clock.now()).await?;
+    // The stored position NEVER regresses: it advances only by the pages actually read, so a full re-read that
+    // failed on its first page, or one that capped below the mark, leaves the mark as it was.
+    let next_offset = stored.max(offset);
+    report.next_offset = next_offset;
+    st.repo
+        .set_reconcile_offset(next_offset, st.clock.now())
+        .await?;
     log_run(&report);
-    report.omitted_from_alert = alert(st, &report.findings).await;
+    report.omitted_from_alert = alert(
+        st,
+        &report.findings,
+        report.non_payment,
+        report.unclassified,
+    )
+    .await;
     Ok(report)
 }
 
@@ -273,9 +314,27 @@ async fn compare_page(
     let known = st.repo.reconcile_payments(&ids).await?;
     let unrecorded = st.repo.reconcile_unrecorded_refunds(&ids).await?;
     for (tx, id) in page.iter().zip(&ids) {
-        match direction_of(tx) {
-            None => report.unclassified += 1,
-            Some(Direction::Incoming) => {
+        let Some(direction) = direction_of(tx) else {
+            // Not classified, so not compared (RULING 276 (b)(2)) - but Telegram does hold the id, so the full
+            // re-read must not report the payment as missing (RULING 277 (d), M1).
+            report.unclassified += 1;
+            incoming.insert(id.clone());
+            continue;
+        };
+        let partner = match direction {
+            Direction::Incoming => tx.source.as_ref(),
+            Direction::Outgoing => tx.receiver.as_ref(),
+        };
+        if is_non_payment_partner(partner) {
+            // A Fragment withdrawal, an ad purchase or an API payment is not a difference between Telegram and the
+            // database: counted, never compared (RULING 276 (b)(4)). Telegram holds the id, so the other direction
+            // must not report it missing either.
+            report.non_payment += 1;
+            incoming.insert(id.clone());
+            continue;
+        }
+        match direction {
+            Direction::Incoming => {
                 incoming.insert(id.clone());
                 match known.iter().find(|row| &row.charge == id) {
                     None => {
@@ -297,7 +356,7 @@ async fn compare_page(
                     Some(_) => {}
                 }
             }
-            Some(Direction::Outgoing) => {
+            Direction::Outgoing => {
                 let recorded = known
                     .iter()
                     .find(|row| &row.charge == id)
@@ -338,6 +397,12 @@ fn log_run(report: &ReconcileReport) {
             "reconciliation: transactions with no direction were not compared"
         );
     }
+    if report.non_payment > 0 {
+        tracing::warn!(
+            non_payment = report.non_payment,
+            "reconciliation: transactions naming a non-payment partner were not compared"
+        );
+    }
     tracing::info!(
         read = report.read,
         pages = report.pages,
@@ -349,13 +414,13 @@ fn log_run(report: &ReconcileReport) {
 
 /// The admins' ONE alert per run (RULING 275 (c)): each admin in `st.cfg.admin_telegram_ids` gets the same Russian
 /// message, one message after another, cut at one [`CALL_DEADLINE`]; a failed send is logged and is not fatal.
-/// Nothing is sent when a run found nothing, and nothing is ever sent to a payer. Returns how many findings the
-/// message could not carry.
-async fn alert(st: &AppState, findings: &[Finding]) -> usize {
+/// Nothing is sent when a run found nothing, and nothing is ever sent to a payer. When rows were skipped without
+/// being compared, the message says how many. Returns how many findings the message could not carry.
+async fn alert(st: &AppState, findings: &[Finding], non_payment: u32, unclassified: u32) -> usize {
     if findings.is_empty() {
         return 0;
     }
-    let (text, omitted) = alert_text(findings);
+    let (text, omitted) = alert_text(findings, non_payment, unclassified);
     let send = async {
         for &admin in &st.cfg.admin_telegram_ids {
             let to_admin = OutMessage {
@@ -374,10 +439,17 @@ async fn alert(st: &AppState, findings: &[Finding]) -> usize {
     omitted
 }
 
-/// The alert's text and how many findings it could not carry: the title, then one line per finding while the message
-/// stays inside [`ALERT_MAX_CHARS`], then how many were left out. The whole list is in the log either way.
-fn alert_text(findings: &[Finding]) -> (String, usize) {
+/// The alert's text and how many findings it could not carry: the title, the two skipped-row counts when they are
+/// not zero, then one line per finding while the message stays inside [`ALERT_MAX_CHARS`], then how many were left
+/// out. The whole list is in the log either way.
+fn alert_text(findings: &[Finding], non_payment: u32, unclassified: u32) -> (String, usize) {
     let mut text = String::from(ALERT_TITLE);
+    if non_payment > 0 {
+        text.push_str(&LINE_SKIPPED_NON_PAYMENT.replace("{n}", &non_payment.to_string()));
+    }
+    if unclassified > 0 {
+        text.push_str(&LINE_SKIPPED_UNCLASSIFIED.replace("{n}", &unclassified.to_string()));
+    }
     let mut omitted = 0;
     // Room for the omitted notice itself, so appending it can never cross the limit.
     let reserve = ALERT_OMITTED.chars().count() + 12;
@@ -396,12 +468,45 @@ fn alert_text(findings: &[Finding]) -> (String, usize) {
     (text, omitted)
 }
 
-/// The reconciliation for as long as the server serves: a tail read every [`RECONCILE_TAIL_INTERVAL`], a full
-/// re-read every [`RECONCILE_FULL_INTERVAL`], one run after another so they never overlap, the first of each after
-/// its own delay. `server serve` owns it: spawned once listening, aborted at shutdown before the pool closes.
+/// When the scheduler runs each read: the two first delays and the two intervals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    /// How long the first tail read waits after the process started.
+    pub first_tail: Duration,
+    /// How long the first full re-read waits after the process started.
+    pub first_full: Duration,
+    /// The pause between two tail reads.
+    pub tail_interval: Duration,
+    /// The pause between two full re-reads.
+    pub full_interval: Duration,
+}
+
+impl Schedule {
+    /// The production schedule: the four constants of this module.
+    pub const fn production() -> Self {
+        Schedule {
+            first_tail: RECONCILE_FIRST_DELAY,
+            first_full: RECONCILE_FIRST_FULL_DELAY,
+            tail_interval: RECONCILE_TAIL_INTERVAL,
+            full_interval: RECONCILE_FULL_INTERVAL,
+        }
+    }
+}
+
+/// The reconciliation for as long as the server serves, on the production [`Schedule`]: a tail read every
+/// [`RECONCILE_TAIL_INTERVAL`], a full re-read every [`RECONCILE_FULL_INTERVAL`], one run after another so they
+/// never overlap, the first of each after its own delay. `server serve` owns it: spawned once listening, aborted at
+/// shutdown before the pool closes.
 pub async fn run_reconciliation(st: AppState) {
-    let mut tail_due = Instant::now() + RECONCILE_FIRST_DELAY;
-    let mut full_due = Instant::now() + RECONCILE_FIRST_FULL_DELAY;
+    run_reconciliation_on(st, Schedule::production()).await;
+}
+
+/// The scheduler's loop itself, on `schedule`. [`run_reconciliation`] is this loop on [`Schedule::production`]; the
+/// durations are a parameter so that a test can execute the loop - the only code that ever runs a full re-read in
+/// production - without waiting an hour for its first delay.
+pub async fn run_reconciliation_on(st: AppState, schedule: Schedule) {
+    let mut tail_due = Instant::now() + schedule.first_tail;
+    let mut full_due = Instant::now() + schedule.first_full;
     loop {
         tokio::time::sleep_until(tail_due.min(full_due)).await;
         let mode = if full_due <= tail_due {
@@ -413,8 +518,8 @@ pub async fn run_reconciliation(st: AppState) {
             tracing::error!(error = %e, "reconciliation: the run failed");
         }
         match mode {
-            Mode::Tail => tail_due += RECONCILE_TAIL_INTERVAL,
-            Mode::Full => full_due += RECONCILE_FULL_INTERVAL,
+            Mode::Tail => tail_due += schedule.tail_interval,
+            Mode::Full => full_due += schedule.full_interval,
         }
     }
 }

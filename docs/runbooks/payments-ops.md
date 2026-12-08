@@ -246,10 +246,21 @@ Two reads run on their own schedules ([reconcile.rs](../../server/src/telegram/r
 **A refund that sits at or before the stored position is found only by the full re-read.** `offset` is a skip count,
 not a cursor: the tail read never asks for a transaction before the position it stored, so a refund Telegram made for
 a charge the tail read already passed stays invisible to it until the full re-read runs. A quiet tail read is not
-proof that Telegram holds no refund the database does not record.
+proof that Telegram holds no refund the database does not record. Which transactions sit before the stored position
+depends on the ordering of the list (next paragraph).
+
+**The ordering of `getStarTransactions` is UNCONFIRMED.** The Bot API reference says only "in chronological order";
+it does not say whether that is oldest-first or newest-first. The tail read's stored position is meaningful only
+under ascending (oldest-first) order - under descending order a stored position would skip the newest transactions
+instead of the oldest. One recorded live call on a real bot, with two transactions of different dates, must pin the
+ordering before R4b relies on the nightly tail read; until then the full re-read is the only read whose coverage does
+not depend on it.
 
 The alert is sent once per run, to `ADMIN_TELEGRAM_IDS` only and never to a payer; when the findings do not fit one
-message it says how many were left out, and the full list is always in the log. The four kinds of finding:
+message it says how many were left out, and the full list is always in the log. When rows were skipped without being
+compared - a partner that is neither a user nor Fragment, or a row whose direction could not be derived - the alert
+says how many of each; a run that found nothing sends nothing, so the counts are then in the log only. The four
+kinds of finding:
 
 | Finding | Meaning | What to do |
 |---|---|---|
@@ -264,7 +275,10 @@ The position the next tail read starts at, and when it was last written:
 & "<PG_BIN>\psql" "<DATABASE_URL>" -c "SELECT next_offset, updated_at FROM reconcile_state WHERE id = 1"
 ```
 
-A run that could not read the database stores no position, so the next run reads the same place again.
+The stored position never goes back: a run writes the larger of the position it read to and the one already stored,
+so a full re-read that failed on its first page, or one that stopped at its page cap below the mark, leaves the mark
+as it was. The row is written on every path that got past the reads - an empty page, the page cap and a Bot API error
+included - and only a database error stops the write, in which case the run fails and nothing is stored.
 
 ## Verify
 

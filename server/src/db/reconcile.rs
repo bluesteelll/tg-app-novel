@@ -89,8 +89,11 @@ impl Repo {
             .await
     }
 
-    /// Stores the position the next tail read starts at, at `now`: the job's only write, in its own table. A caller
-    /// that could not read what it would skip does not call this, so a failed run never moves the position.
+    /// Stores the position the next tail read starts at, at `now`: the job's only write, in its own table. The
+    /// caller passes `max(stored, offset)`, the offset it reached by pages it actually read, so the stored value
+    /// never regresses: a full re-read that failed on its first page, or one that capped below the mark, leaves the
+    /// mark as it was. The row is written on every path that got past the reads - an empty page, the page cap and a
+    /// Bot API error included - and only a database error stops the write.
     pub async fn set_reconcile_offset(
         &self,
         next_offset: i64,
