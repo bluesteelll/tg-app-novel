@@ -163,6 +163,16 @@ with the release and install the three pieces:
    earlier removes it, so a corrupt dump fails the run and leaves no dump behind for the retention
    window to keep. The role needs `CREATEDB` for that, as in [Roll back](#roll-back) step 3. The manual
    backup of step 4 stays: it is the release backup taken while no server runs.
+   - **The environment file is part of the install**: `novel-backup.service` reads
+     `EnvironmentFile=/etc/novel/novel-backup.env` and the script exits 2 without its variables, so write
+     that file before `systemctl enable --now novel-backup.timer`. It holds a database password: make it
+     root-owned, mode 0600. Two variables are required: `DATABASE_URL` (the same libpq URL the server
+     uses) and `NOVEL_BACKUP_AGE_RECIPIENT` (the age public key the dump is encrypted to). Four only have
+     defaults, so set them to change them: `NOVEL_BACKUP_AGE_IDENTITY` (`/etc/novel/backup-age.key`,
+     root-only mode 600), `NOVEL_BACKUP_RETENTION_DAYS` (14), `NOVEL_RELEASE_ROOT` (`/srv/novel`) and
+     `PG_BIN` (`/usr/lib/postgresql/18/bin`). **The encryption recipient and the retention are the owner's
+     values (OPEN-QUESTIONS Q7, RULING 232 (f), settled at R4b), not silent defaults**: the recipient
+     decides who can read the payments rows, the retention how long they are kept.
 
 `npm --prefix client run ops:check` is the falsifier of these artifacts. It exits non-zero when the proxy
 routes `CONTENT_DIR`, caches `/api`, rewrites its `Cache-Control` or accepts the client's forwarded
