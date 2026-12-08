@@ -14,6 +14,7 @@ import { decodeAssetCatalog, decodeAssetManifest, decodeChapterMeta, decodeCover
 import { ENGINE_SRC, ENTRY_STEP_TTFL, LABELS_BOUND, LIMITS, evaluate, evaluateAssets, firstLineFiles, formatRows, imgIds, readAssetInputs, readInputs } from './budget.ts';
 import type { AssetInputs, BudgetInputs, ChapterInputs, DistFile, ManifestChunk, Row } from './budget.ts';
 import { decodeChapterList, decodeStoryUsage } from './story/emit.ts';
+import { LABEL_BYTES_PER_PX, LABEL_MAX_H, LABEL_MAX_W, MAX_LABELS_PER_ROOM } from './story/mechanics/labels.ts';
 import { decodeShotUsage } from './story/shots/usage.ts';
 import type { ShotUsage } from './story/shots/usage.ts';
 
@@ -1360,8 +1361,8 @@ function assetRows(a: AssetInputs, dist: BudgetInputs = inputs()): Row[] {
   return evaluateAssets(dist, a, LIMITS);
 }
 
-/** One usage room of a fixture: its bg, props and close-ups (default none), and the room keys its exits lead to, in order. */
-type RoomSpec = { bg: string; props?: readonly string[]; closeups?: readonly string[]; to?: readonly string[] };
+/** One usage room of a fixture: its bg, props and close-ups (default none), the room keys its exits lead to, in order, and its labels' byte sizes (default none). */
+type RoomSpec = { bg: string; props?: readonly string[]; closeups?: readonly string[]; to?: readonly string[]; labels?: readonly number[] };
 
 /**
  * The usage rooms of `spec` (`<ch>/<section>/<room>` keys), as emit.ts writes them: `neighbourRooms` the `to` keys in
@@ -1373,7 +1374,7 @@ function usageRooms(spec: Readonly<Record<string, RoomSpec>>): AssetInputs['room
     Object.entries(spec).map(([key, r]) => {
       const to = r.to ?? [];
       const neighbours = [...new Set(to.flatMap(bgOf))].sort();
-      return [key, { bg: r.bg, props: r.props ?? [], closeups: r.closeups ?? [], neighbours, neighbourRooms: to }];
+      return [key, { bg: r.bg, props: r.props ?? [], closeups: r.closeups ?? [], neighbours, neighbourRooms: to, ...(r.labels === undefined ? {} : { labels: r.labels }) }];
     }),
   );
   return rooms as unknown as AssetInputs['rooms']; // ids are fixture literals
@@ -1518,6 +1519,36 @@ describe('budget assets', () => {
     const open = assetRows({ ...a, rooms: usageRooms({ 'ch1/hall/main': { ...room, closeups: [] } }) });
     expect(rowOf(open, 'room-set ch1/hall/main').status).toBe('PASS');
     expect(rows.some((r) => r.name === 'room-set')).toBe(false); // no PENDING row once a room is measured
+  });
+
+  test("budget: room-set counts the labels of the room and of the transition pair's neighbour", () => {
+    // A label is a generated texture of its own box (w x h x 4 B), never a file: it is never looked up in the
+    // manifest, and it is on stage whenever its room's bg is - the room's own labels, and the labels of the
+    // neighbour whose set the transition pair holds.
+    const a = assetInputs(
+      specsWith('ch1', (s) => {
+        s.assets['bg/hall'] = bg('hall');
+        s.assets['bg/yard'] = bg('yard');
+      }),
+    );
+    const plate = 1080 * 2048 * 4 + 150_000;
+    const own = 480 * 180 * 4;
+    const near = 512 * 256 * 4;
+    const rooms = usageRooms({
+      'ch1/manor/hall': { bg: 'bg/hall', labels: [own], to: ['ch1/manor/yard'] },
+      'ch1/manor/yard': { bg: 'bg/yard', labels: [near], to: ['ch1/manor/hall'] },
+    });
+    const row = rowOf(assetRows({ ...a, rooms }), 'room-set ch1/manor/hall');
+    expect(row).toMatchObject({ status: 'PASS', unit: 'MiB', valueBytes: plate + own + (plate + near) });
+    expect(row.note).toContain('+ labels 0.83 MiB');
+    // Control: the same rooms without labels keep the plain total and the plain formula.
+    const plain = rowOf(
+      assetRows({ ...a, rooms: usageRooms({ 'ch1/manor/hall': { bg: 'bg/hall', to: ['ch1/manor/yard'] }, 'ch1/manor/yard': { bg: 'bg/yard', to: ['ch1/manor/hall'] } }) }),
+      'room-set ch1/manor/hall',
+    );
+    expect(plain.valueBytes).toBe(2 * plate);
+    expect(plain.note).toContain('bg + 0 props + max(neighbour bg + props, close-up)');
+    expect(plain.note).not.toContain('labels');
   });
 
   test('budget: knot-set counts kept encoded bytes', () => {
@@ -2414,6 +2445,17 @@ describe('budget shots', () => {
     expect(mibOf(row.valueBytes)).toBe('32.185');
     expect(mibOf(sumFull(hall) + LABELS_BOUND)).toBe('16.562');
     expect(LABELS_BOUND).toBe(4 * 512 * 256 * 4);
+  });
+
+  test("budget: the step window's label bound equals the label lint's room bound", () => {
+    // Per-player 6.5: a room window charges the bound of a FULL room - the label lint's own count, box and bytes
+    // per pixel - so no room the lint admits can exceed what the step window booked, and a wider lint box would
+    // silently under-book the window.
+    const bound = MAX_LABELS_PER_ROOM * LABEL_MAX_W * LABEL_MAX_H * LABEL_BYTES_PER_PX;
+    expect(LABELS_BOUND).toBe(bound);
+    const hall = roomShot('hall');
+    const row = rowOf(assetRows(shotInputs(hall, { look: { [K1]: { cur: ids(hall), labels: true } } })), 'step-window ch1');
+    expect(row.valueBytes).toBe(sumFull(hall) + bound);
   });
 
   test('budget: step window counts a possible opener at its kept bytes', () => {

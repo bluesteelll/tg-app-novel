@@ -143,7 +143,13 @@
             { "id": "diary", "kind": "take", "rect": [400, 500, 300, 250],
               "label": { "id": "ch1.manor.l011", "ru": "Старый дневник" },
               "gives": { "doc": "diary" }, "prop": null }
-          ]
+          ],
+          "labels": [
+            { "id": "drawer_code", "on": "bg", "rect": [400, 800, 480, 180],
+              "text": { "id": "ch1.manor.l013", "ru": "Код ящика: $code(drawer)" },
+              "style": "brass" }
+          ],
+          "decor": [ { "id": "hearth", "prop": "hearth_fire", "rect": [720, 200, 280, 280], "z": 0 } ]
         },
         "desk_view": {
           "bg": "room",

@@ -17,13 +17,13 @@ import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { PuzzleRun, WorldState } from '../explore/state.ts';
 import { ROOM_SOURCE, cover, minTarget, toStage } from '../geom/cover.ts';
 import { mechT } from '../i18n/mechanics.ts';
-import type { CauseVerb, FactKind, MechanicId } from '../mechanics/contract.ts';
+import type { AnchorKey, CauseVerb, FactKind, MechanicId } from '../mechanics/contract.ts';
 import type { ChunkError, PuzzleUiProps } from '../puzzles/registry.ts';
 import { PUZZLE_TYPES } from '../puzzles/rules/index.ts';
 import type { PuzzleTypeData, PuzzleTypes } from '../puzzles/rules/index.ts';
 import type { HintPort, HintPortError } from '../puzzles/session.ts';
 import type { SceneStats } from '../scene/controller.ts';
-import type { VisualCommand } from '../scene/executor.ts';
+import type { LabelPlacement, LabelsCommand, VisualCommand } from '../scene/executor.ts';
 import type { StatEvent } from '../stats/reporter.ts';
 import { decodeChapterMeta } from '../story/catalog.ts';
 import type { AssetEntry, AssetManifest, LoadedChapter, Result } from '../story/catalog.ts';
@@ -39,6 +39,8 @@ import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.
 import type { DecodeOptions } from '../world/decode.ts';
 import type { DocId, HotspotKey, ItemId, RoomId, WorldPublic } from '../world/types.ts';
 import type { UnheldRow, WaitRow } from '../requests.test.ts';
+import { VALUE_MASK } from '../world/values.ts';
+import { imageIds, withRoomProps } from './stage-route.ts';
 import type { ValuesStore } from './values.ts';
 import { DEMO_PAUSE_MS, DEMO_STEP_MS, DIRTY_DEBOUNCE_MS, ROOM_FADE_MS, TAKE_FADE_MS, VIEW_FADE_MS, createYields, heldBy } from './yields.ts';
 import type { ExploreChunk, LazyChunks, RuntimeYields, Yields, YieldsHost } from './yields.ts';
@@ -53,6 +55,8 @@ import runtimeSource from './yield-runtime.ts?raw';
  */
 const runtimeGate = vi.hoisted(() => ({
   create: null as null | ((h: YieldsHost, seed: WorldState, values: ValuesStore) => RuntimeYields),
+  /** The derived host the facade made its runtime with (GM6d2): a test applies a batch of its own through seam B. */
+  host: null as null | YieldsHost,
   load: null as null | Promise<void>,
   loads: 0,
 }));
@@ -67,7 +71,10 @@ async function chunkRequest(): Promise<void> {
 function gatedRuntime(real: typeof import('./yield-runtime.ts')): typeof import('./yield-runtime.ts') {
   return {
     ...real,
-    createYieldRuntime: (h: YieldsHost, seed: WorldState, values: ValuesStore): RuntimeYields => (runtimeGate.create ?? real.createYieldRuntime)(h, seed, values),
+    createYieldRuntime: (h: YieldsHost, seed: WorldState, values: ValuesStore): RuntimeYields => {
+      runtimeGate.host = h;
+      return (runtimeGate.create ?? real.createYieldRuntime)(h, seed, values);
+    },
   };
 }
 vi.mock('./yield-runtime.ts', async (importOriginal) => {
@@ -301,6 +308,10 @@ type RigOptions = {
   loaders?: Partial<LazyChunks>;
   /** The puzzle type registry the sessions take (`h.puzzleTypes`); none = `PUZZLE_TYPES`. */
   puzzleTypes?: PuzzleTypes;
+  /** The host's intents wait for the batch in flight, as the real `tap` and `queue` do. */
+  intents?: 'serial';
+  /** A batch that adds an image starts only when the test releases it; a batch that adds none starts at once. */
+  holdLoads?: boolean;
 };
 
 /** The views as they stood when a cue reached the bus. */
@@ -364,6 +375,18 @@ function rig(o: RigOptions = {}) {
   const revive = { stale: 0, reviving: false };
   /** The starts of the late batches, oldest first. */
   const starts: Array<() => void> = [];
+  /** Every batch that started, in apply order (`batches` keeps the order they were called in). */
+  const applied: Array<{ readonly visual: readonly VisualCommand[]; readonly audio: readonly AudioCommand[]; readonly started: string }> = [];
+  /** The batch in flight, which a serial intent waits for. */
+  let inflight: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = inflight.then(fn);
+    inflight = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   const answers = [...(o.attempts ?? [])];
   const ch = manorChapter(o.world);
   const chunks: LazyChunks = {
@@ -447,7 +470,7 @@ function rig(o: RigOptions = {}) {
       },
     }),
     text: (w) => w.ru,
-    apply: async (visual: readonly VisualCommand[], audio: readonly AudioCommand[], started?: () => void) => {
+    apply: (visual: readonly VisualCommand[], audio: readonly AudioCommand[], started?: () => void) => {
       log.push(`apply:${visual.map((c) => c.kind).join(',')}|${audio.map((c) => c.kind).join(',')}`);
       batches.push([...visual]);
       for (const c of visual) {
@@ -459,10 +482,19 @@ function rig(o: RigOptions = {}) {
           stage = { ...stage, cg: c.cg };
         }
       }
-      if (o.late === true) {
-        await new Promise<void>((resolve) => starts.push(resolve));
-      }
-      started?.();
+      const hold = o.holdLoads === true ? imageIds(visual).length > 0 : o.late === true;
+      const run = (async (): Promise<void> => {
+        if (hold) {
+          await new Promise<void>((resolve) => starts.push(resolve));
+        }
+        applied.push({ visual: [...visual], audio: [...audio], started: typeof started });
+        started?.();
+      })();
+      inflight = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
     },
     bgm: () => null,
     continueStory: async () => {
@@ -471,8 +503,8 @@ function rig(o: RigOptions = {}) {
     storyError: (e) => log.push(`storyError:${e.kind}`),
     autosave: () => log.push('autosave'),
     notice: () => log.push('notice'),
-    tap: (fn) => fn(),
-    queue: (fn) => fn(),
+    tap: (fn) => (o.intents === 'serial' ? serial(fn) : fn()),
+    queue: (fn) => (o.intents === 'serial' ? serial(fn) : fn()),
     sceneCues: (subscribe) => {
       sceneCalls += 1;
       subscribe('scene', (e) => {
@@ -493,6 +525,7 @@ function rig(o: RigOptions = {}) {
     puzzle,
     log,
     batches,
+    applied,
     events,
     haptics,
     holders,
@@ -1661,16 +1694,17 @@ test("yields: roomFor gives a room's state commands by its bg", async () => {
 });
 
 test("yields: roomFor equals the room batch's state commands", async () => {
-  const r = rig({ world: visualWorld() });
+  // GM6d2: on a labelled room - the batch carries the room's labels after its props, and roomFor answers the same.
+  const r = rig({ world: labelsWorld() });
   await inHall(r);
   r.yields.layer.ontap(key('hall.desk'));
   await settle();
   const mark = r.batches.length;
   r.yields.layer.ontap(key('hall.to_den'));
   await settle();
-  // The den is entered with its mirror cracked: the base, then its patch over it.
-  const batch = propsCommands(r.batches.slice(mark));
-  expect(batch).toEqual([{ kind: 'props', props: [placed('mirror', MIRROR, 'den.mirror'), placed('crack', CRACK, 'den.mirror', 'patch')] }]);
+  // The den is entered with its mirror cracked: the base, then its patch over it, then the room's own labels.
+  const batch = stateCommands(r.batches.slice(mark));
+  expect(batch).toEqual([{ kind: 'props', props: [placed('mirror', MIRROR, 'den.mirror'), placed('crack', CRACK, 'den.mirror', 'patch')] }, denCommand()]);
   expect(r.yields.roomFor('hall' as BgId)).toEqual(batch);
   r.yields.dispose();
 });
@@ -7074,3 +7108,368 @@ test("yields: the chapter's first room batch flies the carried items in", async 
   expect(carries(n, 0)).toEqual(['medal:added:carry', 'coin:added:carry']);
   n.yields.dispose();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Labels (per-player §6.2, GM6d2): a room's labels travel with the batch that leaves the room on stage, and a rendered
+// value change re-sends them through the job.
+
+const LABEL_HALL: Rect = [40, 40, 300, 80];
+const LABEL_CODE: Rect = [40, 140, 300, 80];
+const LABEL_DRAWER: Rect = [520, 320, 160, 60];
+const LABEL_URN_L: Rect = [120, 620, 160, 60];
+const LABEL_URN_R: Rect = [320, 620, 160, 60];
+const LABEL_MIRROR: Rect = [220, 420, 200, 60];
+const anchor = (k: string): AnchorKey => k as AnchorKey;
+const MASK = VALUE_MASK.repeat(4);
+
+/**
+ * The visual world with labels: the hall's title and its per-player code on the bg, a brass code on the drawer (which
+ * draws nothing until the desk is examined), a note on each urn; the den's own note on its mirror. `safe` is
+ * per-player, so both codes mask until its value lands.
+ */
+function labelsWorld(): WorldPublic {
+  const raw = {
+    format: 1,
+    items: {},
+    docs: {},
+    puzzles: { safe: perPlayerCode(null) },
+    sections: {
+      manor: {
+        start: 'hall',
+        bgm: null,
+        rooms: {
+          hall: {
+            bg: 'hall',
+            title: txt('Hall'),
+            onEnter: [],
+            hotspots: [
+              exit('to_den', 'den'),
+              exit('to_attic', 'attic'),
+              look('switch'),
+              look('desk'),
+              look('shelf'),
+              object('lamp', 'lamp', LAMP, { states: { lit: { prop: 'lamp_lit' } }, is: onceSeen('hall.switch', 'lit') }),
+              object('vase', 'vase', VASE, { states: { gone: { prop: null } }, is: onceSeen('hall.desk', 'gone') }),
+              object('drawer', null, DRAWER_AT, { states: { open: { prop: 'drawer_open' } }, is: onceSeen('hall.desk', 'open') }),
+              object('bust', 'bust', BUST, { states: { gone: { prop: null } }, is: onceSeen('hall.shelf', 'gone') }),
+              object('urn_l', 'urn', URN_L),
+              object('urn_r', 'urn', URN_R),
+            ],
+            decor: [
+              { id: 'shade', prop: 'shade', rect: SHADE, z: 2 },
+              { id: 'rug', prop: 'rug', rect: RUG, z: -1 },
+            ],
+            labels: [
+              { id: 'hall_title', on: 'bg', rect: LABEL_HALL, text: txt('Зал'), style: 'brass' },
+              { id: 'hall_code', on: 'bg', rect: LABEL_CODE, text: txt('Код: $code(safe)'), style: 'ink' },
+              { id: 'drawer_code', on: 'hall.drawer', rect: LABEL_DRAWER, text: txt('Ящик: $code(safe)'), style: 'brass' },
+              { id: 'urn_note', on: 'hall.urn_l', rect: LABEL_URN_L, text: txt('Урна'), style: 'ink' },
+              { id: 'urn_tag', on: 'hall.urn_r', rect: LABEL_URN_R, text: txt('Метка'), style: 'chalk' },
+            ],
+          },
+          den: {
+            bg: 'hall',
+            title: txt('Den'),
+            onEnter: [],
+            hotspots: [
+              exit('to_hall', 'hall'),
+              object('mirror', 'mirror', MIRROR, { states: { cracked: { patch: 'crack', rect: CRACK } }, is: onceSeen('hall.desk', 'cracked') }),
+            ],
+            labels: [{ id: 'den_note', on: 'den.mirror', rect: LABEL_MIRROR, text: txt('Ден'), style: 'ink' }],
+          },
+          attic: { bg: 'attic', title: txt('Attic'), onEnter: [], hotspots: [exit('to_hall', 'hall')] },
+        },
+      },
+    },
+  };
+  const r = decodeWorldSource(raw);
+  if (!r.ok) {
+    throw new Error('invariant: the labels fixture world decodes: ' + JSON.stringify(r.error));
+  }
+  // The runtime loads a DECODED public world (story/chapters.ts:138), which is where a per-player answer shape is computed.
+  const pub = decodeWorldPublic({ ...toPublic(r.value), version: '9999999999999999' });
+  if (!pub.ok) {
+    throw new Error('invariant: the labels fixture world decodes as public: ' + JSON.stringify(pub.error));
+  }
+  return pub.value;
+}
+
+/**
+ * The hall's labels as a batch carries them: `code` is what the room's per-player value renders, `drawer` says
+ * whether the drawer's anchor is on stage.
+ */
+const HALL_TITLE: LabelPlacement = { id: 'hall_title', on: 'bg', rect: LABEL_HALL, text: 'Зал', masked: false, style: 'brass' };
+const hallCode = (code: string, masked: boolean): LabelPlacement => ({ id: 'hall_code', on: 'bg', rect: LABEL_CODE, text: 'Код: ' + code, masked, style: 'ink' });
+const hallLabels = (code: string, masked: boolean, drawer: boolean): LabelPlacement[] => {
+  const out: LabelPlacement[] = [HALL_TITLE, hallCode(code, masked)];
+  if (drawer) {
+    out.push({ id: 'drawer_code', on: anchor('hall.drawer'), rect: LABEL_DRAWER, text: 'Ящик: ' + code, masked, style: 'brass' });
+  }
+  out.push(
+    { id: 'urn_note', on: anchor('hall.urn_l'), rect: LABEL_URN_L, text: 'Урна', masked: false, style: 'ink' },
+    { id: 'urn_tag', on: anchor('hall.urn_r'), rect: LABEL_URN_R, text: 'Метка', masked: false, style: 'chalk' },
+  );
+  return out;
+};
+/** What a batch carries at the hall's entry: the drawer draws nothing yet and the room's code is pending. */
+const HALL_AT_ENTRY = hallLabels(MASK, true, false);
+const DEN_NOTE: LabelPlacement = { id: 'den_note', on: anchor('den.mirror'), rect: LABEL_MIRROR, text: 'Ден', masked: false, style: 'ink' };
+const hallCommand = (labels: readonly LabelPlacement[]): LabelsCommand => ({ kind: 'labels', room: 'hall' as RoomId, bg: 'hall' as BgId, labels });
+/** A cut to another bg, and a cg over the stage, as the caller applies them. */
+const cutTo = (bg: string): VisualCommand => ({ kind: 'bg', bg: bg as BgId, t: 'cut', ms: 0 });
+const cgOf = (cg: string): VisualCommand => ({ kind: 'cg', cg: cg as CgId, t: 'fade', ms: 0 });
+const denCommand = (): LabelsCommand => ({ kind: 'labels', room: 'den' as RoomId, bg: 'hall' as BgId, labels: [DEN_NOTE] });
+
+const labelsOf = (batches: readonly VisualCommand[][]): LabelsCommand[] => batches.flat().filter((c): c is LabelsCommand => c.kind === 'labels');
+/** The state commands of a batch: its props and its labels. */
+const stateCommands = (batches: readonly VisualCommand[][]): VisualCommand[] => batches.flat().filter((c) => c.kind === 'props' || c.kind === 'labels');
+const idsOf = (c: LabelsCommand | undefined): string[] => (c?.labels ?? []).map((l) => l.id);
+/** The derived host the facade made its runtime with: a test applies a batch of its own through seam B. */
+const derivedHost = (): YieldsHost => {
+  const h = runtimeGate.host;
+  if (h === null) {
+    throw new Error('invariant: the facade made its runtime with a derived host');
+  }
+  return h;
+};
+/** The room batch of an explore yield that is held on its loads: started by `release()`. */
+const enteringHeld = (r: Rig): Promise<void> => {
+  const entering = r.yields.onYield({ kind: 'explore', section: MANOR });
+  return entering;
+};
+
+test('yields: a room batch sends its labels after its props', async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  const batch = r.batches.at(-1) ?? [];
+  const kinds = batch.map((c) => c.kind);
+  // The batch leaves the hall on stage, so the room's labels ride at its end - after the props they sit on.
+  expect(kinds.filter((k) => k === 'labels')).toEqual(['labels']);
+  expect(kinds.indexOf('labels')).toBe(kinds.lastIndexOf('props') + 1);
+  expect(labelsOf([batch])).toEqual([hallCommand(HALL_AT_ENTRY)]);
+  r.yields.dispose();
+});
+
+test("yields: a value change re-sends the room's labels", async () => {
+  const r = rig({ world: labelsWorld() });
+  r.yields.chapterEntered();
+  await inHall(r);
+  // K3: the room's code is pending, so its label masks (and the scene shimmers it); the style travels with it.
+  expect(labelsOf(r.batches).at(-1)?.labels).toEqual(HALL_AT_ENTRY);
+  const mark = r.batches.length;
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // The value landed: the job re-sends the room's labels alone, unmasked, with the digits.
+  expect(labelsOf(r.batches.slice(mark))).toEqual([hallCommand(hallLabels('1847', false, false))]);
+  r.yields.dispose();
+});
+
+test('yields: two labels on two placements of one image keep their anchors', async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  // One image at two anchors is two placements, and a label on each keeps its own anchor.
+  const urns = labelsOf(r.batches).flatMap((c) => c.labels).filter((l) => l.id.startsWith('urn_'));
+  expect(urns.map((l) => [l.id, l.on])).toEqual([
+    ['urn_note', 'hall.urn_l'],
+    ['urn_tag', 'hall.urn_r'],
+  ]);
+  r.yields.dispose();
+});
+
+test('yields: the labels job applies exactly one labels-only batch to the host', async () => {
+  const r = rig({ world: labelsWorld(), intents: 'serial' });
+  r.yields.chapterEntered();
+  await inHall(r);
+  const mark = r.applied.length;
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // K1: one apply, one labels command for the room and nothing else; the route is `heldBy`, which always passes
+  // `started`.
+  expect(r.applied.slice(mark)).toEqual([{ visual: [hallCommand(hallLabels('1847', false, false))], audio: [], started: 'function' }]);
+  r.yields.dispose();
+});
+
+test('yields: a value change during a cut-away sends no labels', async () => {
+  const r = rig({ world: labelsWorld() });
+  r.yields.chapterEntered();
+  await inHall(r);
+  await r.host.apply([cutTo('study_cu_a')], []);
+  let mark = r.batches.length;
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // The stage shows a close-up, not the room: nothing of the room's labels goes out.
+  expect(labelsOf(r.batches.slice(mark))).toEqual([]);
+  await r.host.apply([cutTo('hall')], []);
+  mark = r.batches.length;
+  r.yields.activated();
+  r.values.at(-1)?.answer(valuesOf({ safe: body(2, { value: [2, 0, 2, 4] }) }));
+  await settle();
+  // Back on the room's bg: one labels-only batch, carrying what the stage still anchors (the cut-away took the
+  // props, so only the two labels on the bg travel).
+  expect(labelsOf(r.batches.slice(mark))).toEqual([hallCommand([HALL_TITLE, hallCode('2024', false)])]);
+  r.yields.dispose();
+});
+
+test('yields: a value change under a CG over the room updates its labels', async () => {
+  const r = rig({ world: labelsWorld() });
+  r.yields.chapterEntered();
+  await inHall(r);
+  await r.host.apply([cgOf('letter')], []);
+  expect(r.stage()).toMatchObject({ bg: 'hall', cg: 'letter' });
+  const mark = r.batches.length;
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  // A cg over the room does not hide the room: its labels still update.
+  expect(labelsOf(r.batches.slice(mark))).toEqual([hallCommand(hallLabels('1847', false, false))]);
+  r.yields.dispose();
+});
+
+test("yields: a value that lands while a room batch loads reaches the room's labels after it", async () => {
+  const r = rig({ world: labelsWorld(), holdLoads: true, intents: 'serial' });
+  r.yields.chapterEntered();
+  const entering = enteringHeld(r);
+  await settle();
+  // The room batch is in flight on its loads; the value lands and its job waits behind it.
+  expect(r.applied.length).toBe(0);
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.applied.length).toBe(0);
+  r.release();
+  await entering;
+  await settle();
+  expect(r.applied.map((a) => a.visual.map((c) => c.kind).join(','))).toEqual(['bg,props,labels', 'labels']);
+  r.yields.dispose();
+});
+
+test('yields: a value that lands while a batch for the room on stage loads is not undone by it', async () => {
+  const r = rig({ world: labelsWorld(), holdLoads: true, intents: 'serial' });
+  r.yields.chapterEntered();
+  const entering = enteringHeld(r);
+  await settle();
+  r.release();
+  await entering;
+  await settle();
+  // The desk's state batch (the drawer opens) is in flight; the value lands while it loads.
+  r.yields.layer.ontap(key('hall.desk'));
+  await settle();
+  const mark = r.applied.length;
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.applied.length - mark).toBe(0);
+  r.release();
+  await settle();
+  // The state batch's own labels carry the old mask; the job's, after it, the digits - the newest stays on the art.
+  const sent = labelsOf(r.applied.slice(mark).map((a) => [...a.visual]));
+  expect(sent.map((c) => c.labels.find((l) => l.id === 'hall_code')?.text)).toEqual(['Код: ' + MASK, 'Код: 1847']);
+  r.yields.dispose();
+});
+
+test('yields: two values that land during one load leave the newest on the art', async () => {
+  const r = rig({ world: labelsWorld(), holdLoads: true, intents: 'serial' });
+  r.yields.chapterEntered();
+  const entering = enteringHeld(r);
+  await settle();
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  r.yields.activated();
+  r.values.at(-1)?.answer(valuesOf({ safe: body(2, { value: [2, 0, 2, 4] }) }));
+  await settle();
+  r.release();
+  await entering;
+  await settle();
+  // One job for both changes, rendered when it runs: the newest value is the one that reaches the art.
+  expect(r.applied.slice(1).map((a) => a.visual.map((c) => c.kind).join(','))).toEqual(['labels']);
+  expect(labelsOf(r.applied.slice(1).map((a) => [...a.visual]))).toEqual([hallCommand(hallLabels('2024', false, false))]);
+  r.yields.dispose();
+});
+
+test("yields: a value that lands while a story cut back to the room loads reaches its labels after it", async () => {
+  const r = rig({ world: labelsWorld(), holdLoads: true, intents: 'serial' });
+  r.yields.chapterEntered();
+  const entering = enteringHeld(r);
+  await settle();
+  r.release();
+  await entering;
+  await settle();
+  // A story cut back to the room: its props come from `roomFor`, so the room's labels ride with them (seam A).
+  const cut = withRoomProps([cutTo('hall')], (bg) => r.yields.roomFor(bg));
+  const mark = r.applied.length;
+  const applying = r.host.apply(cut, []);
+  await settle();
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  expect(r.applied.length - mark).toBe(0);
+  r.release();
+  await applying;
+  await settle();
+  const sent = labelsOf(r.applied.slice(mark).map((a) => [...a.visual]));
+  expect(sent.map((c) => c.labels.map((l) => l.id))).toEqual([
+    ['hall_title', 'hall_code', 'drawer_code', 'urn_note', 'urn_tag'],
+    ['hall_title', 'hall_code', 'urn_note', 'urn_tag'],
+  ]);
+  expect(sent.at(-1)?.labels.find((l) => l.id === 'hall_code')?.text).toBe('Код: 1847');
+  r.yields.dispose();
+});
+
+test('yields: a labels job queued before dispose applies nothing', async () => {
+  const r = rig({ world: labelsWorld(), holdLoads: true, intents: 'serial' });
+  r.yields.chapterEntered();
+  const entering = enteringHeld(r);
+  void entering.catch(() => undefined);
+  await settle();
+  r.values.at(-1)?.answer(valuesOf({ safe: body(1) }));
+  await settle();
+  r.yields.dispose();
+  r.release();
+  await settle();
+  // The job was queued behind the batch in flight and the session ended before it ran: it applies nothing.
+  expect(r.applied.filter((a) => a.visual.length === 1 && a.visual[0]?.kind === 'labels')).toEqual([]);
+});
+
+test('yields: a label on a drawer is sent only while the drawer prop is on stage', async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  // The drawer draws nothing at the room's entry: its label is not sent.
+  expect(idsOf(labelsOf(r.batches).at(-1))).toEqual(['hall_title', 'hall_code', 'urn_note', 'urn_tag']);
+  const mark = r.batches.length;
+  r.yields.layer.ontap(key('hall.desk'));
+  await settle();
+  // The desk opens the drawer: the anchor is on stage, so the label travels with the state batch.
+  expect(idsOf(labelsOf(r.batches.slice(mark)).at(-1))).toEqual(['hall_title', 'hall_code', 'drawer_code', 'urn_note', 'urn_tag']);
+  r.yields.dispose();
+});
+
+test("yields: a props-less runtime batch keeps the room's anchored labels", async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  r.yields.layer.ontap(key('hall.desk'));
+  await settle();
+  // The stage shows the room and its drawer; a batch that adds no image (the runtime's "the stage already shows the
+  // room" branch) still carries the room's labels: the anchors are read from the stage as well as from the batch.
+  const mark = r.applied.length;
+  await derivedHost().apply([], []);
+  expect(labelsOf(r.applied.slice(mark).map((a) => [...a.visual]))).toEqual([hallCommand(hallLabels(MASK, true, true))]);
+  r.yields.dispose();
+});
+
+test('yields: seam B sends no labels for a batch that leaves another bg on stage', async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  const mark = r.applied.length;
+  await derivedHost().apply([cutTo('study_cu_a')], []);
+  // No room of the section has that bg: the executor would ignore the command, so none is sent.
+  expect(labelsOf(r.applied.slice(mark).map((a) => [...a.visual]))).toEqual([]);
+  r.yields.dispose();
+});
+
+test('yields: seam B refuses a second labels command for one room', async () => {
+  const r = rig({ world: labelsWorld() });
+  await inHall(r);
+  const mark = r.applied.length;
+  const own = hallCommand(HALL_AT_ENTRY);
+  await derivedHost().apply([own], []);
+  // The batch already carries the hall's labels: seam B adds none, so the model and the textures never disagree.
+  expect(r.applied.slice(mark).map((a) => a.visual)).toEqual([[own]]);
+  r.yields.dispose();
+});
+

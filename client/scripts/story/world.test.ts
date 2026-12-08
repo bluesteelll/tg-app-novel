@@ -336,7 +336,7 @@ test('lint: world/schema red on fixture', () => {
   const found = of(lint(w), 'world/schema');
   // Every issue, never the first only.
   expect(found.map((f) => f.message).sort()).toEqual([
-    'sections.manor.rooms.hall.onenter: unknown key (expected bg, title, onEnter, hotspots, refuse, decor, view, device)',
+    'sections.manor.rooms.hall.onenter: unknown key (expected bg, title, onEnter, hotspots, refuse, decor, view, device, labels)',
     'sections.manor.rooms.study.title: missing',
   ]);
   expect(found.every((f) => f.severity === 'E' && f.file === FILE && f.line > 0)).toBe(true);
@@ -1050,6 +1050,9 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'puzzle-key/retired-reused E',
     'puzzle-key/rename-agrees E',
     'puzzle-key/retire-after-release E',
+    'world/label-size E',
+    'world/label-anchor E',
+    'world/label-id E',
   ]);
   // The registry restates world.ts's VarLiteral (its types stay out of the app program): one type (tsc).
   type InputVar = WorldLintInput['declared'] extends ReadonlyMap<VarName, infer V> ? V : never;
@@ -1754,7 +1757,7 @@ test('story: a module text is a world line with its role', () => {
 });
 
 /** R-E9's table, restated: each kernel field's role and reach. */
-const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | null]>> = {
+const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | 'visited' | null]>> = {
   'item.name': ['name', null],
   'item.desc': ['read', 'has'],
   'doc.title': ['name', null],
@@ -1763,6 +1766,8 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
   'puzzle.prompt': ['name', null],
   'puzzle.hints': ['hint', null],
   'room.title': ['name', null],
+  // Module `labels` owns `room.labels`: its text is walked with role `read`, reached by visiting the room.
+  'room.labels': ['read', 'visited'],
   'hotspot.label': ['name', null],
   'lock.locked': ['toast', null],
   'hotspot.look': ['toast', null],
@@ -1776,6 +1781,7 @@ const KERNEL_ROLES: Readonly<Record<string, readonly [string, 'has' | 'doc' | nu
 function kernelOracle(raw: Json, text: string): unknown[][] {
   const fileLines = text.split('\n');
   const out: unknown[][] = [];
+  const moduleTexts: Array<[unknown, string, string]> = [];
   const add = (v: unknown, path: string, field: string, owner = ''): void => {
     const id = String(obj(v)['id']);
     const [role, reach] = KERNEL_ROLES[field] ?? ['?', null];
@@ -1809,7 +1815,12 @@ function kernelOracle(raw: Json, text: string): unknown[][] {
           add(h['look'], `${path}.look`, 'hotspot.look');
         }
       });
+      list(obj(r)['labels'] ?? []).forEach((l, i) => moduleTexts.push([l['text'], `${room}.labels.${i}.text`, rid]));
     }
+  }
+  // The module's lines follow every kernel line, as the walk emits them.
+  for (const [v, path, owner] of moduleTexts) {
+    add(v, path, 'room.labels', owner);
   }
   return out;
 }

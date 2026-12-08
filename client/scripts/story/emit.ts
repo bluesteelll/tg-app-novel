@@ -29,6 +29,7 @@ import type { ChapterGraph } from './graph.ts';
 import { invertKeys } from './keys.ts';
 import type { KeyMap } from './keys.ts';
 import { LINT_CODES } from './lint.ts';
+import { LABEL_BYTES_PER_PX } from './mechanics/labels.ts';
 import type { Finding } from './lint.ts';
 import type { AchievementId, ChoiceMap, LangText, MetaCondition, MetaSource, StoryMeta } from './meta.ts';
 import { PUZZLE_LINTS } from './puzzles/index.ts';
@@ -101,6 +102,8 @@ export type StoryRoomUsage = {
   closeups: readonly AssetId[];
   neighbours: readonly AssetId[];
   neighbourRooms: readonly string[];
+  /** The byte sizes of the room's labels (per-player §6.5), one per label; absent when the room has none. */
+  labels?: readonly number[];
 };
 /**
  * server/content/build/usage.json: per chapter, the union of its knots' assets and per knot the K9 index; for a
@@ -382,7 +385,13 @@ function roomUsage(ch: ChapterId, w: KernelWorld): Array<[string, StoryRoomUsage
         return next === undefined ? [] : [`bg/${next.bg}`];
       });
       const neighbourRooms = near.map((to) => `${ch}/${sid}/${to}`);
-      const usage = { bg: `bg/${room.bg}` as AssetId, props: assetSet(props), closeups: assetSet(closeups), neighbours: assetSet(neighbours), neighbourRooms };
+      const base = { bg: `bg/${room.bg}` as AssetId, props: assetSet(props), closeups: assetSet(closeups), neighbours: assetSet(neighbours), neighbourRooms };
+      // A label is a generated texture of its own box, so the room-set row charges its bytes; the key stays absent
+      // for a room without labels, which keeps every fixture and every older usage.json as it was.
+      const labelRooms = w.mods.labels.rooms;
+      const usage: StoryRoomUsage = Object.hasOwn(labelRooms, rid)
+        ? { ...base, labels: (labelRooms[rid as RoomId] ?? []).map((l) => l.rect[2] * l.rect[3] * LABEL_BYTES_PER_PX) }
+        : base;
       return [`${ch}/${sid}/${rid}`, usage];
     }),
   );
@@ -617,6 +626,21 @@ function list(v: unknown, path: string, issues: string[], ok: (s: string) => boo
   });
 }
 
+/** A room's label sizes in bytes: whole numbers of at least 0, never an asset id (a label is a generated texture). */
+function byteList(v: unknown, path: string, issues: string[]): number[] {
+  if (!Array.isArray(v)) {
+    issues.push(`${path}: not an array`);
+    return [];
+  }
+  return v.flatMap((x: unknown, i) => {
+    if (typeof x !== 'number' || !Number.isInteger(x) || x < 0) {
+      issues.push(`${path}.${i}: ${JSON.stringify(x) ?? 'undefined'} is not a byte size`);
+      return [];
+    }
+    return [x];
+  });
+}
+
 const assetList = (v: unknown, path: string, issues: string[]): AssetId[] =>
   list(v, path, issues, (s) => ASSET_ID_RE.test(s), 'an asset id') as AssetId[]; // the brand is earned by the pattern
 const knotList = (v: unknown, path: string, issues: string[]): KnotName[] =>
@@ -646,18 +670,21 @@ function decodeRooms(raw: unknown, chapters: Readonly<Record<string, unknown>>, 
       issues.push(`${path}: not an object`);
       continue;
     }
-    keysExactly(room, ['bg', 'props', 'closeups', 'neighbours', 'neighbourRooms'], `${path}.`, issues);
+    keysExactly(room, ['bg', 'props', 'closeups', 'neighbours', 'neighbourRooms'], `${path}.`, issues, ['labels']);
     const bg = room['bg'];
     if (typeof bg !== 'string' || !inNamespace('bg')(bg)) {
       issues.push(`${path}.bg: ${JSON.stringify(bg) ?? 'undefined'} is not a bg asset id`);
     }
-    rooms[key] = {
+    const base: StoryRoomUsage = {
       bg: bg as AssetId, // checked just above; an issue fails the decode
       props: list(room['props'], `${path}.props`, issues, inNamespace('prop'), 'a prop asset id') as AssetId[], // by the pattern
       closeups: list(room['closeups'], `${path}.closeups`, issues, inNamespace('cg'), 'a cg asset id') as AssetId[], // by the pattern
       neighbours: list(room['neighbours'], `${path}.neighbours`, issues, inNamespace('bg'), 'a bg asset id') as AssetId[], // by the pattern
       neighbourRooms: list(room['neighbourRooms'], `${path}.neighbourRooms`, issues, (s) => ROOM_KEY_RE.exec(s)?.[1] === ch, `a room key of ${ch}`),
     };
+    // The key stays absent when the room has no labels: never defaulted, so a usage.json written before them
+    // decodes and no fixture of it changes.
+    rooms[key] = Object.hasOwn(room, 'labels') ? { ...base, labels: byteList(room['labels'], `${path}.labels`, issues) } : base;
   }
   // Once every room is known: a neighbour room names a room of this very file (the budget reads its images there),
   // once, and never the room itself (`nearRooms`' rule: distinct, R not), so the budget never counts one room twice.
