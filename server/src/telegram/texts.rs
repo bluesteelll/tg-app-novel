@@ -117,6 +117,10 @@ pub struct LangTexts {
     /// `/refund`: the call timed out or broke off, so Telegram may have refunded; a repeat is safe: `{charge}`,
     /// `{error}`.
     pub refund_unknown_outcome: String,
+    /// `/erase` without a usable user id.
+    pub erase_usage: String,
+    /// `/erase`: the record line of an erasure: `{user}` (twice) and `{at}`, the unix time.
+    pub erase_done: String,
     /// The command menu's `/start`.
     pub cmd_start: String,
     /// The command menu's `/paysupport`.
@@ -185,6 +189,8 @@ impl LangTexts {
             refund_unrecorded_done,
             refund_failed,
             refund_unknown_outcome,
+            erase_usage,
+            erase_done,
             cmd_start,
             cmd_paysupport,
             cmd_support,
@@ -291,6 +297,8 @@ impl LangTexts {
                 MESSAGE_LIMIT,
                 &["charge", "error"],
             ),
+            entry("erase_usage", erase_usage, MESSAGE_LIMIT, &[]),
+            entry("erase_done", erase_done, MESSAGE_LIMIT, &["at", "user"]),
             entry("cmd_start", cmd_start, COMMAND_DESCRIPTION_LIMIT, &[]),
             entry(
                 "cmd_paysupport",

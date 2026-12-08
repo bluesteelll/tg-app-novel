@@ -4,6 +4,7 @@
 pub mod achievements;
 pub mod economy;
 pub mod entitlements;
+pub mod erase;
 pub mod orders;
 pub mod payments;
 pub mod puzzles;
@@ -352,9 +353,11 @@ pub const ERASURE_ORDER: &[ErasureStep] = &[
         table: "friend_blocks",
         clauses: &[
             DELETE_USER_ROWS,
-            Clause::Delete {
+            // The decline marks other players set on this user stay: the privacy policy promises it, and they are
+            // the other player's record, not this user's data (R3 decision 4).
+            Clause::Keep {
                 column: "blocked_id",
-                filter: None,
+                reason: "another player's decline mark on this user",
             },
         ],
     },
