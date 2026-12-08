@@ -20,6 +20,7 @@ mod economy;
 mod erase;
 mod gifts;
 mod legal;
+mod limits;
 mod payments;
 mod puzzles;
 mod reconcile;
