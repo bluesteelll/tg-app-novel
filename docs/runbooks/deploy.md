@@ -70,6 +70,16 @@ cargo build -p server --release --locked
 
 1. Copy to the host, keeping the layout the configuration names: the binary, `client/dist/` (for `STATIC_DIR`) and
    `server/content/` (for `CONTENT_DIR`). The two directories must stay disjoint.
+   - **The layout the service unit runs** ([The host: one process behind a proxy](#the-host-one-process-behind-a-proxy),
+     item 2): the release root is `/srv/novel`, the unit starts `ExecStart=/srv/novel/current/server serve` in
+     `WorkingDirectory=/srv/novel/current` as `User=novel`/`Group=novel`, and the backup script's
+     `NOVEL_RELEASE_ROOT` default is the same `/srv/novel`. Create the user once
+     (`useradd --system --no-create-home --shell /usr/sbin/nologin novel`), create `/srv/novel/current`, and
+     copy the binary to `/srv/novel/current/server`, `client/dist/` to `/srv/novel/current/client/dist`
+     (`STATIC_DIR`) and `server/content/` to `/srv/novel/current/server/content` (`CONTENT_DIR`). Keep the
+     files root-owned and readable by `novel` (directories 0755, files 0644, the binary 0755): the server
+     reads the paid content and never writes to it. Without this layout `systemctl start novel` fails with
+     `203/EXEC` (no binary at that path) or `217/USER` (no `novel` user).
    - **The binary and `server/content/` ship together**, both from this commit's build. At startup the server
      indexes every gated file the paid chapters' manifests name, half-tier files included, and refuses to start when
      one is missing: `startup failed: content: cannot read <path>: ...`
@@ -151,6 +161,11 @@ with the release and install the three pieces:
    reconciliation that R5 adds beside it** - a third background task means resizing it together with
    `BACKGROUND_TASKS` in `ops/check-ops.mjs`. With the unit installed, step 3 is `systemctl stop novel`
    and step 5 `systemctl start novel`; `systemctl enable novel` once.
+   - **The paths the unit names must exist before the first start**: `User=novel`, `Group=novel`,
+     `WorkingDirectory=/srv/novel/current` and `ExecStart=/srv/novel/current/server serve` are the layout of
+     [Steps](#steps) step 1, and the same `/srv/novel` is the backup script's `NOVEL_RELEASE_ROOT` default,
+     which is what keeps the backup destination outside the release directories. Create them before
+     `systemctl start novel`, or systemd answers `203/EXEC` or `217/USER`.
 3. **The scheduled backup** - `ops/backup/payments-backup.sh` to
    `/usr/local/lib/novel/payments-backup.sh` (mode 0755, root-owned), and
    `ops/systemd/novel-backup.service` with `novel-backup.timer` to `/etc/systemd/system/`, then
