@@ -6457,6 +6457,77 @@ test("executor: a shot root's back ambient draws over the plate mesh and under i
   d.loop.destroy();
 });
 
+test("executor: a shot root's front ambient draws over its cast", async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, ambientShots(AMBIENT_RIG, [ambientFlicker('back'), ambientFlicker('front')]));
+  h.ex.setMotion({ ...warpKit(), ambient });
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), face('stranger', 'smile')], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  const back = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'ambient'));
+  const front = h.liveNodes().find((x) => x.role === 'node' && x.key === 'ambient:front');
+  // Above the face patch flat's z (`2 * cast.length + 1`, patchFaces): the highest write in the root's `content`.
+  expect(front?.p.z).toBeGreaterThan(2 * AMBIENT_RIG.cast.length + 1);
+  // Its own node, not the back one, and the last child of the root's `content` in draw order.
+  expect(front?.id).not.toBe(back.id);
+  const order = h.drawOrder(content);
+  expect(order[order.length - 1]?.id).toBe(front?.id);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test("executor: a frozen shot root's ambient draws over its back planes and its bg label and under its cast", async () => {
+  const d = drivenLoop();
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { ...shotsOf(LAYERED_RIG), ambient: () => new Map([['lamp' as BgId, [ambientFlicker('back')]]]) };
+  const h = harness(S390, d.loop, SHOTS, undefined, undefined, { frozen: () => true });
+  h.ex.setMotion({ ...warpKit(), ambient });
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile'), face('stranger', 'smile'), labels('study', 'lamp', label('c1', SIGN, 'HALL'))], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  // A frozen loop makes no drive and no plate mesh, so nothing but the z ladder orders the root's `content`.
+  expect(h.meshes().asks).toEqual([]);
+  const keys = h.drawOrder(content).map((x) => `${x.role}:${x.key}`);
+  const cast = keys.filter((k) => /^(?:node:)?(?:figure|face|motion):/.test(k));
+  expect(cast.length).toBeGreaterThan(0);
+  // The plate sprite, the bg label's depth node, the back plane, the ambient node - then every cast node.
+  expect(keys).toEqual(['sprite:lamp', 'node:label-depth:study:c1', 'node:plane:0', 'node:ambient', ...cast]);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test("executor: a legacy backdrop's ambient keeps its place over the plate", async () => {
+  const d = drivenLoop();
+  const SHOTS: NonNullable<ExecutorDeps<Tex>['shots']> = { rigs: () => null, half: () => false, ambient: () => new Map([['lamp' as BgId, [ambientFlicker('back')]]]) };
+  const h = harness(S390, d.loop, SHOTS);
+  h.ex.setMotion({ ...fakeKit().kit, ambient });
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  await flush();
+  const content = h.contentOf(one(h.anchors('bg')));
+  const ambientNode = one(h.liveNodes().filter((x) => x.role === 'node' && x.key === 'ambient'));
+  // No shot, so no mesh and no z: the node is where it always was, over the plate sprite.
+  expect(ambientNode.p.z).toBeUndefined();
+  expect(h.drawOrder(content).map((x) => `${x.role}:${x.key}`)).toEqual(['sprite:lamp', 'node:ambient']);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
+test("executor: a shot root's ambient nodes leave with the shot", async () => {
+  const d = drivenLoop();
+  const h = harness(S390, d.loop, ambientShots(AMBIENT_RIG, [ambientFlicker('back'), ambientFlicker('front')]));
+  h.ex.setMotion({ ...warpKit(), ambient });
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], NOW);
+  await flush();
+  expect(h.liveNodes().filter((x) => x.key.startsWith('ambient')).length).toBeGreaterThan(0);
+  expect(d.loop.stats().ambientSources).toBeGreaterThan(0);
+  // The shot leaves: every ambient node goes with it, and the loop is back at its baseline.
+  await h.ex.apply([scene('cafe', 'cut')], NOW);
+  await flush();
+  expect(h.liveNodes().filter((x) => x.key.startsWith('ambient'))).toEqual([]);
+  expect(d.loop.stats().ambientSources).toBe(0);
+  h.ex.destroy();
+  d.loop.destroy();
+});
+
 
 
 

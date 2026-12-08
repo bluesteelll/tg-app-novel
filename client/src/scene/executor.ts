@@ -615,7 +615,7 @@ type LiveMember<T> = { readonly p: MotionPlan; readonly slot: string; readonly h
 /** A bg or a CG in its own anchor (a crossfade holds two); a shot's bg is its root, with its parts by key. */
 type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { readonly rig: ShotRig; readonly parts: Map<string, Part<T>>; readonly anims: readonly Anim[] } };
 /**
- * A backdrop's ambient members (SH9, 05a §5.7): the node over its content and one entry per rig, with the sprites that
+ * A backdrop's ambient members (SH9, 05a §5.7): the node over its content (one per class present) and one entry per rig, with the sprites that
  * rig drew and the removers of the sources that write them (the remover is always called, so `ambientSources` is the
  * leak check). `pending`: a rig was left out because a file it needs was not live at its build, so `syncAmbient`
  * builds it - and only it - when the file lands (r1 F0, r2 G2): a live rig's sprite and source are never destroyed
@@ -623,8 +623,8 @@ type BackdropView<T> = View<T> & { readonly node: AnchorRef; readonly shot?: { r
  * (r2 G2's bound for a file that never lands). `live`: every file it needs was live at the previous sync point
  * (SH9f), so the bound is re-armed once on that edge and a build that keeps throwing never loops.
  */
-type AmbientRigPart<T> = { readonly rig: AmbientRig; views: View<T>[]; offs: Array<() => void>; pending: boolean; tries: number; stuck: boolean; live: boolean };
-type AmbientPart<T> = { readonly group: GroupRef; readonly rigs: readonly AmbientRig[]; readonly built: readonly AmbientRigPart<T>[] };
+type AmbientRigPart<T> = { readonly rig: AmbientRig; readonly node: GroupRef; views: View<T>[]; offs: Array<() => void>; pending: boolean; tries: number; stuck: boolean; live: boolean };
+type AmbientPart<T> = { readonly nodes: readonly GroupRef[]; readonly rigs: readonly AmbientRig[]; readonly built: readonly AmbientRigPart<T>[] };
 /**
  * A loop prop's frames (SH9, 05a §5.7): the node in its anchor's `content`, one sprite per frame box of the prop's own
  * atlas, the rig they were cut from and the remover of the source that steps them (null until the kit has landed).
@@ -1060,7 +1060,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     if (a !== undefined) {
       ambients.delete(v);
     }
-    const ambient = a === undefined ? [] : [retire(a.built.flatMap((b) => b.views), a.group)];
+    const ambient = a === undefined ? [] : a.nodes.map((n) => retire(a.built.filter((b) => b.node === n).flatMap((b) => b.views), n));
     const root = retire([v], v.node.anchor, [], v.node.content);
     return () => {
       parts.forEach((f) => f());
@@ -1108,7 +1108,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     for (const b of a.built) {
       b.views.forEach(destroyView);
     }
-    adapter.dropGroup(a.group);
+    for (const n of a.nodes) {
+      adapter.dropGroup(n);
+    }
   };
   const dropMotionOf = (v: BackdropView<T>): void => {
     for (const g of [...groups.values()]) {
@@ -1398,7 +1400,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     return { views, offs, pending: false };
   };
   /**
-   * A backdrop's ambient members (SH9, 05a §5.7): one node over its content, a sprite per member drawn at the member's
+   * A backdrop's ambient members (SH9, 05a §5.7): one node over its content per class present, a sprite per member drawn at the member's
    * plate box, and one source per built kind. A shot root's content is in plate px; a legacy backdrop's is in stage px,
    * so its boxes take the backdrop's own placement scale. Nothing is drawn before the kit lands: `syncAmbient` builds
    * it then. `want` is the stage's slot map: a member is drawn through the slot that holds its file (r1 F1), and a
@@ -1410,18 +1412,33 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       return;
     }
     const scale = v.shot === undefined ? backdropPlacement(adapter.size()).scale : 1;
-    const group = adapter.node(v.node.content, 'ambient');
-    if (v.shot !== undefined) {
-      // A shot root's `content` is z-sorted and a live drive puts the plate MESH in it (reconcileDrive), so a node left
-      // at Pixi's default 0 is painted over by the whole plate: the ambient registers and steps, and never reaches a
-      // pixel. A legacy backdrop has no mesh, so its node keeps no z and its order is exactly today's.
-      adapter.set(group, { z: AMBIENT_BACK_Z });
-    }
+    // One node per class present: a `back` rig over the plate mesh and under the cast, a `front` rig over the cast. The
+    // back node's label does not move, so a legacy backdrop's node is the one it always was. A particles or sway rig
+    // has no `z` and is back; nothing in the tree emits `front` today (the kit hardcodes it), so the second node is a
+    // latent branch, not a path content can take.
+    const made = new Map<'back' | 'front', GroupRef>();
+    const nodeFor = (r: AmbientRig): GroupRef => {
+      const cls = 'z' in r && r.z === 'front' ? 'front' : 'back';
+      const have = made.get(cls);
+      if (have !== undefined) {
+        return have;
+      }
+      const node = adapter.node(v.node.content, cls === 'front' ? 'ambient:front' : 'ambient');
+      if (v.shot !== undefined) {
+        // A shot root's `content` is z-sorted and a live drive puts the plate MESH in it (reconcileDrive), so a node left
+        // at Pixi's default 0 is painted over by the whole plate: the ambient registers and steps, and never reaches a
+        // pixel. A legacy backdrop has no mesh, so its node keeps no z and its order is exactly today's.
+        adapter.set(node, { z: cls === 'front' ? AMBIENT_FRONT_Z(v.shot.rig.cast) : AMBIENT_BACK_Z });
+      }
+      made.set(cls, node);
+      return node;
+    };
     const built: AmbientRigPart<T>[] = [];
     try {
       for (const r of rigs) {
-        const b = buildRig(group, r, scale, k, handleOf, want);
-        built.push({ rig: r, views: b.views, offs: b.offs, pending: b.pending, tries: 0, stuck: false, live: false });
+        const node = nodeFor(r);
+        const b = buildRig(node, r, scale, k, handleOf, want);
+        built.push({ rig: r, node, views: b.views, offs: b.offs, pending: b.pending, tries: 0, stuck: false, live: false });
       }
     } catch (e) {
       for (const b of built) {
@@ -1430,10 +1447,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         }
         b.views.forEach(destroyView);
       }
-      adapter.dropGroup(group);
+      for (const n of made.values()) {
+        adapter.dropGroup(n);
+      }
       throw e;
     }
-    ambients.set(v, { group, rigs, built });
+    ambients.set(v, { nodes: [...made.values()], rigs, built });
   };
   /** The sync points a rig whose file is not live is re-attempted at before the part gives it up (r2 G2). */
   const AMBIENT_TRIES = 8;
@@ -1490,7 +1509,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           b.tries += 1;
         }
         try {
-          const next = buildRig(have.group, b.rig, scale, k, handleOf, want);
+          const next = buildRig(b.node, b.rig, scale, k, handleOf, want);
           if (!next.pending) {
             b.views = next.views;
             b.offs = next.offs;
@@ -2309,6 +2328,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
    * `rig.cast`.
    */
   const AMBIENT_BACK_Z = 0.75;
+  /**
+   * A `front` rig draws over the whole cast: `2n + 2` is the smallest value above every other write into that `content`
+   * - the face patch flat at `2n + 1` (patchFaces), the highest motion node at `2n + 0.5` and the highest face part at
+   * `2n` - and it leaves the `.5` slots to the motion nodes. `n` is read from the same rig the patch reads
+   * (`v.shot.rig`), so the two cannot differ.
+   */
+  const AMBIENT_FRONT_Z = (cast: readonly unknown[]): number => 2 * cast.length + 2;
   /** A label's own change (a mask revealed, a new value): the old node crossfades out over the new one. CLAIM defaults for design-animation. */
   const LABEL_CHANGE_MS = 250;
   const LABEL_CHANGE_MS_REDUCED = 150;
