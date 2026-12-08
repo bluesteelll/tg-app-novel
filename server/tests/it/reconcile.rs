@@ -426,8 +426,9 @@ async fn the_offset_advances_and_a_second_run_reports_nothing_new() {
             second.read
         ));
     }
+    // Each run ends on an empty page, so the first asks (0, 100) and (2, 100) and the second asks (2, 100).
     let pages = gateway.pages();
-    if pages != [(0, 100), (2, 100)] {
+    if pages != [(0, 100), (2, 100), (2, 100)] {
         failures.push(format!(
             "the pages asked for: expected [(0, 100), (2, 100)], got {pages:?}"
         ));

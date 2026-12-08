@@ -2,8 +2,8 @@
 
 > Set prices, find a purchase by its charge id, refund it, follow an automatic refund, and answer a player's
 > `/paysupport` request.
-> Run it when a player writes about a payment, when the admins are alerted that an automatic refund was given up, after
-> a restore from a backup, or before a price change.
+> Run it when a player writes about a payment, when the admins are alerted that an automatic refund was given up, when
+> the reconciliation alert arrives, after a restore from a backup, or before a price change.
 
 Stars only: `currency = "XTR"`, an empty `provider_token`, exactly one price item; the bot answers
 `pre_checkout_query` within 10 s and grants only on `successful_payment`, keyed by `telegram_payment_charge_id`
@@ -228,6 +228,43 @@ Pinned by `refund_command_unrecorded_charge` ([server/tests/it/bot.rs:576](../..
 
 Telegram sends a `refunded_payment` message for a refund it made itself; the webhook revokes through the same path,
 once per charge ([webhook.md](webhook.md#what-the-route-answers); ARCHITECTURE "Payments as built", Refunds).
+
+### The nightly Stars reconciliation
+
+`server serve` runs a read-only job beside the automatic refund sweep: it pages `getStarTransactions`, compares what
+Telegram returned with `payments` and `unrecorded_refunds`, and reports every difference to the admins and to the
+log. It grants nothing, writes no payment, order or entitlement row and never triggers a refund - the only row it
+writes is its own read position (`reconcile_state`, [0009_reconcile.sql](../../server/migrations/0009_reconcile.sql)).
+
+Two reads run on their own schedules ([reconcile.rs](../../server/src/telegram/reconcile.rs)):
+
+| Read | Every | What it covers |
+|---|---|---|
+| tail | 24 h (`RECONCILE_TAIL_INTERVAL`) | from the stored position to the end of Telegram's list |
+| full re-read | 7 d (`RECONCILE_FULL_INTERVAL`) | from the first transaction |
+
+**A refund that sits at or before the stored position is found only by the full re-read.** `offset` is a skip count,
+not a cursor: the tail read never asks for a transaction before the position it stored, so a refund Telegram made for
+a charge the tail read already passed stays invisible to it until the full re-read runs. A quiet tail read is not
+proof that Telegram holds no refund the database does not record.
+
+The alert is sent once per run, to `ADMIN_TELEGRAM_IDS` only and never to a payer; when the findings do not fit one
+message it says how many were left out, and the full list is always in the log. The four kinds of finding:
+
+| Finding | Meaning | What to do |
+|---|---|---|
+| a charge Telegram has and the database lacks | a lost `successful_payment` or a restore | re-deliver or settle it by hand; the job never grants it |
+| a refund Telegram made and the database lacks | Telegram refunded and `payments.refunded_at` is empty (or the charge is only in `unrecorded_refunds`) | check the charge; `/refund <CHARGE_ID>` answers `refund_already` and revokes |
+| an amount mismatch | Telegram's amount differs from the payment row's | read the charge's row; the database is the record of what was granted |
+| a payment the database has and Telegram lacks | only reported by a full re-read that was not cut at its page cap | check the charge at Telegram |
+
+The position the next tail read starts at, and when it was last written:
+
+```powershell
+& "<PG_BIN>\psql" "<DATABASE_URL>" -c "SELECT next_offset, updated_at FROM reconcile_state WHERE id = 1"
+```
+
+A run that could not read the database stores no position, so the next run reads the same place again.
 
 ## Verify
 
