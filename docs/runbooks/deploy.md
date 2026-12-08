@@ -22,14 +22,14 @@ loads it from `CONTENT_DIR` and serves it only after the entitlement check
 - The host's proxy and backup tools of [The host: one process behind a proxy](#the-host-one-process-behind-a-proxy):
   Caddy 2 for the TLS proxy and `age` for the encrypted backup destination.
 - A host with PostgreSQL 18 and an empty or already migrated database. Off loopback, `DATABASE_URL` must say
-  `sslmode=verify-full` ([db/mod.rs:160-187](../../server/src/db/mod.rs#L160)). The server creates no database: a
+  `sslmode=verify-full` ([db/mod.rs:162-189](../../server/src/db/mod.rs#L162)). The server creates no database: a
   missing one is a startup error ([server/src/lib.rs:65-72](../../server/src/lib.rs#L65)).
 - The same URL for the PostgreSQL tools. They are libpq clients, and libpq differs from the server's driver in two
   ways. With `verify-full` and no `sslrootcert`, libpq looks for the root certificate in `~/.postgresql/root.crt`
   (`%APPDATA%\postgresql\root.crt` on Windows) and fails if it cannot verify the server
   ([libpq SSL](https://www.postgresql.org/docs/18/libpq-ssl.html)), while the server's driver also trusts the public
   web CAs. So put `sslrootcert=<CA file>` into the URL, which both read. And write `sslmode`: the server accepts the
-  spelling `ssl-mode` ([db/mod.rs:180](../../server/src/db/mod.rs#L180)), libpq refuses it
+  spelling `ssl-mode` ([db/mod.rs:182](../../server/src/db/mod.rs#L182)), libpq refuses it
   (`invalid URI query parameter: "ssl-mode"`).
 - The host clock synced by NTP ([bot-setup.md](bot-setup.md#preconditions)).
 - The production values are in place. Each one refuses a production start until it is:
@@ -60,7 +60,7 @@ cargo build -p server --release --locked
   `server/catalog.json`, the bot texts, the share texts, the policy template and the migrations
   ([catalog.rs:19](../../server/src/catalog.rs#L19), [texts.rs:16-19](../../server/src/telegram/texts.rs#L16),
   [share.rs:43](../../server/src/api/share.rs#L43), [legal.rs:19](../../server/src/api/legal.rs#L19),
-  [db/mod.rs:82](../../server/src/db/mod.rs#L82)). A change to any of them needs a new binary.
+  [db/mod.rs:84](../../server/src/db/mod.rs#L84)). A change to any of them needs a new binary.
 - Serve `client/dist/` only. Never `client/dist-e2e/`: that build has the dev mock compiled in
   ([vite.config.ts:30-31](../../client/vite.config.ts#L30), :43, :46-47). `STATIC_DIR` is checked at startup: it must not be, or
   contain, or sit inside `CONTENT_DIR`, no entry may resolve outside it, and no dot-entry may be in it except the
@@ -93,7 +93,7 @@ cargo build -p server --release --locked
 2. Set the environment of the service (the variables: [bot-setup.md](bot-setup.md#steps), step 4), with
    `TELEGRAM_ENV=prod`, `STATIC_DIR` and `CONTENT_DIR` pointing at the copied directories.
 3. Stop the running server. It shuts down gracefully on Ctrl+C only, which is SIGINT on Linux
-   ([main.rs:169-176](../../server/src/main.rs#L169)): a service manager must stop it with that signal (systemd sends
+   ([main.rs:178-185](../../server/src/main.rs#L178)): a service manager must stop it with that signal (systemd sends
    SIGTERM unless the unit sets `KillSignal=SIGINT`). An update Telegram sent meanwhile is redelivered: the webhook
    answers nothing while the server is down.
 4. Back up the database while no server runs, so the backup holds every payment written so far, and check that the
@@ -127,7 +127,7 @@ cargo build -p server --release --locked
 
 The first production deployment is a **single instance** (Q1, RULING 232 (b)): `server serve` holds the
 per-user share window in memory ([lib.rs:59-61](../../server/src/lib.rs#L59)) and spawns one automatic
-refund sweep per process ([main.rs:156](../../server/src/main.rs#L156)), so a second process would be a
+refund sweep per process ([main.rs:158](../../server/src/main.rs#L158)), so a second process would be a
 second window and a second sweep, and the steps above assume one. A scaled-out host is a new lane with
 its own round, never a second unit.
 
@@ -157,12 +157,12 @@ with the release and install the three pieces:
      nothing listening on 443.
 2. **The unit** - `ops/systemd/novel.service` to `/etc/systemd/system/novel.service`, then
    `systemctl daemon-reload`. It stops the server with `KillSignal=SIGINT`, because the server shuts
-   down gracefully on Ctrl+C only ([main.rs:169-176](../../server/src/main.rs#L169)) and systemd's default
+   down gracefully on Ctrl+C only ([main.rs:178-185](../../server/src/main.rs#L178)) and systemd's default
    SIGTERM would cut the in-flight webhook answers and the sweep's abort-and-await
-   ([main.rs:160-165](../../server/src/main.rs#L160)); it reads `/etc/novel/novel.env` and restarts on
+   ([main.rs:163-168](../../server/src/main.rs#L163)); it reads `/etc/novel/novel.env` and restarts on
    failure. Its `TimeoutStopSec` leaves room for the graceful drain of the in-flight requests **and for
    both background tasks: the automatic refund sweep that exists today and the nightly Star
-   reconciliation that R5 adds beside it** - a third background task means resizing it together with
+   reconciliation that R5 added beside it** - a third background task means resizing it together with
    `BACKGROUND_TASKS` in `ops/check-ops.mjs`. With the unit installed, step 3 is `systemctl stop novel`
    and step 5 `systemctl start novel`; `systemctl enable novel` once.
    - **The paths the unit names must exist before the first start**: `User=novel`, `Group=novel`,
@@ -202,7 +202,7 @@ directories or the repository, or the dump is neither encrypted nor restore-chec
 ## Verify
 
 - The log shows `bot texts checked`, `opening database` with the target (never the password) and
-  `listening` with the address ([main.rs:41](../../server/src/main.rs#L41), :122, :155).
+  `listening` with the address ([main.rs:41](../../server/src/main.rs#L41), :122, :157).
 - `GET <PUBLIC_APP_URL>api/health` answers `ok`; `GET <PUBLIC_APP_URL>api/privacy` shows no placeholder.
 - The build id: the `static dir checked` line's `build_id` and the `x-build-id` header of `api/health` equal
   `client/dist/build-id.txt` ([Clients open during a deploy](#clients-open-during-a-deploy), item 5).
@@ -330,7 +330,7 @@ release is lost:
 
 Players see their game as it was at the backup; tell them before the restart, through your own channel. The bot has
 no message to all players: it sends only command replies
-([commands.rs:306-313](../../server/src/telegram/commands.rs#L306)) and the notice of an unapplied payment
+([commands.rs:363-370](../../server/src/telegram/commands.rs#L363)) and the notice of an unapplied payment
 ([payments.rs:173-216](../../server/src/telegram/payments.rs#L173)); the admins also get the alert of a given-up
 automatic refund (:353-388). Tell the players of the lost declines first. The migrated database lists them (a newcomer's `users.created_at` is after
 the backup: it keeps the first login, [db/users.rs:10](../../server/src/db/users.rs#L10)):

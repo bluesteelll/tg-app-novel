@@ -70,7 +70,7 @@ const RED_FIRST = {
 };
 
 // The background tasks the unit's stop timeout is sized for: the automatic refund sweep that
-// exists today (server/src/main.rs:156) and the nightly reconciliation R5 adds beside it
+// exists today (server/src/main.rs:158) and the nightly reconciliation R5 added beside it
 // (cut 4.7). A third task means resizing TimeoutStopSec and this constant together.
 const BACKGROUND_TASKS = 2;
 
@@ -372,7 +372,7 @@ function checkUnit(fixtureDir, add) {
   if (!killSignals.includes("SIGINT")) {
     add(
       "unit/kill-signal",
-      "the unit does not set KillSignal=SIGINT: the server shuts down gracefully on SIGINT only (server/src/main.rs:169-176)",
+      "the unit does not set KillSignal=SIGINT: the server shuts down gracefully on SIGINT only (server/src/main.rs:178-185)",
     );
   }
   for (const signal of killSignals) {
