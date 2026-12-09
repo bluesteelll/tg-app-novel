@@ -348,14 +348,15 @@ function installMockBackButton(win: Window, press: () => void): (visible: boolea
     'position:fixed;top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));' +
     'z-index:2147483646;min-height:44px;padding:0 12px;border:1px solid #71869b;border-radius:8px;' +
     'background:#17212b;color:#fff;font:inherit;cursor:pointer';
-  back.addEventListener('click', press);
+  const pressIfAvailable = (): boolean => {
+    if (back.hidden || doc.querySelector('[data-tg-mock-sheet]') !== null) return false;
+    press();
+    return true;
+  };
+  back.addEventListener('click', pressIfAvailable);
   win.addEventListener('keydown', (event) => {
-    if (
-      event.key === 'Escape' && !event.repeat && !event.defaultPrevented && !back.hidden &&
-      doc.querySelector('[data-tg-mock-sheet]') === null
-    ) {
+    if (event.key === 'Escape' && !event.repeat && !event.defaultPrevented && pressIfAvailable()) {
       event.preventDefault();
-      press();
     }
   });
   doc.body.append(back);
