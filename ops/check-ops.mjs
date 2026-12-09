@@ -12,6 +12,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkCitationAnchors } from "./citation-anchors.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -19,6 +20,7 @@ const FIXTURE_ROOT = path.join(HERE, "fixtures");
 
 // The tree's own sources of truth. A fixture never overrides these.
 const REAL = {
+  checker: fileURLToPath(import.meta.url),
   caddy: path.join(ROOT, "ops", "caddy", "Caddyfile"),
   unit: path.join(ROOT, "ops", "systemd", "novel.service"),
   backupService: path.join(ROOT, "ops", "systemd", "novel-backup.service"),
@@ -34,6 +36,7 @@ const REAL = {
 
 // A fixture may replace an artifact; whatever it does not name falls back to the real file.
 const FIXTURE_FILES = {
+  citationExcerpt: "citation-deploy.md",
   caddy: "Caddyfile",
   unit: "novel.service",
   backupService: "novel-backup.service",
@@ -45,6 +48,7 @@ const FIXTURE_FILES = {
 // The red-first set: every planted fixture and the case it must make red. --all-fixtures also
 // refuses a fixture that is not listed here and a listed fixture whose directory is gone.
 const RED_FIRST = {
+  "bad-citation-anchor": "citations/anchor",
   "bad-caddy-content-dir": "caddy/content-dir",
   "bad-caddy-api-cache": "caddy/api-cache",
   "bad-caddy-forwarded-addr": "caddy/forwarded-addr",
@@ -70,7 +74,7 @@ const RED_FIRST = {
 };
 
 // The background tasks the unit's stop timeout is sized for: the automatic refund sweep that
-// exists today (server/src/main.rs:158) and the nightly reconciliation R5 added beside it
+// exists today (server/src/main.rs:180) and the nightly reconciliation R5 added beside it
 // (cut 4.7). A third task means resizing TimeoutStopSec and this constant together.
 const BACKGROUND_TASKS = 2;
 
@@ -89,7 +93,7 @@ function artifactPath(key, fixtureDir) {
 
 function readText(key, fixtureDir) {
   const file = artifactPath(key, fixtureDir);
-  if (!existsSync(file)) return { file, text: null };
+  if (!file || !existsSync(file)) return { file, text: null };
   return { file, text: readFileSync(file, "utf8") };
 }
 
@@ -254,7 +258,7 @@ function checkCaddy(fixtureDir, add) {
     if (row.name.startsWith("header") && /cache-control/i.test(row.raw)) {
       add(
         "caddy/api-cache",
-        "line " + row.line + " rewrites Cache-Control: the app sets no-store itself (server/src/api/mod.rs:43-52)",
+        "line " + row.line + " rewrites Cache-Control: the app sets no-store itself (server/src/api/mod.rs:79-82)",
       );
     }
   }
@@ -372,7 +376,7 @@ function checkUnit(fixtureDir, add) {
   if (!killSignals.includes("SIGINT")) {
     add(
       "unit/kill-signal",
-      "the unit does not set KillSignal=SIGINT: the server shuts down gracefully on SIGINT only (server/src/main.rs:178-185)",
+      "the unit does not set KillSignal=SIGINT: the server shuts down gracefully on SIGINT only (server/src/main.rs:236-243)",
     );
   }
   for (const signal of killSignals) {
@@ -653,6 +657,14 @@ function runGate(fixtureDir) {
   checkBackup(fixtureDir, add);
   checkRunbook(fixtureDir, add);
   checkCatalog(add);
+  for (const key of ["checker", "unit", "caddy", "runbook"]) {
+    const { file, text } = readText(key, null);
+    checkCitationAnchors(ROOT, rel(file), text, add);
+  }
+  const excerpt = readText("citationExcerpt", fixtureDir);
+  if (excerpt.text !== null) {
+    checkCitationAnchors(ROOT, rel(REAL.runbook), excerpt.text, add, rel(excerpt.file));
+  }
   return findings;
 }
 
