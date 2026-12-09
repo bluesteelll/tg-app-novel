@@ -109,7 +109,7 @@ test('settings: forged owned flag ignored', async () => {
     v: 1,
     lang: null,
     speed: 'fast',
-    volume: { master: 100, bgm: 100, sfx: 100 },
+    volume: { master: 40, bgm: 100, sfx: 100 },
     skipUnread: true,
   });
 
@@ -230,7 +230,7 @@ test('settings: defaults when the cloud has none', async () => {
   expect(DEFAULT_SETTINGS).toStrictEqual({
     lang: null,
     speed: 'normal',
-    volume: { master: 100, bgm: 100, sfx: 100 },
+    volume: { master: 40, bgm: 100, sfx: 100 },
     skipUnread: false,
   });
 

@@ -3,6 +3,7 @@
 // vite-plugins/tg-dev-mock.ts) and this transport behind it run TWA's real code path in the dev server and the e2e.
 // DEV / e2e only: main.ts imports it under `if (__TG_MOCK__)`, which production compiles out (scan-dist's
 // dev-canary proves it). No top-level side effects: the Vite config loader imports this module in Node.
+import { t } from '../../i18n/index.ts';
 import type { InvoiceStatus } from '../index.ts';
 import {
   domSheetRender,
@@ -54,6 +55,7 @@ export type MockDeps = {
   /** The launch theme, parsed from TWA's own `initParams.tgWebAppThemeParams` (the `/dev/launch` hash). */
   themeParams(): unknown;
   setVersion(v: string): void;
+  showBack?(visible: boolean): void;
   /** The fake Stars sheet's dev-route fetch and a fresh overlay per invoice. */
   sheet: { fetch: typeof fetch; render(): SheetRender };
 };
@@ -200,6 +202,7 @@ export function createMockTransport(d: MockDeps): {
         return;
       case 'web_app_setup_back_button':
         backVisible = f['is_visible'] === true;
+        d.showBack?.(backVisible);
         return;
       case 'web_app_invoke_custom_method':
         customMethod(f);
@@ -333,12 +336,40 @@ function parseJson(text: unknown): unknown {
   }
 }
 
+function installMockBackButton(win: Window, press: () => void): (visible: boolean) => void {
+  const doc = win.document;
+  const back = doc.createElement('button');
+  back.type = 'button';
+  back.hidden = true;
+  back.textContent = t(doc.documentElement.lang === 'en' ? 'en' : 'ru', 'explore.room_back');
+  back.setAttribute('aria-keyshortcuts', 'Escape');
+  // The fake invoice sheet remains above the mock client chrome.
+  back.style.cssText =
+    'position:fixed;top:max(8px,env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left));' +
+    'z-index:2147483646;min-height:44px;padding:0 12px;border:1px solid #71869b;border-radius:8px;' +
+    'background:#17212b;color:#fff;font:inherit;cursor:pointer';
+  const pressIfAvailable = (): boolean => {
+    if (back.hidden || doc.querySelector('[data-tg-mock-sheet]') !== null) return false;
+    press();
+    return true;
+  };
+  back.addEventListener('click', pressIfAvailable);
+  win.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.repeat && !event.defaultPrevented && pressIfAvailable()) {
+      event.preventDefault();
+    }
+  });
+  doc.body.append(back);
+  return (visible) => { back.hidden = !visible; };
+}
+
 /** Puts the transport behind the bootstrap's proxy, answers what TWA queued at load, and exposes `window.__tgMock`. */
 export function installMockTransport(): MockControls {
   const win = window as MockWindow;
   if (win.__tgMock !== undefined) {
     return win.__tgMock;
   }
+  let showBack: ((visible: boolean) => void) | undefined;
   const transport = createMockTransport({
     receive: (type, data) => win.Telegram?.WebView?.receiveEvent(type, data),
     defer: (fn) => {
@@ -348,6 +379,7 @@ export function installMockTransport(): MockControls {
     device: localStore('__mock_device__'),
     innerHeight: () => win.innerHeight,
     themeParams: () => parseJson(win.Telegram?.WebView?.initParams?.['tgWebAppThemeParams']),
+    showBack: (visible) => showBack?.(visible),
     setVersion: (v) => {
       // A hash-only replace navigates within the document; the reload makes TWA read the new version.
       win.location.replace(withLaunchVersion(win.location.href, v));
@@ -359,6 +391,9 @@ export function installMockTransport(): MockControls {
       render: () => domSheetRender(win.document),
     },
   });
+  if (win.document !== undefined) {
+    showBack = installMockBackButton(win, transport.controls.pressBack);
+  }
   const queued = win.__tgMockQueue ?? [];
   win.TelegramWebviewProxy = { postEvent: transport.postEvent };
   for (const [type, json] of queued.splice(0)) {

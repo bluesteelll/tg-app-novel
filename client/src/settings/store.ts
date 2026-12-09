@@ -15,11 +15,11 @@ export type Settings = Readonly<{ lang: Lang | null; speed: TextSpeed; volume: R
 /** The facade's CloudStorage: the store's one port. */
 export type CloudPort = TelegramClient['cloud'];
 
-/** The settings without a cloud copy; the volumes are the AudioManager's start gains. */
+/** The settings without a cloud copy. Keep the first launch below full output. */
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   lang: null,
   speed: 'normal',
-  volume: Object.freeze({ master: 100, bgm: 100, sfx: 100 }),
+  volume: Object.freeze({ master: 40, bgm: 100, sfx: 100 }),
   skipUnread: false,
 });
 /** The CloudStorage key of the settings value. */
