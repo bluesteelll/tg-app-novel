@@ -23,7 +23,7 @@ loads it from `CONTENT_DIR` and serves it only after the entitlement check
   Caddy 2 for the TLS proxy and `age` for the encrypted backup destination.
 - A host with PostgreSQL 18 and an empty or already migrated database. Off loopback, `DATABASE_URL` must say
   `sslmode=verify-full` ([db/mod.rs:162-189](../../server/src/db/mod.rs#L162)). The server creates no database: a
-  missing one is a startup error ([server/src/lib.rs:65-72](../../server/src/lib.rs#L65)).
+  missing one is a startup error ([server/src/lib.rs:79-86](../../server/src/lib.rs#L79)).
 - The same URL for the PostgreSQL tools. They are libpq clients, and libpq differs from the server's driver in two
   ways. With `verify-full` and no `sslrootcert`, libpq looks for the root certificate in `~/.postgresql/root.crt`
   (`%APPDATA%\postgresql\root.crt` on Windows) and fails if it cannot verify the server
@@ -37,7 +37,7 @@ loads it from `CONTENT_DIR` and serves it only after the entitlement check
     step 5);
   - the policy's content placeholders filled by a template commit, and the host file named by
     `PRIVACY_OPERATOR_FILE` ([privacy-ops.md](privacy-ops.md));
-  - real secrets, not the `.env.example` placeholders ([config.rs:186-200](../../server/src/config.rs#L186)).
+  - real secrets, not the `.env.example` placeholders ([config.rs:187-201](../../server/src/config.rs#L187)).
 - Owner values that no start refuses, so check them by hand: the chapter and pack prices and the economy numbers in
   `server/catalog.json` are PLACEHOLDER values (OPEN-QUESTIONS Q3, Q30-Q33; [payments-ops.md](payments-ops.md#prices-and-products));
   statistics retention is "keep, no deletion job" (Q23).
@@ -93,7 +93,7 @@ cargo build -p server --release --locked
 2. Set the environment of the service (the variables: [bot-setup.md](bot-setup.md#steps), step 4), with
    `TELEGRAM_ENV=prod`, `STATIC_DIR` and `CONTENT_DIR` pointing at the copied directories.
 3. Stop the running server. It shuts down gracefully on Ctrl+C only, which is SIGINT on Linux
-   ([main.rs:178-185](../../server/src/main.rs#L178)): a service manager must stop it with that signal (systemd sends
+   ([main.rs:236-243](../../server/src/main.rs#L236)): a service manager must stop it with that signal (systemd sends
    SIGTERM unless the unit sets `KillSignal=SIGINT`). An update Telegram sent meanwhile is redelivered: the webhook
    answers nothing while the server is down.
 4. Back up the database while no server runs, so the backup holds every payment written so far, and check that the
@@ -117,17 +117,17 @@ cargo build -p server --release --locked
    ```
 
    Startup order, each step refusing the start on failure: the configuration; the bot texts
-   ([main.rs:101-105](../../server/src/main.rs#L101)); the `STATIC_DIR` check (:106-120); then the content, the
+   ([main.rs:118-122](../../server/src/main.rs#L118)); the `STATIC_DIR` check (:123-137); then the content, the
    catalog, the privacy policy and the Bot API gateway; last the database pool and the migrations
-   ([server/src/lib.rs:65-94](../../server/src/lib.rs#L65)). Pending migrations apply here, in this start.
+   ([server/src/lib.rs:79-96](../../server/src/lib.rs#L79)). Pending migrations apply here, in this start.
 6. If `PUBLIC_APP_URL` or `WEBHOOK_SECRET` changed, run `.\server.exe setup` with the same environment
    ([webhook.md](webhook.md#registering)). A release that renames a puzzle or moves one to another chapter also runs the key record's release step ([Puzzle keys](#puzzle-keys)).
 
 ## The host: one process behind a proxy
 
 The first production deployment is a **single instance** (Q1, RULING 232 (b)): `server serve` holds the
-per-user share window in memory ([lib.rs:59-61](../../server/src/lib.rs#L59)) and spawns one automatic
-refund sweep per process ([main.rs:158](../../server/src/main.rs#L158)), so a second process would be a
+per-user share window in memory ([lib.rs:63-65](../../server/src/lib.rs#L63)) and spawns one automatic
+refund sweep per process ([main.rs:180](../../server/src/main.rs#L180)), so a second process would be a
 second window and a second sweep, and the steps above assume one. A scaled-out host is a new lane with
 its own round, never a second unit.
 
@@ -172,9 +172,9 @@ with the release and install the three pieces:
      in front of the app.
 2. **The unit** - `ops/systemd/novel.service` to `/etc/systemd/system/novel.service`, then
    `systemctl daemon-reload`. It stops the server with `KillSignal=SIGINT`, because the server shuts
-   down gracefully on Ctrl+C only ([main.rs:178-185](../../server/src/main.rs#L178)) and systemd's default
+   down gracefully on Ctrl+C only ([main.rs:236-243](../../server/src/main.rs#L236)) and systemd's default
    SIGTERM would cut the in-flight webhook answers and the sweep's abort-and-await
-   ([main.rs:163-168](../../server/src/main.rs#L163)); it reads `/etc/novel/novel.env` and restarts on
+   ([main.rs:221-226](../../server/src/main.rs#L221)); it reads `/etc/novel/novel.env` and restarts on
    failure. Its `TimeoutStopSec` leaves room for the graceful drain of the in-flight requests **and for
    both background tasks: the automatic refund sweep that exists today and the nightly Star
    reconciliation that R5 added beside it** - a third background task means resizing it together with
@@ -217,7 +217,7 @@ directories or the repository, or the dump is neither encrypted nor restore-chec
 ## Verify
 
 - The log shows `bot texts checked`, `opening database` with the target (never the password) and
-  `listening` with the address ([main.rs:41](../../server/src/main.rs#L41), :122, :157).
+  `listening` with the address ([main.rs:42](../../server/src/main.rs#L42), :139, :179).
 - `GET <PUBLIC_APP_URL>api/health` answers `ok`; `GET <PUBLIC_APP_URL>api/privacy` shows no placeholder.
 - The build id: the `static dir checked` line's `build_id` and the `x-build-id` header of `api/health` equal
   `client/dist/build-id.txt` ([Clients open during a deploy](#clients-open-during-a-deploy), item 5).
@@ -249,8 +249,8 @@ How it works:
   ([static_files.rs:259](../../server/src/api/static_files.rs#L259), :266-283). A missing or malformed file refuses
   the start, before the database opens: `static dir refused: STATIC_DIR <path>: no build-id.txt (the client build
   writes it)` or `... build-id.txt is not 16 lowercase hex digits` (:176, :182). The log line `static dir checked`
-  carries it as `build_id` ([main.rs:112](../../server/src/main.rs#L112)). Every answer of an `/api` route, errors
-  included, then carries `x-build-id: <id>` ([api/mod.rs:38-58](../../server/src/api/mod.rs#L38)); static files, the webhook and an unknown
+  carries it as `build_id` ([main.rs:129](../../server/src/main.rs#L129)). Every answer of an `/api` route, errors
+  included, then carries `x-build-id: <id>` ([api/mod.rs:61-89](../../server/src/api/mod.rs#L61)); static files, the webhook and an unknown
   `/api/*` path (no route matched) do not.
 - **The page.** The client reads the header of every response and compares it with its own id
   ([http.ts:173-187](../../client/src/api/http.ts#L173)). A lazy chunk or a free chapter file that the deploy removed
@@ -280,7 +280,7 @@ What the deploy must do:
 2. Keep the previous release's `assets/` files reachable. Merge the new `client/dist/assets/*` into the served
    `assets/` directory without deleting old files: the names carry a content hash and never collide, and `/assets/*`
    is served `immutable`. Prune only files older than two releases and older than the longest session
-   (`INITDATA_MAX_AGE_SECS`, 86400 s by default, [config.rs:155](../../server/src/config.rs#L155)). This lets an old
+   (`INITDATA_MAX_AGE_SECS`, 86400 s by default, [config.rs:156](../../server/src/config.rs#L156)). This lets an old
    page, one with no Game among them, keep loading its chunks; the probe is the backstop when it is not done.
 3. Replace `index.html` and `build-id.txt` together with the restart ([Steps](#steps), step 5), never before. A server
    still running on the old id against the new files makes every new session reload once (the latch stops a loop).

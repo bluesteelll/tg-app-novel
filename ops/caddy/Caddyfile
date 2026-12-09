@@ -12,7 +12,7 @@
 #     chapters (principle 0; the app itself refuses a STATIC_DIR that overlaps CONTENT_DIR,
 #     server/src/api/static_files.rs:215-219).
 #  2. `/api` and `/telegram/webhook` pass through untouched: no cache, no `Cache-Control`
-#     rewrite (the app sets `no-store` itself, server/src/api/mod.rs:43-52), and no response
+#     rewrite (the app sets `no-store` itself, server/src/api/mod.rs:79-82), and no response
 #     header removed, so `x-build-id` reaches the client (docs/runbooks/deploy.md, "Clients
 #     open during a deploy", item 4).
 #  3. The forwarded-address headers are set by the proxy from the real client and are never
