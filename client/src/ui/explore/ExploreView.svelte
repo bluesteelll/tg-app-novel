@@ -160,7 +160,7 @@
   /* A device whose host failed to load: its notice where the device's bar sits, at the room's top. */
   .device-failed {
     position: absolute;
-    top: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) + 8px);
+    top: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) / var(--col-scale, 1) + 8px);
     right: 0;
     left: 0;
     display: flex;
