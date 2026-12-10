@@ -32,6 +32,7 @@ import {
   puzzleFrame,
   reachLine,
   requests,
+  solveCode,
   solveOrder,
   take,
   tapHotspot,
@@ -225,20 +226,42 @@ test('mechanics: select a medal, tap the gate, its slot fills', async ({ page })
 /** ch2's carried values (memory.spec.ts's): the trust picks of ch1. */
 const CH2_CARRY = { g_gate_forced: false, g_manor_trust: 2, g_manor_promise: true, g_tide_trust_keeper: 0 } as const;
 
-test("mechanics: a linear puzzle's give-up ask and no play their cues", async ({ page, request }) => {
-  test.setTimeout(180_000);
-  // ch2 owned (a simulated payment through the real webhook), then F4's pending start, so Continue opens it.
-  await grantChapter(request, 9706, 'chapter:ch2');
-  await plantPending(request, 9706, 'ch2', CH2_CARRY);
-  await launch(page, 9706);
+/** The archive cabinet on its 1080 × 2048 painting. Test taps use the canvas, independently of hotspot layout. */
+async function openArchiveCabinet(page: Page, request: APIRequestContext, uid: number, x: number, y: number): Promise<Locator> {
+  await grantChapter(request, uid, 'chapter:ch2');
+  await plantPending(request, uid, 'ch2', CH2_CARRY);
+  await launch(page, uid);
   const resume = page.getByRole('button', { name: t('ru', 'tap.continue_story', { story: catalogTitle('manor') }) });
   await expect(resume).toBeVisible({ timeout: LINE_MS });
   await resume.tap();
-  // The archive's last line, then the tap that yields `# puzzle: cabinet`: a linear frame with Give up.
   await reachLine(page, 'ch2.archive_cabinet.c012');
   await page.locator('.dialogue .tap').tap();
-  const ask = page.getByRole('button', { name: t('ru', 'puzzle.give_up'), exact: true });
-  await expect(ask).toBeVisible({ timeout: LINE_MS });
+  const cabinet = hotspot(page, 'archive_inspection', 'cabinet', 'ch2');
+  const frame = puzzleFrame(page, 'cabinet', 'ch2');
+  await expect(cabinet).toBeVisible({ timeout: LINE_MS });
+  await expect(frame).toBeHidden();
+  await atRest(page);
+  const box = await page.locator('canvas').boundingBox();
+  if (box === null) throw new Error('archive canvas is missing');
+  const scale = Math.max(box.width / 1080, box.height / 2048);
+  const tap = (sx: number, sy: number) => page.touchscreen.tap(
+    box.x + box.width / 2 + (sx - 540) * scale,
+    box.y + box.height / 2 + (sy - 1024) * scale,
+  );
+  await tap(850, 1660); // bare flagstone at the cabinet's right foot, clear of the carried key ribbon
+  await atRest(page);
+  await expect(ribbonSlot(page, 'brass_key', 'ch2')).toHaveAttribute('aria-pressed', 'false');
+  await expect(cabinet).toBeVisible();
+  await expect(frame).toBeHidden();
+  await tap(x, y);
+  await expect(frame).toBeVisible({ timeout: LINE_MS });
+  return frame;
+}
+
+test("mechanics: a linear puzzle's give-up ask and no play their cues", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const frame = await openArchiveCabinet(page, request, 9706, 540, 985); // brass dials
+  const ask = frame.getByRole('button', { name: t('ru', 'puzzle.give_up'), exact: true });
   await ask.tap();
   const no = page.getByRole('button', { name: t('ru', 'saves.no'), exact: true });
   await expect(no).toBeVisible();
@@ -248,6 +271,34 @@ test("mechanics: a linear puzzle's give-up ask and no play their cues", async ({
     .poll(() => played(page), { timeout: CUE_MS, message: 'the ask and the no played' })
     .toEqual(expect.arrayContaining(['ui:give-up-ask', 'ui:give-up-no']));
   expect([await counter(page, 'data-cue-orphans'), await counter(page, 'data-cue-fallbacks')], 'orphans, fallbacks').toEqual([0, 0]);
+  await ask.tap();
+  await frame.getByRole('button', { name: t('ru', 'puzzle.give_up_yes'), exact: true }).tap();
+  await expect(page.locator('.dialogue[data-line-id="ch2.archive_after.a002"]')).toBeVisible({ timeout: LINE_MS });
+  await reachLine(page, 'ch2.archive_ashes.h001');
+});
+
+test('mechanics: tapping the archive cabinet plaque lets the player solve its original lock', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openArchiveCabinet(page, request, 9728, 692, 826); // plaque on the right door
+  const solution = worldOf('ch2').puzzles.cabinet?.solution;
+  if (solution === undefined) throw new Error('archive cabinet solution is missing');
+  await solveCode(page, 'cabinet', solution, 'ch2');
+  await expect(page.locator('.dialogue[data-line-id="ch2.archive_after.a001"]')).toBeVisible({ timeout: LINE_MS });
+  await reachLine(page, 'ch2.archive_truth.t006');
+});
+
+test('mechanics: the archive cabinet keeps its three attempts when tapped on the left door', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const frame = await openArchiveCabinet(page, request, 9729, 418, 1210);
+  const tryCode = frame.getByRole('button', { name: t('ru', 'puzzle.try'), exact: true });
+  for (const left of [2, 1]) {
+    await tryCode.tap(); // all three dials still read zero
+    await expect(frame.getByText(t('ru', 'puzzle.attempts_left', { n: left }))).toBeVisible({ timeout: LINE_MS });
+  }
+  await tryCode.tap();
+  await expect(page.locator('.dialogue[data-line-id="ch2.archive_after.a002"]')).toBeVisible({ timeout: LINE_MS });
 });
 
 /** The Telegram BackButton, pressed (the mock's native side). */
@@ -525,7 +576,8 @@ async function intoDesk(page: Page, live: number[]): Promise<void> {
   await tapHotspot(page, 'study', 'to_desk');
   await expect(leave(page)).toBeVisible({ timeout: STEP_MS });
   await moved(page, 'move:zoom-in', live);
-  await expect(hotspot(page, 'study', 'drawer'), "the study's hotspots leave with it").toBeHidden();
+  await expect(hotspot(page, 'study', 'to_hall'), "the study's doorway leaves with it").toBeHidden();
+  await expect(hotspot(page, 'desk_view', 'drawer_face'), "the drawer is accessible in the close view").toBeVisible();
   await expect.poll(() => backShown(page), { timeout: CUE_MS, message: 'Back is offered in the view' }).toBe(true);
 }
 
@@ -577,7 +629,8 @@ test('mechanics: a reload inside a view resumes there and offers Back', async ({
   // The reload cleared the stage's ring: the resume's move is the page's first.
   await expect(leave(page)).toBeVisible({ timeout: LINE_MS });
   await moved(page, 'move:resume', live);
-  await expect(hotspot(page, 'study', 'drawer')).toBeHidden();
+  await expect(hotspot(page, 'study', 'to_hall')).toBeHidden();
+  await expect(hotspot(page, 'desk_view', 'drawer_face')).toBeVisible();
   await expect.poll(() => backShown(page), { timeout: CUE_MS, message: 'Back is offered in the resumed view' }).toBe(true);
   // Back leaves the view; the walked path is not saved, so the study offers no Back.
   await pressBack(page);

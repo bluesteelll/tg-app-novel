@@ -87,7 +87,7 @@
   "ch1.manor.l002": { "ru": "В подвал", "en": "To the cellar" },
   "ch1.manor.l003": { "ru": "Решётка в сад", "en": "Garden gate" },
   "ch1.manor.k001": { "ru": "Кованая решётка. В ней три пустых гнезда для медальонов.", "en": "A wrought-iron gate. It has three empty sockets for medallions." },
-  "ch1.manor.l004": { "ru": "Надпись под решёткой", "en": "Inscription below the gate" },
+  "ch1.manor.l004": { "ru": "Табличка справа от решётки", "en": "Plaque to the right of the gate" },
   "ch1.manor.t001": { "ru": "«Луна прежде солнца. Звезда — последней».", "en": "\"The moon before the sun. The star last.\"" },
   "ch1.manor.r002": { "ru": "Кабинет", "en": "Study" },
   "ch1.manor.l005": { "ru": "В зал", "en": "To the hall" },
@@ -102,6 +102,7 @@
   "ch1.manor.l012": { "ru": "Осмотреть стол", "en": "Look over the desk" },
   "ch1.manor.r004": { "ru": "Письменный стол", "en": "Writing desk" },
   "ch1.manor.l013": { "ru": "Код ящика: $code(drawer)", "en": "Drawer code: $code(drawer)" },
+  "ch1.manor.l014": { "ru": "Ящик стола", "en": "Desk drawer" },
   "ch1.brass_key.n001": { "ru": "Латунный ключ", "en": "Brass key" },
   "ch1.brass_key.d001": { "ru": "Гладкий от времени. Кольцо на головке стёрто до блеска.", "en": "Smooth with age. The ring at its head is worn bright." }
 }

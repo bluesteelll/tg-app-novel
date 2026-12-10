@@ -5,11 +5,14 @@
 // as a room's usage neighbours (GM4g carry 1). Explore-ui chunk code (the `rules-lazy` arch rule): rules/index.ts
 // builds the entry from these function declarations, as it does core's (the core.ts <-> view.ts imports are function
 // declarations only). Pure.
-import { own, worldIndex } from '../../explore/reduce.ts';
+import { hotspotKey, own, runOf, worldIndex } from '../../explore/reduce.ts';
 import type { WorldState } from '../../explore/state.ts';
-import type { RoomId } from '../../world/types.ts';
+import { PUZZLE_TYPES } from '../../puzzles/rules/index.ts';
+import type { PuzzleLocalId } from '../../story/staging.ts';
+import type { Hotspot, HotspotKey, PuzzleBody, RoomId, Section } from '../../world/types.ts';
 import type { FactAtom, KernelWorld } from '../contract.ts';
 import { arrive } from './core.ts';
+import { present } from './flags.ts';
 import type { KernelWriter } from './writer.ts';
 
 /** Back out of a view to its parent: the proof enumerates it, the controller's `back()` dispatches it. */
@@ -21,6 +24,56 @@ const LEAVE: readonly ViewAction[] = [{ kind: 'leave-view' }];
 export function viewParent(w: KernelWorld, room: RoomId): RoomId | null {
   const d = w.mods?.view;
   return d === undefined ? null : (own(d.of, room) ?? null);
+}
+
+type Inspection = { readonly key: HotspotKey; readonly puzzle: PuzzleLocalId };
+type InspectionWorld = Pick<KernelWorld, 'mods'> & { readonly puzzles: Readonly<Record<PuzzleLocalId, PuzzleBody>> };
+
+/** The same inspection target for authored-world checks, room CG budgets and play. Both ids are local to the section. */
+export function inspectionTarget(w: InspectionWorld, section: Section, room: RoomId, face: Hotspot): Inspection | null {
+  const views = w.mods?.view;
+  if (views?.inspect === undefined || face.kind !== 'object') {
+    return null;
+  }
+  const faces = own(views.inspect, room);
+  const target = faces && own(faces, face.id);
+  if (target === undefined || Object.hasOwn(w.mods.devices.device, room)) {
+    return null;
+  }
+  const local = hotspotKey(room, face.id);
+  // The decoder keeps a module-owned set outside the kernel effect list, at its original source index.
+  const hasEffects = face.then.length > 0 || Object.hasOwn(w.mods.flags.sets, `then:${local}#0`);
+  if (face.lock !== null || face.look !== null || hasEffects || (own(w.mods.use.uses, local)?.length ?? 0) > 0) {
+    return null;
+  }
+  const parent = own(views.of, room);
+  if (parent === undefined || parent === room) {
+    return null;
+  }
+  const parentFaces = own(views.inspect, parent);
+  if (parentFaces && Object.hasOwn(parentFaces, target)) {
+    return null;
+  }
+  const object = own(section.rooms, parent)?.hotspots.find((h) => h.id === target);
+  const lock = object?.kind === 'object' ? object.lock : null;
+  if (lock === null || lock.slots.length > 0 || lock.puzzle === null) {
+    return null;
+  }
+  const puzzle = own(w.puzzles, lock.puzzle);
+  if (puzzle?.maxAttempts !== null || !PUZZLE_TYPES.some((t) => t.type === puzzle.type && t.presentation === 'overlay')) {
+    return null;
+  }
+  return { key: hotspotKey(parent, target), puzzle: lock.puzzle };
+}
+
+/** A closed parent lock with an available run can be inspected without moving out of the close view. */
+export function activeInspection(w: KernelWorld, s: WorldState, face: Hotspot): Inspection | null {
+  if (!w.mods?.view?.inspect || s.room === null || s.section === null) {
+    return null;
+  }
+  const section = own(w.sections, s.section);
+  const target = section && inspectionTarget(w, section, s.room, face);
+  return target && present(w, s, target.key) && !s.open.includes(target.key) && runOf(s, target.puzzle).outcome === null ? target : null;
 }
 
 /** The kind of a move from -> to: 'zoom-in' (to is a view of from), 'zoom-out' (from is a view of to), else 'walk'. */

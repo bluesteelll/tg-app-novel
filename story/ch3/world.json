@@ -399,10 +399,10 @@
               "id": "leave",
               "kind": "exit",
               "rect": [
-                420,
-                200,
-                240,
-                240
+                825,
+                925,
+                175,
+                230
               ],
               "label": {
                 "id": "ch3.beacon.1dkt",
@@ -418,10 +418,10 @@
               "id": "fuse",
               "kind": "take",
               "rect": [
-                120,
-                620,
-                220,
-                220
+                608,
+                688,
+                175,
+                175
               ],
               "label": {
                 "id": "ch3.beacon.sxqf",
@@ -436,17 +436,17 @@
               "id": "fuse_box",
               "kind": "object",
               "rect": [
-                700,
-                600,
-                280,
-                280
+                802,
+                658,
+                185,
+                223
               ],
               "label": {
                 "id": "ch3.beacon.339t",
                 "ru": "Щиток лампы"
               },
               "look": null,
-              "prop": null,
+              "prop": "fuse_box",
               "lock": {
                 "slots": [
                   {
@@ -467,17 +467,17 @@
               "id": "chart",
               "kind": "object",
               "rect": [
-                400,
-                980,
-                300,
-                300
+                580,
+                926,
+                218,
+                191
               ],
               "label": {
                 "id": "ch3.beacon.ufse",
                 "ru": "Таблица сигналов"
               },
               "look": null,
-              "prop": null,
+              "prop": "signal_chart",
               "lock": {
                 "slots": [],
                 "puzzle": "chart",
@@ -494,10 +494,10 @@
               "id": "to_lamp",
               "kind": "exit",
               "rect": [
-                120,
-                1400,
-                260,
-                300
+                306,
+                605,
+                190,
+                258
               ],
               "label": {
                 "id": "ch3.beacon.4rsx",
@@ -513,10 +513,10 @@
               "id": "to_gallery",
               "kind": "exit",
               "rect": [
-                700,
-                1400,
-                260,
-                300
+                125,
+                963,
+                175,
+                270
               ],
               "label": {
                 "id": "ch3.beacon.td2i",
@@ -542,10 +542,10 @@
               "id": "to_tower",
               "kind": "exit",
               "rect": [
-                120,
-                1400,
-                260,
-                300
+                300,
+                1260,
+                285,
+                240
               ],
               "label": {
                 "id": "ch3.beacon.aapt",
@@ -561,10 +561,10 @@
               "id": "to_cabinet",
               "kind": "exit",
               "rect": [
-                400,
-                700,
-                260,
-                260
+                745,
+                688,
+                255,
+                255
               ],
               "label": {
                 "id": "ch3.beacon.krur",
@@ -580,10 +580,10 @@
               "id": "to_radio",
               "kind": "exit",
               "rect": [
-                720,
-                700,
-                260,
-                260
+                80,
+                914,
+                250,
+                184
               ],
               "label": {
                 "id": "ch3.beacon.ruli",
@@ -599,10 +599,10 @@
               "id": "log",
               "kind": "take",
               "rect": [
-                400,
-                1100,
-                280,
-                200
+                825,
+                1180,
+                175,
+                185
               ],
               "label": {
                 "id": "ch3.beacon.bg5d",
@@ -612,6 +612,41 @@
                 "doc": "log"
               },
               "prop": "note"
+            }
+          ],
+          "decor": [
+            {
+              "id": "tower_hatch",
+              "prop": "floor_hatch",
+              "rect": [
+                300,
+                1260,
+                285,
+                240
+              ],
+              "z": 0
+            },
+            {
+              "id": "lever_station",
+              "prop": "lever_cabinet",
+              "rect": [
+                745,
+                688,
+                255,
+                255
+              ],
+              "z": 0
+            },
+            {
+              "id": "radio_station",
+              "prop": "radio_console",
+              "rect": [
+                80,
+                914,
+                250,
+                184
+              ],
+              "z": 0
             }
           ]
         },
@@ -675,6 +710,17 @@
           },
           "device": "cabinet",
           "decor": [
+            {
+              "id": "housing",
+              "prop": "lever_housing",
+              "rect": [
+                80,
+                810,
+                920,
+                450
+              ],
+              "z": 0
+            },
             {
               "id": "lever_0",
               "prop": "lever_down",
@@ -850,6 +896,17 @@
           "device": "dial",
           "decor": [
             {
+              "id": "housing",
+              "prop": "radio_housing",
+              "rect": [
+                80,
+                810,
+                920,
+                450
+              ],
+              "z": 0
+            },
+            {
               "id": "knob_0",
               "prop": "dial_mark",
               "rect": [
@@ -896,9 +953,9 @@
               "id": "to_tower",
               "kind": "exit",
               "rect": [
-                120,
-                1400,
-                260,
+                150,
+                900,
+                175,
                 300
               ],
               "label": {
@@ -915,10 +972,10 @@
               "id": "to_fog",
               "kind": "exit",
               "rect": [
-                400,
-                700,
-                260,
-                260
+                425,
+                667,
+                556,
+                242
               ],
               "label": {
                 "id": "ch3.beacon.9gsl",
@@ -934,10 +991,10 @@
               "id": "to_shrine",
               "kind": "exit",
               "rect": [
-                720,
-                700,
-                260,
-                260
+                421,
+                1168,
+                559,
+                218
               ],
               "label": {
                 "id": "ch3.beacon.85ya",
@@ -953,10 +1010,10 @@
               "id": "song",
               "kind": "take",
               "rect": [
-                400,
-                1100,
-                280,
-                200
+                284,
+                1395,
+                175,
+                175
               ],
               "label": {
                 "id": "ch3.beacon.km1w",
@@ -966,6 +1023,107 @@
                 "doc": "song"
               },
               "prop": "note"
+            }
+          ],
+          "decor": [
+            {
+              "id": "shrine_rack",
+              "prop": "bell_bracket",
+              "rect": [
+                411,
+                1120,
+                583,
+                268
+              ],
+              "z": 0
+            },
+            {
+              "id": "fog_entry_bell_0",
+              "prop": "bell_lit",
+              "rect": [
+                438,
+                680,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "shrine_entry_bell_0",
+              "prop": "bell",
+              "rect": [
+                438,
+                1185,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "fog_entry_bell_1",
+              "prop": "bell_lit",
+              "rect": [
+                575,
+                680,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "shrine_entry_bell_1",
+              "prop": "bell",
+              "rect": [
+                575,
+                1185,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "fog_entry_bell_2",
+              "prop": "bell_lit",
+              "rect": [
+                712,
+                680,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "shrine_entry_bell_2",
+              "prop": "bell",
+              "rect": [
+                712,
+                1185,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "fog_entry_bell_3",
+              "prop": "bell_lit",
+              "rect": [
+                849,
+                680,
+                125,
+                155
+              ],
+              "z": 0
+            },
+            {
+              "id": "shrine_entry_bell_3",
+              "prop": "bell",
+              "rect": [
+                849,
+                1185,
+                125,
+                155
+              ],
+              "z": 0
             }
           ]
         },
@@ -1033,6 +1191,17 @@
           },
           "device": "fog_bells",
           "decor": [
+            {
+              "id": "housing",
+              "prop": "bell_bracket",
+              "rect": [
+                80,
+                810,
+                875,
+                440
+              ],
+              "z": 0
+            },
             {
               "id": "bell_0",
               "prop": "bell_lit",
@@ -1191,6 +1360,17 @@
           },
           "device": "shrine_bells",
           "decor": [
+            {
+              "id": "housing",
+              "prop": "bell_bracket",
+              "rect": [
+                80,
+                810,
+                920,
+                435
+              ],
+              "z": 0
+            },
             {
               "id": "bell_0",
               "prop": "bell",

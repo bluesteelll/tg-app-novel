@@ -10,7 +10,7 @@ import type { AnchorKey, PropView, SectionAction } from '../mechanics/contract.t
 import { reduce } from '../mechanics/rules/core.ts';
 import { present as shown } from '../mechanics/rules/flags.ts';
 import { admitEvent, admitSection } from '../mechanics/rules/search.ts';
-import { nearRooms, viewParent } from '../mechanics/rules/view.ts';
+import { activeInspection, nearRooms, viewParent } from '../mechanics/rules/view.ts';
 import { roomImages, visualsOf } from '../mechanics/rules/visual.ts';
 import type { SceneController } from '../scene/controller.ts';
 import type { AssetManifest } from '../story/catalog.ts';
@@ -178,7 +178,7 @@ export function createExploreController(deps: ExploreControllerDeps): ExploreCon
         label: text(h.label),
         css: minTarget(toStage(h.rect, c), MIN_TARGET_PX),
         done: current.examined.includes(key),
-        locked: lockOf(h) !== null && !current.open.includes(key),
+        locked: (lockOf(h) !== null && !current.open.includes(key)) || activeInspection(world, current, h) !== null,
       });
     }
     return out;

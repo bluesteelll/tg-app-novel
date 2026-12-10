@@ -624,8 +624,8 @@ export async function take(page: Page, room: string, id: string, ch: string = 'c
 }
 
 /** The code lock: each dial stepped up to its digit, then Try; the frame closes once solved. */
-export async function solveCode(page: Page, puzzle: string, code: readonly number[]): Promise<void> {
-  const frame = puzzleFrame(page, puzzle);
+export async function solveCode(page: Page, puzzle: string, code: readonly number[], chapter = 'ch1'): Promise<void> {
+  const frame = puzzleFrame(page, puzzle, chapter);
   await expect(frame).toBeVisible({ timeout: STEP_MS });
   for (const [i, want] of code.entries()) {
     const dial = frame.locator('.dial').nth(i);

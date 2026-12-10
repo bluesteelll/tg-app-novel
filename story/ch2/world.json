@@ -25,6 +25,23 @@
       ]
     }
   },
-  "sections": {},
+  "sections": {
+    "archive_inspection": {
+      "start": "archive_inspection",
+      "bgm": "mystery",
+      "rooms": {
+        "archive_inspection": {
+          "bg": "archive_inspection",
+          "title": { "id": "ch2.archive_inspection.r001", "ru": "Архив под часовней" },
+          "onEnter": [],
+          "hotspots": [
+            { "id": "cabinet", "kind": "exit", "rect": [ 205, 481, 674, 1090 ],
+              "label": { "id": "ch2.archive_inspection.l001", "ru": "Осмотреть шкаф" },
+              "to": { "story": "inspect_cabinet" }, "lock": null, "sfx": null }
+          ]
+        }
+      }
+    }
+  },
   "inherits": [ { "id": "brass_key", "required": true } ]
 }

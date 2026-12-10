@@ -107,7 +107,7 @@ const code = (closeup: string | null, maxAttempts: number | null): Json => ({
 });
 
 /** hall (an exit to study, a medal with its prop, a key, a box locked by the medal and the gate puzzle); study runs an event. */
-function manorWorld(): WorldPublic {
+function manorWorld(extraHall: Json[] = []): WorldPublic {
   const raw = {
     format: 1,
     items: { medal: { name: txt('Медаль'), desc: txt('d'), glyph: 'sun' }, key: { name: txt('Ключ'), desc: txt('d'), glyph: 'key' } },
@@ -118,7 +118,7 @@ function manorWorld(): WorldPublic {
         start: 'hall',
         bgm: null,
         rooms: {
-          hall: { bg: 'hall', title: txt('Hall'), onEnter: [], hotspots: [exit('to_study', 'study'), take('medal', 'medal', 'medal'), take('key', 'key', null), box('box', lockOf(['medal'], 'gate'))] },
+          hall: { bg: 'hall', title: txt('Hall'), onEnter: [], hotspots: [exit('to_study', 'study'), take('medal', 'medal', 'medal'), take('key', 'key', null), box('box', lockOf(['medal'], 'gate')), ...extraHall] },
           study: { bg: 'study', title: txt('Study'), onEnter: [{ story: 'study_event' }], hotspots: [exit('to_hall', 'hall'), look('desk')] },
         },
       },
@@ -604,6 +604,43 @@ test('yields: puzzle end clears the close-up', async () => {
   await settle();
   expect(r.stage().cg).toBeNull();
   expect(r.log.filter((l) => l.startsWith('apply:cg'))).toEqual(['apply:cg|', 'apply:cg|']);
+  r.yields.dispose();
+});
+
+test('yields: leaving a room for a linear puzzle preserves attempts, hints and the solved continuation', async () => {
+  const world = manorWorld([{ id: 'out', kind: 'exit', rect: RECT, label: txt('out'), to: { story: 'start' }, lock: null, sfx: null }]);
+  const r = rig({
+    world,
+    attempts: [
+      { ok: true, value: { correct: false, solved: false, attemptsLeft: 1, spent: false } },
+      { ok: true, value: { correct: true, solved: true, attemptsLeft: 1, spent: false } },
+    ],
+    status: { puzzleId: 'ch1.drawer', solved: false, hints: [{ tier: 1, unlocked: false, text: null }], valueRun: null },
+    hints: {
+      balance: () => 1,
+      tierCost: () => 1,
+      use: async () => ({ ok: true, value: { text: 'hint', balance: 0 } }),
+      getMore: () => {},
+    },
+  });
+  await inHall(r);
+  r.yields.layer.ontap(key('hall.out'));
+  await settle();
+  expect(r.yields.world().section).toBeNull();
+  expect(r.entered.at(-1)?.knot).toBe('start');
+  await r.yields.onYield({ kind: 'puzzle', puzzle: DRAWER, then: AFTER });
+  r.yields.host.ontry();
+  await settle();
+  expect(r.yields.world().puzzles[DRAWER]?.attempts).toBe(1);
+  r.yields.host.onhint();
+  await settle();
+  r.yields.host.onusehint(1);
+  await settle();
+  expect(r.yields.world().puzzles[DRAWER]?.hintsOpened).toBe(1);
+  r.yields.host.ontry();
+  await settle();
+  expect(r.yields.world().puzzles[DRAWER]).toEqual({ outcome: 'solved', attempts: 1, hintsOpened: 1 });
+  expect(r.entered.at(-1)).toEqual({ knot: AFTER, projection: expect.objectContaining({ pz_drawer: 1, pz_drawer_hints: 1 }) });
   r.yields.dispose();
 });
 

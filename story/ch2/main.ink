@@ -29,10 +29,15 @@ VAR pz_cabinet = 0
     stranger: Дед просил. А ещё… я хотел найти тебя. #id:ch2.archive_cabinet.c011
 - В углу стоял шкаф. У него три диска и пыльная табличка. #id:ch2.archive_cabinet.c001
 На табличке: «Открою в наш день». #id:ch2.archive_cabinet.c012
+# explore: archive_inspection
+-> DONE
+
+=== inspect_cabinet ===
 # puzzle: cabinet then=archive_after
 -> DONE
 
 === archive_after ===
+# scene: archive
 { pz_cabinet == 1:
     Диски щёлкнули. Дверца шкафа подалась. #id:ch2.archive_after.a001
 - else:

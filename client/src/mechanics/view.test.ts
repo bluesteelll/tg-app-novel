@@ -19,7 +19,7 @@ import type { ExploreEffect, Step } from '../explore/reduce.ts';
 import { EMPTY_WORLD_STATE } from '../explore/state.ts';
 import type { WorldState } from '../explore/state.ts';
 import type { AssetCatalog } from '../story/catalog.ts';
-import type { ChapterId, KnotName, SectionId } from '../story/staging.ts';
+import type { ChapterId, KnotName, PuzzleLocalId, SectionId } from '../story/staging.ts';
 import { decodeWorldPublic, decodeWorldSource, toPublic } from '../world/decode.ts';
 import type { WorldIssue } from '../world/decode.ts';
 import type { HotspotKey, ItemId, RoomId, WorldSource } from '../world/types.ts';
@@ -173,6 +173,95 @@ test('view: decode and encode round-trip', () => {
 
 // ---------------------------------------------------------------------------------------------------------------
 // The rules half
+
+function drawerWorld(face: Json = object('face'), target: Json = {}, puzzle: Json = {}, desk: Json = {}): WorldSource {
+  const drawer = object('drawer', { lock: { ...lock([]), puzzle: 'code' }, then: [{ give: 'medal' }], ...target });
+  return source(rawWorld({
+    s: ['study', {
+      study: room([drawer, exit('zoom', 'desk'), exit('out', { story: 'end' })]),
+      desk: room([face], { view: { of: 'study', inspect: { face: 'drawer' } }, ...desk }),
+    }],
+  }, ['medal'], {
+    code: { type: 'code', params: { dials: 4 }, solution: [1, 1, 1, 1], title: txt(), prompt: txt(), closeup: 'drawer', maxAttempts: null, giveUp: false, hints: [], ...puzzle },
+  }));
+}
+
+test('view: a close-view drawer opens and settles the parent lock once', () => {
+  const src = drawerWorld();
+  expect(lint(src)).toEqual([]);
+  const pub = toPublic(src);
+  expect(pub.sections[S]?.rooms[rm('desk')]).toHaveProperty('view', { of: 'study', inspect: { face: 'drawer' } });
+  const decoded = decodeWorldPublic({ ...pub, version: '0123456789abcdef' });
+  if (!decoded.ok) {
+    throw new Error(JSON.stringify(decoded.error));
+  }
+  const w = decoded.value;
+  const start = at('desk');
+  const puzzle = 'code' as PuzzleLocalId;
+  const face = tap('desk.face');
+  const opening = reduce(w, start, face);
+  expect(opening.state).toBe(start);
+  expect(opening.effects).toEqual([{ kind: 'puzzle', puzzle, hotspot: 'study.drawer' }]);
+  expect(reduce(w, start, tap('study.drawer')).effects).toEqual([]);
+  const edges = successors(w, start);
+  const closed = edges.find((e) => e.step.kind === 'closed');
+  if (!closed) {
+    throw new Error('expected a close-drawer successor');
+  }
+  expect(closed.state).toBe(start);
+  expect(reduce(w, closed.state, face).effects).toEqual(opening.effects);
+  const solved = reduce(w, start, { kind: 'puzzle-ended', puzzle, outcome: 'solved' });
+  expect(edges.find((e) => e.step.kind === 'puzzle-ended')?.state).toEqual(solved.state);
+  expect([solved.state.room, solved.state.open, solved.state.held, solved.state.fired]).toEqual(['desk', ['study.drawer'], ['medal'], ['then:study.drawer']]);
+  expect(reduce(w, solved.state, { kind: 'puzzle-ended', puzzle, outcome: 'solved' }).state).toBe(solved.state);
+  const back = reduce(w, solved.state, LEAVE);
+  expect(back.state.room).toBe('study');
+  for (const [s, a] of [[solved.state, face], [back.state, tap('study.drawer')]] as const) {
+    const r = reduce(w, s, a);
+    expect(r.state).toBe(s);
+    expect(r.effects.map((e) => e.kind)).toEqual(['cue']);
+  }
+});
+
+test('view: an inspection respects both hotspots’ presence and a terminal parent run', () => {
+  const hidden = { when: { held: 'medal' } };
+  for (const src of [drawerWorld(object('face', hidden)), drawerWorld(object('face'), hidden)]) {
+    const w = kernel(src);
+    expect(reduce(w, at('desk'), tap('desk.face')).effects.some((e) => e.kind === 'puzzle' || e.kind === 'lock')).toBe(false);
+    expect(reduce(w, at('desk', { held: ['medal' as ItemId] }), tap('desk.face')).effects[0]?.kind).toBe('puzzle');
+  }
+  const w = kernel(drawerWorld());
+  const failed = reduce(w, at('desk'), { kind: 'puzzle-ended', puzzle: 'code' as PuzzleLocalId, outcome: 'failed' }).state;
+  expect(reduce(w, failed, tap('desk.face')).effects.map((e) => e.kind)).toEqual(['cue']);
+});
+
+test('view: inspection only links a neutral face to a direct parent overlay lock', () => {
+  const path = 'sections.s.rooms.desk.view.inspect.face';
+  for (const src of [
+    drawerWorld(object('missing')),
+    drawerWorld(object('face', { look: txt() })),
+    drawerWorld(object('face', { then: [{ give: 'medal' }] })),
+    drawerWorld(object('face', { then: [{ set: 'latched' }] })),
+    drawerWorld(object('face', { lock: lock(['medal']) })),
+    drawerWorld(object('face'), { id: 'other' }),
+    drawerWorld(object('face'), { lock: { ...lock(['medal']), puzzle: 'code' } }),
+    drawerWorld(object('face'), { lock: { ...lock([]), puzzle: 'absent' } }),
+    drawerWorld(object('face'), {}, { maxAttempts: 2 }),
+    drawerWorld(object('face'), {}, {
+      type: 'sequence',
+      params: { parts: 4, order: [0, 2, 1, 3], rects: [RECT, RECT, RECT, RECT], replay: RECT },
+      solution: [0, 2, 1, 3],
+    }),
+    drawerWorld(object('face'), {}, {}, { device: 'face' }),
+    drawerWorld(object('face'), {}, {}, { view: { of: 'elsewhere', inspect: { face: 'drawer' } } }),
+  ]) {
+    expect(lint(src)).toContainEqual(['world/view-inspect', path, 'E']);
+  }
+  for (const inspect of [null, [], { 'desk.face': 'drawer' }, { face: 'study.drawer' }]) {
+    const raw = rawWorld({ s: ['study', { study: room([]), desk: room([], { view: { of: 'study', inspect } }) }] });
+    expect(decodeWorldSource(raw).ok).toBe(false);
+  }
+});
 
 test('view: an exit into a view emits a zoom-in move', () => {
   const w = deskWorld();

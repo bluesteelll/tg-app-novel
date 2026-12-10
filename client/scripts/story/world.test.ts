@@ -1060,6 +1060,7 @@ test('story: module and type lint codes are unique and none is a DSL code', () =
     'world/view-section E',
     'world/view-entry E',
     'world/view-exits E',
+    'world/view-inspect E',
     'world/recipe-unknown-ref E',
     'world/recipe-scope E',
     'world/flag-unknown-ref E',

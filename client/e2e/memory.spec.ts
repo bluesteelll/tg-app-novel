@@ -715,6 +715,16 @@ test.describe(() => {
     expect(denied.status(), `GET ${halfUrl} without the entitlement`).toBe(403);
     const deniedSheet = await request.get(sheetHalfUrl, { headers: { Authorization: `Bearer ${await devToken(request, 7010)}` } });
     expect(deniedSheet.status(), `GET ${sheetHalfUrl} without the entitlement`).toBe(403);
+    const inspection = ch2Image('bg/archive_inspection' as AssetId);
+    const headers = { Authorization: `Bearer ${await devToken(request, 7010)}` };
+    expect((await request.get('/api/chapters/ch2', { headers })).status(), 'private archive world').toBe(403);
+    for (const tier of [inspection, inspection.half]) {
+      if (tier === undefined) throw new Error('archive inspection is missing its half tier');
+      for (const url of [tier.avif.url, tier.webp.url]) {
+        expect(url).toMatch(/^\/api\/assets\//);
+        expect((await request.get(url, { headers })).status(), `gated cabinet painting ${url}`).toBe(403);
+      }
+    }
   });
 });
 

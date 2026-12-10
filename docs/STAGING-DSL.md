@@ -726,6 +726,13 @@ fixed:
     usage decoder refuses a neighbour room listed twice or naming the room itself (`client/scripts/story/emit.ts:609-622`).
     For a view the note is exact: its Back target is always its parent, which it lists first; a leaf view (no child
     view) reads `preloads 1 of 1`. Every view gets its own row.
+
+    A close view can expose a parent's puzzle through `"view": { "of": "study", "inspect": { "drawer_face": "drawer" } }`.
+    Both ids name hotspots. The local object supplies the touch area, label and optional state art. Leave its lock,
+    look, item-use rules and effects empty. The direct parent's object owns a zero-slot overlay puzzle with unlimited
+    attempts. An inspection view has no in-room device. Tapping the face opens the available parent puzzle in place.
+    The view lint reports an invalid mapping as `world/view-inspect` (E).
+    Its close-up counts in the child's room budget. Both views share the parent's run, opened key and rewards.
   - **`first-load <ch>`** (the head of each story). The download before the first line of a fresh start: the JS, CSS,
     html and TWA script, the chapter catalog and the covers, the chapter's story, meta and manifest, its public world
     (a chapter with a world) and its en table (GM4g: the files the first line awaits for an en-UI player), and its first
