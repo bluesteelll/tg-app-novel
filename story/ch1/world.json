@@ -97,7 +97,7 @@
                 "onFail": [ { "story": "manor_gate_forced" }, { "unlock": "hall.gate" } ]
               } },
             { "id": "inscription", "kind": "look", "rect": [ 762, 895, 150, 155 ],
-              "label": { "id": "ch1.manor.l004", "ru": "Надпись под решёткой" },
+              "label": { "id": "ch1.manor.l004", "ru": "Табличка справа от решётки" },
               "look": { "id": "ch1.manor.t001", "ru": "«Луна прежде солнца. Звезда — последней»." },
               "then": [] }
           ]
