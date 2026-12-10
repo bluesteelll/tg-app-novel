@@ -364,7 +364,7 @@ function installMockBackButton(win: Window, press: () => void): (visible: boolea
 }
 
 /** Puts the transport behind the bootstrap's proxy, answers what TWA queued at load, and exposes `window.__tgMock`. */
-export function installMockTransport(): MockControls {
+export function installMockTransport(showBrowserChrome = false): MockControls {
   const win = window as MockWindow;
   if (win.__tgMock !== undefined) {
     return win.__tgMock;
@@ -391,7 +391,7 @@ export function installMockTransport(): MockControls {
       render: () => domSheetRender(win.document),
     },
   });
-  if (win.document !== undefined) {
+  if (showBrowserChrome) {
     showBack = installMockBackButton(win, transport.controls.pressBack);
   }
   const queued = win.__tgMockQueue ?? [];

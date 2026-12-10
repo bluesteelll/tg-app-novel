@@ -37,7 +37,7 @@
     }
   },
   "cg": {
-    "letter": { "placeholder": { "hue": 40 } },
+    "letter": { "src": "cg/letter.png" },
     "reveal": { "placeholder": { "hue": 330 } },
     "drawer": { "placeholder": { "hue": 70 } },
     "cabinet": { "placeholder": { "hue": 25 } }
@@ -67,7 +67,7 @@
     "hearth_fire": { "loop": { "placeholder": { "hue": 25, "frames": 4 }, "fps": 6 } }
   },
   "cover": {
-    "manor": { "placeholder": { "hue": 35 } },
-    "tide": { "placeholder": { "hue": 200 } }
+    "manor": { "src": "cover/manor.png" },
+    "tide": { "src": "cover/tide.png" }
   }
 }

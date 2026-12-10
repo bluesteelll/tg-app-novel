@@ -9,7 +9,8 @@ async function boot(): Promise<void> {
   if (__TG_MOCK__) {
     // Dev server and `--mode e2e` only: production defines __TG_MOCK__ false and drops the branch with its chunk.
     const { installMockTransport } = await import('./telegram/dev/mock-transport.ts');
-    installMockTransport();
+    // The local browser needs controls that native Telegram and its test harness provide outside the page.
+    installMockTransport(import.meta.env.DEV);
   }
   const tg = getTelegram();
   applyInsetVars(document.documentElement.style);
