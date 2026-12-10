@@ -37,6 +37,8 @@
   "ch2.archive_ashes.h007": { "ru": "Наверное, так и должно было кончиться. Как у них.", "en": "Maybe it was always going to end like this. Like it did for them." },
   "ch2.archive_ashes.h008": { "ru": "Ты сдержала обещание. Спасибо тебе за это.", "en": "You kept your promise. Thank you for that." },
   "ch2.archive_ashes.h009": { "ru": "Он ушёл по дороге навстречу рассвету. Их правду я так и не узнала.", "en": "He walked away down the road toward the dawn. I never learned their truth." },
+  "ch2.archive_inspection.r001": { "ru": "Архив под часовней", "en": "Archive beneath the chapel" },
+  "ch2.archive_inspection.l001": { "ru": "Осмотреть шкаф", "en": "Inspect the cabinet" },
   "ch2.cabinet.t001": { "ru": "Шкаф в архиве", "en": "Archive cabinet" },
   "ch2.cabinet.p001": { "ru": "Три медных диска. Табличка: «Открою в наш день».", "en": "Three brass dials. The label reads: \"I will open on our day.\"" },
   "ch2.cabinet.h001": { "ru": "«Наш день» — так они называли одну дату. Она была на фотографии.", "en": "\"Our day\" was what they called one date. It was on the photograph." },

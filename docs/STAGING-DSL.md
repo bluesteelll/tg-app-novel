@@ -726,6 +726,12 @@ fixed:
     usage decoder refuses a neighbour room listed twice or naming the room itself (`client/scripts/story/emit.ts:609-622`).
     For a view the note is exact: its Back target is always its parent, which it lists first; a leaf view (no child
     view) reads `preloads 1 of 1`. Every view gets its own row.
+
+    A close view can expose a parent's puzzle through `"view": { "of": "study", "inspect": { "drawer_face": "drawer" } }`.
+    Both ids name hotspots. The local object supplies the touch area, label and optional state art. Leave its lock,
+    look, item-use rules and effects empty. The direct parent's object owns a zero-slot overlay puzzle with unlimited
+    attempts. An inspection view has no in-room device. Tapping the face opens the available parent puzzle in place.
+    Its close-up counts in the child's room budget. Both views share the parent's run, opened key and rewards.
   - **`first-load <ch>`** (the head of each story). The download before the first line of a fresh start: the JS, CSS,
     html and TWA script, the chapter catalog and the covers, the chapter's story, meta and manifest, its public world
     (a chapter with a world) and its en table (GM4g: the files the first line awaits for an en-UI player), and its first
@@ -943,6 +949,7 @@ check (the second table below).
 | `world/unknown-asset` | E | room `bg`, `prop`, `closeup` (cg), section `bgm`, exit `sfx` not in the catalog |
 | `world/unknown-ref` | E | an item, doc, puzzle, room or hotspot key referenced but not defined; an effect knot not in the chapter |
 | `world/one-way-exit` | E | a room→room exit without a reverse exit; an exit into a view (a room with `view`, AUTHORING "Hotspot kinds") needs none, at any depth (as merged, GM4u `aac7a97`; RULINGS 286, 296) |
+| `world/view-inspect` | E | a local inspection face or its direct parent's puzzle object fails the close-view rules in §8 |
 | `world/hotspot-frame` | E | a rect outside the safe frame `x 80–1000, y 160–1760` |
 | `world/hotspot-small` / `world/hotspot-overlap` | W | a rect under 150×150 source px (44 CSS px at a 0.296 scale, 320×568); overlapping rects |
 | `world/props-per-room` | E | more than 8 props in a room |

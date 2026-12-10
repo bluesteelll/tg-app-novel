@@ -292,7 +292,7 @@
   .bar {
     position: absolute;
     z-index: 1;
-    top: calc(var(--app-inset-top, 0px) + 8px);
+    top: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) + 8px);
     right: 0;
     left: 0;
     display: flex;

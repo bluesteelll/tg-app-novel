@@ -291,8 +291,11 @@ test('explore view: hotspot buttons have labels', async () => {
       [view.css.x, view.css.y, view.css.w, view.css.h].forEach((n, i) => {
         expect(Number.parseFloat(placed[i] ?? ''), `${view.label} ${i}`).toBeCloseTo(n, 5);
       });
-      // Exits carry the arrow glyph, so they are not told by colour alone; the other kinds carry none.
-      expect(button.querySelectorAll('svg.exit-glyph').length, view.label).toBe(view.kind === 'exit' ? 1 : 0);
+      // The room art supplies the visible landmark. The empty native button supplies its name and focus.
+      expect(button.childElementCount, view.label).toBe(0);
+      expect(button.textContent?.trim(), view.label).toBe('');
+      button.focus();
+      expect(document.activeElement, view.label).toBe(button);
       await fireEvent.click(button);
     }
     expect(ontap.mock.calls, lang).toEqual(spots(lang).map((v) => [v.key]));
@@ -302,6 +305,7 @@ test('explore view: hotspot buttons have labels', async () => {
   }
   // happy-dom computes no layout or cascade: the rules are read from the source (as puzzle-types.svelte.test.ts does).
   const hotspot = declarationsFor(exploreViewSource, 'hotspot');
+  expect([hotspot.get('background'), hotspot.get('cursor')]).toEqual(['transparent', 'pointer']);
   expect([hotspot.get('touch-action'), hotspot.get('-webkit-user-select'), hotspot.get('user-select')]).toEqual(['manipulation', 'none', 'none']);
   const layer = declarationsFor(exploreViewSource, 'layer');
   expect([layer.get('position'), layer.get('inset')]).toEqual(['absolute', '0']);
@@ -913,25 +917,23 @@ const spot = (key: string, kind: HotspotView['kind'], label: string, css: Box = 
 
 test('explore: a hotspot is a hit area exactly while it paints nothing', () => {
   // §8.5 "Hit areas" (round 11): a hotspot that paints nothing carries `data-cue-hit`, so its element-site motion plays
-  // on a painted ghost; an exit draws its glyph and a revealed hotspot its outline, so neither does. The bare-art
-  // catcher paints nothing, revealed or not.
+  // on a painted ghost. Revealing outlines the hotspots while the bare-art catcher stays transparent.
   const props = layerProps({ hotspots: [spot('hall.to_study', 'exit', 'study door'), spot('hall.medal', 'take', 'medal')] });
   const { container, getByRole } = render(ExploreView, props);
   const hits = (): boolean[] => [
     container.querySelector('.room > .bare')?.hasAttribute('data-cue-hit') ?? false,
     ...['study door', 'medal'].map((name) => getByRole('button', { name }).hasAttribute('data-cue-hit')),
   ];
-  expect(hits()).toEqual([true, false, true]);
+  expect(hits()).toEqual([true, true, true]);
   props.view.reveal = true;
   flushSync();
   expect(hits()).toEqual([true, false, false]);
   props.view.reveal = false;
   flushSync();
-  expect(hits()).toEqual([true, false, true]);
+  expect(hits()).toEqual([true, true, true]);
 });
 
-test('explore: an exit tap presses its glyph', async () => {
-  // The exit paints its glyph, so its `press` scales the button with what it paints: on the button, no ghost.
+test('explore: an exit tap presses a hit ghost until its outline is revealed', async () => {
   stageRig();
   const s = mounted();
   const props = layerProps({ hotspots: [spot('hall.to_study', 'exit', 'study door')] });
@@ -943,7 +945,18 @@ test('explore: an exit tap presses its glyph', async () => {
   records = [];
   await fireEvent.click(exit);
   await settle();
-  expect(s.played()).toEqual(['ui:hotspot']);
+  const ghost = must(s.layer.querySelector('.cue-ghost.cue-hit'), 'the hidden exit press');
+  expect(motionsOf('press').map((r) => r.el)).toEqual([ghost]);
+  expect(boxOfGhost(ghost)).toEqual(HOTSPOT);
+  vi.advanceTimersByTime(480);
+  expect(s.layer.querySelectorAll('.cue-ghost')).toHaveLength(0);
+
+  props.view.reveal = true;
+  await settle();
+  records = [];
+  await fireEvent.click(exit);
+  await settle();
+  expect(s.played()).toEqual(['ui:hotspot', 'ui:hotspot']);
   expect(motionsOf('press').map((r) => r.el)).toEqual([exit]);
   expect(s.layer.querySelectorAll('.cue-ghost')).toHaveLength(0);
   expect(s.fallbacks()).toBe(0);

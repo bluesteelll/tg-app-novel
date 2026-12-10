@@ -7,6 +7,8 @@
 // every room. A view carries no text and enters no knot, so the module has no text or story walker. Build only and
 // pure, no node:*: world.ts imports the registry and scan-dist.ts imports world.ts. Its imports from index.ts and
 // lint.ts are `import type`; it never imports world.ts (index.ts's header).
+import { own } from '../../../src/explore/reduce.ts';
+import { inspectionTarget } from '../../../src/mechanics/rules/view.ts';
 import type { SectionId } from '../../../src/story/staging.ts';
 import type { RoomId } from '../../../src/world/types.ts';
 import type { Finding, Severity } from '../lint.ts';
@@ -18,6 +20,7 @@ export const VIEW_CODES = {
   'world/view-section': 'E',
   'world/view-entry': 'E',
   'world/view-exits': 'E',
+  'world/view-inspect': 'E',
 } as const satisfies Readonly<Record<string, Severity>>;
 type ViewCode = keyof typeof VIEW_CODES;
 
@@ -54,6 +57,14 @@ export function viewFindings(input: WorldLintInput): Finding[] {
       const room = rid as RoomId; // a key of a decoded section's rooms
       const base = `sections.${sid}.rooms.${rid}`;
       const of = parent(room);
+      const faces = d.inspect && own(d.inspect, room);
+      for (const [id, target] of Object.entries(faces ?? {})) {
+        const face = r.hotspots.find((h) => h.id === id);
+        if (!face || inspectionTarget(input.world, s, room, face) === null) {
+          report('world/view-inspect', `${base}.view.inspect.${id}`,
+            `'${id}' must be a neutral object in a view without a device and '${target}' must hold a zero-slot, uncapped overlay puzzle in its direct parent`);
+        }
+      }
       if (of !== undefined) {
         const at = `${base}.view`;
         if (!sectionOf.has(of)) {

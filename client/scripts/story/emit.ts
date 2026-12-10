@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 
 import { RULES_VERSION, lockOf } from '../../src/explore/reduce.ts';
 import type { KernelWorld } from '../../src/mechanics/contract.ts';
-import { nearRooms } from '../../src/mechanics/rules/view.ts';
+import { inspectionTarget, nearRooms } from '../../src/mechanics/rules/view.ts';
 import { roomImages } from '../../src/mechanics/rules/visual.ts';
 import { PUZZLE_TYPES } from '../../src/puzzles/rules/index.ts';
 import type { PuzzleTypes } from '../../src/puzzles/rules/index.ts';
@@ -375,7 +375,7 @@ function roomUsage(ch: ChapterId, w: KernelWorld): Array<[string, StoryRoomUsage
     Object.entries(s.rooms).map(([rid, room]): [string, StoryRoomUsage] => {
       const props = roomProps(w, rid);
       const closeups = room.hotspots.flatMap((h) => {
-        const puzzle = lockOf(h)?.puzzle ?? null;
+        const puzzle = lockOf(h)?.puzzle ?? inspectionTarget(w, s, rid as RoomId, h)?.puzzle ?? null;
         const closeup = puzzle === null || !Object.hasOwn(w.puzzles, puzzle) ? null : (w.puzzles[puzzle]?.closeup ?? null);
         return closeup === null ? [] : [`cg/${closeup}`];
       });

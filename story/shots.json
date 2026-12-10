@@ -184,6 +184,12 @@
       "cast": []
     },
     {
+      "id": "archive_inspection",
+      "loc": "archive",
+      "frame": "room",
+      "cast": []
+    },
+    {
       "id": "archive",
       "loc": "archive",
       "frame": "wide",

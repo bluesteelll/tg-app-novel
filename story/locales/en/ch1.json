@@ -102,6 +102,7 @@
   "ch1.manor.l012": { "ru": "Осмотреть стол", "en": "Look over the desk" },
   "ch1.manor.r004": { "ru": "Письменный стол", "en": "Writing desk" },
   "ch1.manor.l013": { "ru": "Код ящика: $code(drawer)", "en": "Drawer code: $code(drawer)" },
+  "ch1.manor.l014": { "ru": "Ящик стола", "en": "Desk drawer" },
   "ch1.brass_key.n001": { "ru": "Латунный ключ", "en": "Brass key" },
   "ch1.brass_key.d001": { "ru": "Гладкий от времени. Кольцо на головке стёрто до блеска.", "en": "Smooth with age. The ring at its head is worn bright." }
 }

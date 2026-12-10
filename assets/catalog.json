@@ -1,5 +1,6 @@
 {
   "bg": {
+    "archive_inspection": { "src": "shot/archive_inspection" },
     "lamp_wide": { "src": "shot/lamp_wide" },
     "hall_gate_breach_cu": { "src": "shot/hall_gate_breach_cu" },
     "hall_gate_ally_cu": { "src": "shot/hall_gate_ally_cu" },
@@ -65,6 +66,14 @@
     "steps": { "placeholder": { "hz": 330 } }
   },
   "prop": {
+    "lever_housing": { "src": "prop/lever_housing.png" },
+    "radio_housing": { "src": "prop/radio_housing.png" },
+    "fuse_box": { "src": "prop/fuse_box.png" },
+    "signal_chart": { "src": "prop/signal_chart.png" },
+    "lever_cabinet": { "src": "prop/lever_cabinet.png" },
+    "radio_console": { "src": "prop/radio_console.png" },
+    "floor_hatch": { "src": "prop/floor_hatch.png" },
+    "bell_bracket": { "src": "prop/bell_bracket.png" },
     "diary": { "src": "prop/diary.png" },
     "fuse": { "src": "prop/fuse.png" },
     "drawer_open": { "src": "prop/drawer_open.png" },

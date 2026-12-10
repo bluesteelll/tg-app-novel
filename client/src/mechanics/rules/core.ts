@@ -23,7 +23,7 @@ import type { ArrivalOut, Cause, CauseVerb, FactAtom, KernelWorld, RulesRegistry
 import { present } from './flags.ts';
 import { APPLY, MECHANIC_RULES } from './index.ts';
 import { keepsSlot } from './use.ts';
-import { moveHow } from './view.ts';
+import { activeInspection, moveHow } from './view.ts';
 import { added, arrivalOut, createWriter, fire, isKernelEffect, openKey } from './writer.ts';
 import type { KernelWriter } from './writer.ts';
 
@@ -196,7 +196,12 @@ function tap(out: CoreWriter, key: HotspotKey, cause: Cause): void {
         d.effects.push({ kind: 'leave', knot: h.to.story, from: entry.room, via: key });
       }
       return;
-    case 'object':
+    case 'object': {
+      const target = activeInspection(out.world, d.s, h);
+      if (target !== null) {
+        d.effects.push({ kind: 'puzzle', puzzle: target.puzzle, hotspot: target.key });
+        return;
+      }
       if (h.lock !== null && !d.s.open.includes(key)) {
         lockTap(d, key, h.lock);
         return;
@@ -209,6 +214,7 @@ function tap(out: CoreWriter, key: HotspotKey, cause: Cause): void {
       out.cue('core', 'look', key, null);
       fire(out, `then:${key}`, h.then, key, cause);
       return;
+    }
     default: {
       const never: never = h;
       return never;

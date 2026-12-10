@@ -81,13 +81,13 @@
           "title": { "id": "ch1.manor.r001", "ru": "Зал" },
           "onEnter": [ { "give": "brass_key" } ],
           "hotspots": [
-            { "id": "to_study", "kind": "exit", "rect": [100, 1300, 250, 400],
+            { "id": "to_study", "kind": "exit", "rect": [ 80, 752, 191, 625 ],
               "label": { "id": "ch1.manor.l001", "ru": "В кабинет" },
               "to": { "room": "study" }, "lock": null, "sfx": "steps" },
-            { "id": "to_cellar", "kind": "exit", "rect": [730, 1300, 250, 400],
+            { "id": "to_cellar", "kind": "exit", "rect": [ 830, 1070, 170, 306 ],
               "label": { "id": "ch1.manor.l002", "ru": "В подвал" },
               "to": { "room": "cellar" }, "lock": null, "sfx": "steps" },
-            { "id": "gate", "kind": "exit", "rect": [400, 500, 300, 700],
+            { "id": "gate", "kind": "exit", "rect": [ 345, 246, 414, 1086 ],
               "label": { "id": "ch1.manor.l003", "ru": "Решётка в сад" },
               "to": { "story": "manor_out" }, "sfx": "door",
               "lock": {
@@ -96,7 +96,7 @@
                 "locked": { "id": "ch1.manor.k001", "ru": "Кованая решётка. В ней три пустых гнезда для медальонов." },
                 "onFail": [ { "story": "manor_gate_forced" }, { "unlock": "hall.gate" } ]
               } },
-            { "id": "inscription", "kind": "look", "rect": [400, 1300, 280, 200],
+            { "id": "inscription", "kind": "look", "rect": [ 762, 895, 150, 155 ],
               "label": { "id": "ch1.manor.l004", "ru": "Надпись под решёткой" },
               "look": { "id": "ch1.manor.t001", "ru": "«Луна прежде солнца. Звезда — последней»." },
               "then": [] }
@@ -107,13 +107,13 @@
           "title": { "id": "ch1.manor.r002", "ru": "Кабинет" },
           "onEnter": [],
           "hotspots": [
-            { "id": "to_hall", "kind": "exit", "rect": [100, 1300, 250, 400],
+            { "id": "to_hall", "kind": "exit", "rect": [ 80, 190, 265, 675 ],
               "label": { "id": "ch1.manor.l005", "ru": "В зал" },
               "to": { "room": "hall" }, "lock": null, "sfx": "steps" },
             { "id": "medal", "kind": "take", "rect": [700, 400, 200, 200],
               "label": { "id": "ch1.manor.l006", "ru": "Медальон на полке" },
               "gives": { "item": "medal_sun" }, "prop": "medal_sun" },
-            { "id": "drawer", "kind": "object", "rect": [450, 1000, 400, 250],
+            { "id": "drawer", "kind": "object", "rect": [ 435, 1075, 400, 175 ],
               "label": { "id": "ch1.manor.l007", "ru": "Ящик стола" }, "look": null, "prop": null,
               "lock": { "slots": [], "puzzle": "drawer",
                         "locked": { "id": "ch1.manor.k002", "ru": "Ящик заперт на кодовый замок: четыре диска." },
@@ -121,10 +121,10 @@
               "then": [ { "give": "medal_moon" } ],
               "states": { "open": { "prop": "drawer_open" } },
               "is": [ { "when": { "open": "study.drawer" }, "state": "open" } ] },
-            { "id": "letter", "kind": "take", "rect": [150, 600, 250, 250],
+            { "id": "letter", "kind": "take", "rect": [ 222, 893, 200, 176 ],
               "label": { "id": "ch1.manor.l008", "ru": "Конверт на столе" },
               "gives": { "doc": "letter" }, "prop": "note" },
-            { "id": "to_desk", "kind": "exit", "rect": [450, 700, 400, 250],
+            { "id": "to_desk", "kind": "exit", "rect": [ 477, 876, 433, 174 ],
               "label": { "id": "ch1.manor.l012", "ru": "Осмотреть стол" },
               "to": { "room": "desk_view" }, "lock": null, "sfx": null }
           ]
@@ -134,7 +134,7 @@
           "title": { "id": "ch1.manor.r003", "ru": "Подвал" },
           "onEnter": [ { "story": "manor_cellar_voice" } ],
           "hotspots": [
-            { "id": "to_hall", "kind": "exit", "rect": [100, 1300, 250, 400],
+            { "id": "to_hall", "kind": "exit", "rect": [ 88, 1150, 265, 570 ],
               "label": { "id": "ch1.manor.l009", "ru": "Наверх, в зал" },
               "to": { "room": "hall" }, "lock": null, "sfx": "steps" },
             { "id": "star", "kind": "take", "rect": [650, 1200, 200, 200],
@@ -155,8 +155,14 @@
           "bg": "room",
           "title": { "id": "ch1.manor.r004", "ru": "Письменный стол" },
           "onEnter": [],
-          "hotspots": [],
-          "view": { "of": "study" }
+          "hotspots": [
+            { "id": "drawer_face", "kind": "object", "rect": [355, 872, 440, 184],
+              "label": { "id": "ch1.manor.l014", "ru": "Ящик стола" },
+              "lock": null, "then": [], "look": null, "prop": null,
+              "states": { "open": { "prop": "drawer_open" } },
+              "is": [ { "when": { "open": "study.drawer" }, "state": "open" } ] }
+          ],
+          "view": { "of": "study", "inspect": { "drawer_face": "drawer" } }
         }
       }
     }

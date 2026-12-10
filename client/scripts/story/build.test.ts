@@ -1668,6 +1668,21 @@ test("emit: a view's usage neighbour rooms list its parent first", () => {
 });
 
 const USAGE = 'server/content/build/usage.json';
+
+test('emit: a drawer inspection budgets the canonical closeup in the child room', () => {
+  const w = worldSource('ch1', 'cafe');
+  objectAt(w, 'sections.manor.rooms.study.hotspots.0.lock')['slots'] = [];
+  objectAt(w, 'sections.manor.rooms')['desk_view'] = {
+    bg: 'desk', title: { id: 'ch1.manor.vx01', ru: 'Стол' }, onEnter: [],
+    hotspots: [{ id: 'face', kind: 'object', label: { id: 'ch1.manor.vx02', ru: 'Ящик' }, rect: [100, 300, 240, 180], lock: null, then: [], look: null, prop: null }],
+    view: { of: 'study', inspect: { face: 'drawer' } },
+  };
+  const { plan } = emitFixture(LIST, [MANOR], new Map([[CH1_ENTRY.id, decodedWorld(w)]]));
+  const rooms = plannedUsage(plan).rooms;
+  expect(rooms?.['ch1/manor/desk_view']?.closeups).toEqual(['cg/drawer']);
+  expect(rooms?.['ch1/manor/study']?.closeups).toEqual(['cg/drawer']);
+  expect(rooms?.['ch1/manor/hall']?.closeups).toEqual([]);
+});
 const PATCH_RECT = [140, 340, 60, 60];
 
 /** The study's drawer with a state picture (shown once it is open) and a patch over its note (shown while a lamp is held). */

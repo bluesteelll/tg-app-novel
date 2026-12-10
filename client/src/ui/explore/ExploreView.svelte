@@ -82,17 +82,13 @@
         class:locked={h.locked}
         aria-label={h.label}
         data-cue="hotspot"
-        data-cue-hit={h.kind !== 'exit' && !view.reveal ? '' : undefined}
+        data-cue-hit={view.reveal ? undefined : ''}
         style:left="{h.css.x}px"
         style:top="{h.css.y}px"
         style:width="{h.css.w}px"
         style:height="{h.css.h}px"
         onclick={() => (view.selected != null ? actions.onuse(view.selected, h.key) : actions.ontap(h.key))}
-      >
-        {#if h.kind === 'exit'}
-          <svg class="exit-glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={EXIT_PATH} /></svg>
-        {/if}
-      </button>
+      ></button>
     {/each}
     <!-- A device in its room (GM8h): above the hotspots and under the ribbon and the bar. With its host chunk failed,
          the room shows the load notice and Retry in its place (App's frame layer renders no view frame). -->
@@ -164,7 +160,7 @@
   /* A device whose host failed to load: its notice where the device's bar sits, at the room's top. */
   .device-failed {
     position: absolute;
-    top: calc(var(--app-inset-top, 0px) + 8px);
+    top: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) + 8px);
     right: 0;
     left: 0;
     display: flex;
@@ -189,15 +185,12 @@
   /* Invisible until revealed: the art shows the place; the button only makes it a 44 px target. */
   .hotspot {
     position: absolute;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     box-sizing: border-box;
     margin: 0;
     border: 0;
     padding: 0;
     background: transparent;
-    color: #fff;
+    cursor: pointer;
     -webkit-user-select: none;
     user-select: none;
     touch-action: manipulation;
@@ -218,12 +211,10 @@
     outline-color: var(--tg-theme-hint-color, #9a9aa6);
   }
 
-  .exit-glyph {
-    width: 28px;
-    height: 28px;
-    fill: currentColor;
-    fill-rule: evenodd;
-    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
+  .hotspot:focus-visible {
+    outline: 3px solid white;
+    outline-offset: -3px;
+    box-shadow: inset 0 0 0 5px black;
   }
 
   .bar {
