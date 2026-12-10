@@ -9,16 +9,17 @@ import {
 async function tapPainting(page: Page, [x, y]: readonly [number, number]): Promise<void> {
   await atRest(page);
   const box = await page.locator('canvas').boundingBox();
-  if (box === null) {
-    throw new Error('the painted scene is absent');
+  const viewport = page.viewportSize();
+  if (box === null || viewport === null) {
+    throw new Error('the painted scene or its viewport is absent');
   }
   const scale = Math.max(box.width / 1080, box.height / 2048);
   const sx = box.x + (box.width - 1080 * scale) / 2 + x * scale;
   const sy = box.y + (box.height - 2048 * scale) / 2 + y * scale;
   expect(sx, 'the painted point is inside the visible canvas').toBeGreaterThan(box.x);
-  expect(sx).toBeLessThan(box.x + box.width);
+  expect(sx).toBeLessThan(Math.min(box.x + box.width, viewport.width));
   expect(sy).toBeGreaterThan(box.y);
-  expect(sy).toBeLessThan(box.y + box.height);
+  expect(sy).toBeLessThan(Math.min(box.y + box.height, viewport.height));
   await page.touchscreen.tap(sx, sy);
 }
 
@@ -29,6 +30,13 @@ async function start(page: Page, uid: number, story: 'manor' | 'tide'): Promise<
 
 function back(page: Page): Promise<void> {
   return page.evaluate(() => (window as unknown as E2eWindow).__tgMock.pressBack());
+}
+
+async function resize(page: Page, width: number, height: number): Promise<void> {
+  await page.setViewportSize({ width, height });
+  // Telegram reports its stable viewport independently of the browser window.
+  await page.evaluate((h) => (window as unknown as E2eWindow).__tgMock.setViewport(h), height);
+  await expect.poll(async () => Math.round((await page.locator('canvas').boundingBox())?.height ?? 0)).toBe(height);
 }
 
 test('painted targets: manor doorways and the same drawer in both views respond to the artwork', async ({ page }) => {
@@ -112,10 +120,10 @@ test('painted targets: tower passages and distinct lighthouse devices open by to
   await expect(puzzleFrame(page, 'cabinet', 'ch3')).toBeVisible();
   await back(page);
   await expect(hotspot(page, 'lamp_room', 'to_tower', 'ch3')).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 490 });
+  await resize(page, 320, 490);
   await tapPainting(page, [460, 1370]);
   await expect(lampStairs).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
+  await resize(page, 390, 844);
   await tapPainting(page, [209, 1080]);
 
   const galleryExit = hotspot(page, 'fog_gallery', 'to_tower', 'ch3');

@@ -576,7 +576,8 @@ async function intoDesk(page: Page, live: number[]): Promise<void> {
   await tapHotspot(page, 'study', 'to_desk');
   await expect(leave(page)).toBeVisible({ timeout: STEP_MS });
   await moved(page, 'move:zoom-in', live);
-  await expect(hotspot(page, 'study', 'drawer'), "the study's hotspots leave with it").toBeHidden();
+  await expect(hotspot(page, 'study', 'to_hall'), "the study's doorway leaves with it").toBeHidden();
+  await expect(hotspot(page, 'desk_view', 'drawer_face'), "the drawer is accessible in the close view").toBeVisible();
   await expect.poll(() => backShown(page), { timeout: CUE_MS, message: 'Back is offered in the view' }).toBe(true);
 }
 
@@ -628,7 +629,8 @@ test('mechanics: a reload inside a view resumes there and offers Back', async ({
   // The reload cleared the stage's ring: the resume's move is the page's first.
   await expect(leave(page)).toBeVisible({ timeout: LINE_MS });
   await moved(page, 'move:resume', live);
-  await expect(hotspot(page, 'study', 'drawer')).toBeHidden();
+  await expect(hotspot(page, 'study', 'to_hall')).toBeHidden();
+  await expect(hotspot(page, 'desk_view', 'drawer_face')).toBeVisible();
   await expect.poll(() => backShown(page), { timeout: CUE_MS, message: 'Back is offered in the resumed view' }).toBe(true);
   // Back leaves the view; the walked path is not saved, so the study offers no Back.
   await pressBack(page);
