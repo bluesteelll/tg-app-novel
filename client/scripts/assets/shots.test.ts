@@ -20,6 +20,7 @@ import {
   headGroups,
   manifestLook,
   packShot,
+  detachedHairProblems,
   placeholderDepth,
   placeholderLayers,
   plateFaces,
@@ -32,6 +33,26 @@ import {
 import type { CastLayers, ChapterNeed, Lattice, PackedFile, ShotLayers, ShotPack } from './shots.ts';
 
 const PLATE = { w: 1080, h: 2048 } as const;
+
+test('packed detached hair clears the union of expression frames with a motion and render-pixel guard', () => {
+  const s = shot('cafe', 'close', [['ally', 'face']]);
+  const layers = placeholderLayers(s, new Map([['ally' as CharId, new Map([['smile' as ExprId, false], ['angry' as ExprId, false]])]]), CATALOG, PLATE);
+  const member = layers.cast[0];
+  if (!member) throw new Error('missing fixture member');
+  const exprs = new Map(member.exprs);
+  for (const [expr, x] of member.exprs) {
+    if (x.layer) exprs.set(expr, { ...x, layer: { ...x.layer, box: [expr === 'smile' ? 100 : 200, 200, 30, 30] } });
+  }
+  const issues = (x: number, detachedHair: boolean) => {
+    const cast = [{ ...member, exprs, hair: [{ layer: { box: [x, 200, 8, 200] as Box, fill: '#fff' }, pivot: [x + 4, 200] as const }], ...(detachedHair ? { detachedHair: true as const } : {}) }];
+    const shotLayers = { ...layers, cast };
+    return detachedHairProblems(shotLayers, packShot(shotLayers));
+  };
+  expect(issues(300, true)).toEqual([]);
+  expect(issues(160, true)).toEqual([expect.stringContaining('expression patch')]);
+  expect(issues(236, true)).toEqual([expect.stringContaining('expression patch')]);
+  expect(issues(160, false)).toEqual([]);
+});
 
 /** ally (neutral 200, smile 160, angry 10) and bob (neutral 90): the expression vocabulary's hues tint the layers. */
 const CATALOG = {

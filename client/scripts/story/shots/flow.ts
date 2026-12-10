@@ -23,6 +23,7 @@ import type { ChapterGraph, ChapterSections, KnotNode } from '../graph.ts';
 import { shotFinding } from './lint.ts';
 import type { ShotFinding } from './lint.ts';
 import type { EffectiveShot } from './list.ts';
+import { needsShotSheet } from './list.ts';
 
 /** A presented step's key (§3.4): a line ID, or `k:<knot>` for a knot entry. */
 export type StepKey = LineId | `k:${KnotName}`;
@@ -1073,7 +1074,7 @@ function asset(id: string): AssetId {
 function shotFiles(s: BgId, e: Effect, files: ShotFiles, talk: boolean): AssetId[] {
   const shot = files.shots.get(s);
   const out = [asset(`bg/${s}`)];
-  if ((shot?.cast.length ?? 0) > 0) {
+  if (shot !== undefined && needsShotSheet(shot)) {
     out.push(asset(`sheet/${s}`));
   }
   for (const m of shot?.cast ?? []) {

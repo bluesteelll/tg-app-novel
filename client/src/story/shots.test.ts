@@ -110,6 +110,23 @@ function entry(name: string): AssetEntry {
 }
 
 describe('shots decoders', () => {
+  test('shots: detached hair is an optional boolean and each detached lock uses the shot sheet', () => {
+    const raw = rawRig();
+    const [ally] = raw['cast'] as Json[];
+    if (!ally) throw new Error('invariant: the fixture has a cast member');
+    for (const detached of [true, false]) {
+      ally['detachedHair'] = detached;
+      const decoded = decodeOne(raw);
+      expect(errors(decoded)).toEqual([]);
+      expect(decoded.ok && decoded.value.get('cafe' as BgId)?.cast[0]).toEqual(ally);
+    }
+    ally['detachedHair'] = 'true';
+    expect(errors(decodeOne(raw))).toEqual(['cafe.cast.0.detachedHair: not a boolean']);
+    ally['detachedHair'] = true;
+    ally['hair'] = [{ member: member('face/cafe/ally/smile', [0, 0, 10, 10], [0, 0, 10, 10]), pivot: [0, 0] }];
+    expect(errors(decodeOne(raw)).join()).toContain('cafe.cast.0.hair.0.member.file');
+  });
+
   test('shots: a rig decodes', () => {
     const raw = rawRig();
     const r = decodeOne(raw);

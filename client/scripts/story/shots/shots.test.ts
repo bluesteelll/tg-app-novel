@@ -1829,8 +1829,7 @@ function usageWith(catalog: AssetCatalog, chs: ReadonlyArray<readonly [ChapterId
  */
 function catalogWithAmbient(id: string, kinds: readonly string[]): AssetCatalog {
   const raw = readRepoJson('assets/catalog.json') as Record<string, unknown> & { bg: Record<string, { placeholder: Record<string, unknown> }> };
-  const own = raw.bg[id];
-  const listed = { ...raw, bg: { ...raw.bg, [id]: { ...own, placeholder: { ...own?.placeholder, ambient: kinds } } } };
+  const listed = { ...raw, bg: { ...raw.bg, [id]: { placeholder: { hue: 42, ambient: kinds } } } };
   for (const candidate of [listed, raw]) {
     const r = decodeAssetCatalog(candidate);
     if (r.ok) {
@@ -2130,6 +2129,38 @@ function runStory(root: string, args: readonly string[] = []): { status: number 
 }
 
 const SHOT_USAGE_ABS = (root: string): string => join(root, 'server', 'content', 'build', 'shots.json');
+
+test('story: a source flicker follows its shot into current, entry and future needs only', () => {
+  const files = shotRepo(CAFE_TWO);
+  const catalog = JSON.parse(files['assets/catalog.json'] ?? '') as { bg: Record<string, unknown> };
+  catalog.bg['street'] = { src: 'shot/street' };
+  files['assets/catalog.json'] = JSON.stringify(catalog);
+  const rel = 'assets/src/shot/street/shot.json';
+  const descriptor = { crop: [0, 0, 1080, 2048], focus: [540, 1024], ambient: [{ kind: 'flicker', src: 'ambient.flicker.png', at: [24, 64, 32, 16] }] };
+  files[rel] = JSON.stringify(descriptor);
+  withShotRepo(files, (root) => {
+    const r = runStory(root);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const decoded = decodeShotUsage(JSON.parse(readFileSync(SHOT_USAGE_ABS(root), 'utf8')));
+    if (!decoded.ok) throw new Error(decoded.error.join(', '));
+    const ch = chapterOf(decoded.value, CH1);
+    expect(ch.assets).toContain('sheet/street');
+    const street = 'bg/street' as AssetId;
+    const sheet = 'sheet/street' as AssetId;
+    const windows = Object.values(ch.look);
+    expect(windows.some((w) => w.cur.includes(street))).toBe(true);
+    expect(windows.some((w) => w.certain.includes(street))).toBe(true);
+    const entry = Object.values(ch.entry).flat();
+    expect(entry.some((xs) => xs.includes(street))).toBe(true);
+    for (const refs of [...entry, ...windows.flatMap((w) => [w.cur, w.certain, w.possible, w.d2, w.d3])]) {
+      expect(refs.includes(sheet), JSON.stringify(refs)).toBe(refs.includes(street));
+    }
+    writeFileSync(join(root, rel), JSON.stringify({ ...descriptor, ambient: [{ kind: 'particles' }] }));
+    const bad = runStory(root);
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain('ambient.0.kind');
+  });
+}, CLI_TIMEOUT_MS);
 
 test(
   'story: the shot pass reports, writes build/shots.json and the art list on request',

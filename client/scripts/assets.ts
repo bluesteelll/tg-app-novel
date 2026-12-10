@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { AssetCatalog, ChapterListEntry, Result } from '../src/story/catalog.ts';
+import type { Box } from '../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId } from '../src/story/staging.ts';
 import type { WorldSource } from '../src/world/types.ts';
 import { MAX_SIDE, decodeDepth, decodeRaster, encodeImage, encodeRaster, halfRgba, imageFacts } from './assets/encode.ts';
@@ -39,6 +40,7 @@ import { CANONICAL_SIZE, renderPlaceholder } from './assets/placeholder.ts';
 import type { PlateFace } from './assets/placeholder.ts';
 import {
   castProblems,
+  detachedHairProblems,
   faceNeedProblems,
   facesOf,
   loopAtlas,
@@ -140,9 +142,15 @@ type ShotPacking = {
 type SrcShot = { readonly packed: PackedShot; readonly warnings: readonly string[]; readonly rasters: ReadonlyMap<AssetId, RasterJob> };
 
 /** A source directory's file the decoders accept (D5, D12): 8-bit PNG; `depth.png` an 8- or 16-bit grey PNG. */
-async function sourceFileProblem(s: BgId, name: string, bytes: Uint8Array): Promise<string | null> {
+async function sourceFileProblem(s: BgId, name: string, bytes: Uint8Array, tile?: Box): Promise<string | null> {
   const f = await imageFacts(bytes);
   const depth = name === 'depth.png';
+  if ((name.startsWith('rgba.') || name.startsWith('ambient.')) && !(f?.format === 'png' && f.depth === 'uchar' && f.channels === 4)) {
+    return `${s}/${name}: expected an 8-bit RGBA PNG`;
+  }
+  if (f !== null && tile !== undefined && (tile[2] !== f.w || tile[3] !== f.h)) {
+    return `${s}/${name}: ${f.w} × ${f.h}, expected a ${tile[2]} × ${tile[3]} flicker tile`;
+  }
   const fits = f !== null && f.format === 'png' && (depth ? (f.depth === 'uchar' || f.depth === 'ushort') && f.channels <= 2 : f.depth === 'uchar');
   if (fits) {
     return null;
@@ -181,7 +189,8 @@ async function srcShot(
   }
   const formats: string[] = [];
   for (const name of readdirSync(dir).filter((n) => n.endsWith('.png')).sort()) {
-    const p = await sourceFileProblem(s, name, readFileSync(path.join(dir, name)));
+    const tile = source.ambient.find((a) => a.src === name);
+    const p = await sourceFileProblem(s, name, readFileSync(path.join(dir, name)), tile?.at);
     if (p !== null) {
       formats.push(p);
     }
@@ -223,6 +232,8 @@ async function srcShot(
     return { ok: false, error: unpackable };
   }
   const pack = packShot(layers);
+  const overlaps = detachedHairProblems(layers, pack);
+  if (overlaps.length > 0) return { ok: false, error: overlaps };
   const rasters = new Map<AssetId, RasterJob>([
     [`bg/${s}` as AssetId, { px: async () => cropRaster(await decodeRaster(readFileSync(path.join(dir, 'plate.png'))), source.crop), q: source.q, search: false }],
   ]);

@@ -1,6 +1,7 @@
 // The shot view (docs/plans/shots §5.1-5.2, lane SH4): rest framing, zoom range, the face plan and a stage's slots.
 import { expect, test, vi } from 'vitest';
 
+import { imageIds } from '../app/stage-route.ts';
 import { cover } from '../geom/cover.ts';
 import type { Size } from '../geom/cover.ts';
 import type { AssetManifest } from '../story/catalog.ts';
@@ -213,6 +214,17 @@ test("shot-view: a shot's slots follow its faces", () => {
   expect(shotSlots(TWO, stageOn('two', [['ally', 'furious']])).has('sheet')).toBe(false);
 });
 
+test('shot-view: detached hair requires the sheet at rest and survives every face state and back view', () => {
+  for (const back of [false, true]) {
+    const m = faceMember('cu', 'ally', [480, 520, 160, 200]);
+    const shot = rig('close', [{ ...m, ...(back ? { view: 'back' as const, face: null } : {}), detachedHair: true }]);
+    for (const expr of ['neutral', 'smile', 'unknown']) {
+      expect(shotSlots(shot, stageOn('cu', [['ally', expr]])).get('sheet')).toBe('sheet/cu');
+      expect(faceLayers(shot, faces(['ally', expr])).filter(p => p.kind === 'hair')).toHaveLength(1);
+    }
+  }
+});
+
 test('shot-view: a chapter whose shots have no cast has no rigs', () => {
   const B64 = (bytes: number): string => 'A'.repeat(Math.ceil(bytes / 3) * 4);
   const raw = (cast: ShotRig['cast']): unknown => ({
@@ -227,6 +239,10 @@ test('shot-view: a chapter whose shots have no cast has no rigs', () => {
   const rigs = chapterRigs(m);
   expect([...(rigs?.keys() ?? [])]).toEqual(['shot']);
   expect(chapterRigs(m)).toBe(rigs);
+  const cut = [{ kind: 'bg', bg: 'shot' as BgId, t: 'cut', ms: 0 }] as const;
+  const detached = manifest(raw([{ ...faceMember('shot', 'ally', [480, 520, 160, 200]), detachedHair: true }]));
+  expect(imageIds(cut, { stage: stageOn('shot'), manifest: detached })).toEqual(['bg/shot', 'sheet/shot']);
+  expect(imageIds(cut, { stage: stageOn('shot'), manifest: m })).toEqual(['bg/shot']);
   // Shots that do not decode: logged once, then legacy.
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const bad = manifest({ shot: { w: 1080 } });

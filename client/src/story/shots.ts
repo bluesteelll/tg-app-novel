@@ -49,6 +49,8 @@ export type CastRig = {
   /** Rev. 3: the head group (one shared affine). */
   readonly group: number;
   readonly figure: Member | null;
+  /** The clean plate omits this member's hair locks, including at the rest expression. */
+  readonly detachedHair?: boolean;
   /** At least one (R9). */
   readonly hair: readonly { readonly member: Member; readonly pivot: readonly [number, number] }[];
 };
@@ -310,7 +312,7 @@ function faceRig(v: unknown, path: string, issues: Issues, plate: Plate): FaceRi
 
 function castRig(v: unknown, path: string, issues: Issues, shot: string, w: number, h: number): (CastRig & { char: CharId }) | null {
   const keys = ['char', 'view', 'face', 'body', 'headDepth', 'plateau', 'plateauCoarse', 'band', 'group', 'figure', 'hair'];
-  const o = exact(v, path, issues, keys);
+  const o = exact(v, path, issues, keys, ['detachedHair']);
   if (o === null) {
     return null;
   }
@@ -350,13 +352,14 @@ function castRig(v: unknown, path: string, issues: Issues, shot: string, w: numb
   const group = int(o['group'], `${path}.group`, issues);
   const figure = o['figure'] === null ? null : member(o['figure'], `${path}.figure`, issues, plate);
   const rawHair = list(o['hair'], `${path}.hair`, issues);
+  const detachedHair = Object.hasOwn(o, 'detachedHair') ? bool(o['detachedHair'], `${path}.detachedHair`, issues) : null;
   if (rawHair !== null && rawHair.length === 0) {
     issues.push(`${path}.hair: empty (R9: every cast member has a hair lock)`);
   }
   const hair = (rawHair ?? []).map((x, i) => {
     const hp = `${path}.hair.${i}`;
     const ho = exact(x, hp, issues, ['member', 'pivot']);
-    const m = ho === null ? null : member(ho['member'], `${hp}.member`, issues, plate);
+    const m = ho === null ? null : member(ho['member'], `${hp}.member`, issues, detachedHair ? { ...plate, char: null } : plate);
     const pivot = ho === null ? null : point(ho['pivot'], `${hp}.pivot`, issues);
     return m === null || pivot === null ? null : { member: m, pivot };
   });
@@ -374,6 +377,7 @@ function castRig(v: unknown, path: string, issues: Issues, shot: string, w: numb
     band,
     group,
     figure,
+    ...(detachedHair !== null && { detachedHair }),
     hair: hair.filter((x): x is { member: Member; pivot: readonly [number, number] } => x !== null),
   };
 }

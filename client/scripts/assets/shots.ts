@@ -3,6 +3,7 @@
 // kind packs into (§2.6: the sheet, a face file per non-rest expression, a talk file per spoken one), their placeholder
 // SVGs or raster px, and what a chapter manifest carries of them (its rigs and its look). No node:*, no sharp: the
 // encoders and IO stay in assets.ts.
+import { HAIR_BEND_RAD, HAIR_ROWS, hairRootRow } from '../../src/scene/motion/hair-mesh.ts';
 import type { AmbientKind, AssetCatalog } from '../../src/story/catalog.ts';
 import type { AmbientRig, Box, CastRig, FaceRig, Frame, LookIndex, LoopRig, Member, MotionSet, ShotRig, ShotWindow } from '../../src/story/shots.ts';
 import type { AssetId, BgId, ChapterId, CharId, ExprId } from '../../src/story/staging.ts';
@@ -50,6 +51,8 @@ export type CastLayers<F = string> = {
    */
   readonly masks: { readonly fig: Ellipse | null; readonly head: Box | null; readonly feet?: readonly [number, number] };
   readonly hair: readonly { readonly layer: Layer<F>; readonly pivot: readonly [number, number] }[];
+  /** Straight-color locks removed from the plate remain visible for every expression, including rest. */
+  readonly detachedHair?: true;
   /** The figure cut out as a plane (`figure: true`, for `anim: hop | bounce`), else null. */
   readonly figure: Layer<F> | null;
   /** A face member's expressions, the rest first; empty for a back view. */
@@ -469,6 +472,42 @@ export function packShot<F>(layers: ShotLayers<F>): ShotPack<F> {
   return { files, cast, planes, ...(ambient.length > 0 ? { ambient } : {}) };
 }
 
+/** A flattened face transition covers the old/new plate-space union, including transparent pixels between expressions. */
+export function detachedHairProblems<F>(layers: ShotLayers<F>, pack: ShotPack<F>): string[] {
+  if (!layers.cast.some((m) => m.detachedHair)) return [];
+  const problems: string[] = [];
+  const patches = pack.cast.flatMap((m, i) => {
+    const boxes = [...m.exprs.values()].flatMap((e) => e.layer === null ? [] : [e.layer.at]);
+    if (boxes.length === 0) return [];
+    if (!layers.cast[i]?.detachedHair) boxes.push(...m.hair.map((h) => h.member.at));
+    const left = Math.min(...boxes.map((b) => b[0]));
+    const top = Math.min(...boxes.map((b) => b[1]));
+    const right = Math.max(...boxes.map((b) => b[0] + b[2]));
+    const bottom = Math.max(...boxes.map((b) => b[1] + b[3]));
+    return [{ char: m.char, left, top, right, bottom }];
+  });
+  // patchPlan snaps out by less than a device pixel. At 320 CSS px / 1x, cover's horizontal scale is its lower
+  // bound. Two extra plate pixels cover texture filtering at half resolution (full requires less).
+  const renderGuard = Math.ceil(layers.w / 320) + 2;
+  for (const [i, cast] of pack.cast.entries()) {
+    if (!layers.cast[i]?.detachedHair) continue;
+    for (const { member, pivot } of cast.hair) {
+      const [x, y, w, h] = member.at;
+      const root = hairRootRow(member.at, pivot);
+      const rows = HAIR_ROWS - 1;
+      const angle = HAIR_BEND_RAD * Math.max(root, rows - root) / Math.max(1, rows - root);
+      const radius = Math.hypot(Math.max(Math.abs(x - pivot[0]), Math.abs(x + w - pivot[0])), Math.max(Math.abs(y - pivot[1]), Math.abs(y + h - pivot[1])));
+      const pad = renderGuard + Math.ceil(2 * radius * Math.sin(Math.min(Math.PI, angle) / 2));
+      for (const p of patches) {
+        if (x - pad < p.right && x + w + pad > p.left && y - pad < p.bottom && y + h + pad > p.top) {
+          problems.push(`${layers.shot}: ${cast.char}'s detached hair at [${member.at.join(', ')}] with its ${pad} px guard overlaps ${p.char}'s expression patch [${[p.left, p.top, p.right - p.left, p.bottom - p.top].join(', ')}]`);
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 /** A loop prop's frame side (shots §4.4: frames at most 512 × 512; a placeholder's fill the prop canvas). */
 const LOOP_FRAME = 512;
 
@@ -748,6 +787,7 @@ function castRig<F>(
     group,
     figure: p.figure,
     hair: p.hair,
+    ...(m.detachedHair ? { detachedHair: true as const } : {}),
   };
 }
 

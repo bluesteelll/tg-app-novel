@@ -10,7 +10,7 @@ import type { BgId, CharId, ExprId } from '../../src/story/staging.ts';
 import type { HotspotKey, RoomId, WorldSource } from '../../src/world/types.ts';
 import type { Shot } from '../story/shots/list.ts';
 import { COARSE, castProblems, facesOf } from './shots.ts';
-import type { CastLayers, ChapterNeed, Ellipse, ExprLayers, Layer, PlaneLayer, Raster, ShotLayers } from './shots.ts';
+import type { AmbientLayer, CastLayers, ChapterNeed, Ellipse, ExprLayers, Layer, PlaneLayer, Raster, ShotLayers } from './shots.ts';
 
 /** A cut-out layer's kind (§4.1 `layers`). */
 export type LayerKind = 'hair' | 'plane' | 'figure';
@@ -21,10 +21,13 @@ export type SourceLayer = {
   /** A cast member; null for a plane that belongs to no one. */
   readonly char: CharId | null;
   readonly mask: string;
+  /** Registered, straight RGBA on the original canvas. Legacy inputs supply the mask alone. */
+  readonly rgba?: string;
   readonly pivot: readonly [number, number];
   readonly depth: number;
   readonly front: boolean;
 };
+type SourceFlicker = { readonly kind: 'flicker'; readonly src: string; readonly at: Box };
 /** A shot.json, decoded (cut D3): `crop` and `focus` in original px, `q` the AVIF quality of the shot's files. */
 export type ShotSource = {
   readonly crop: Box;
@@ -32,6 +35,7 @@ export type ShotSource = {
   readonly q: number;
   /** By name. */
   readonly layers: readonly SourceLayer[];
+  readonly ambient: readonly SourceFlicker[];
 };
 /** depth.png's samples (cut D12): 8- or 16-bit grey, white near; any size. */
 export type DepthSource = { readonly data: Uint16Array; readonly w: number; readonly h: number; readonly max: 255 | 65535 };
@@ -42,7 +46,7 @@ export const MIN_Q = 40;
 const MAX_Q = 100;
 
 const SOURCE_KEYS = ['crop', 'focus', 'q', 'layers', 'ambient'];
-const LAYER_KEYS = ['kind', 'char', 'mask', 'pivot', 'depth', 'front'];
+const LAYER_KEYS = ['kind', 'char', 'mask', 'pivot', 'depth', 'front', 'rgba'];
 const LAYER_KINDS: readonly LayerKind[] = ['hair', 'plane', 'figure'];
 const ID_RE = /^[a-z][a-z0-9_]*$/;
 /** A mask file of a kind (§4.1): `mask.hair.<char>.<n>.png`, `mask.plane.<n>.png`, `mask.fig.<char>.png`. */
@@ -65,7 +69,7 @@ function isPoint(v: unknown): v is readonly [number, number] {
 /**
  * Decodes `assets/src/shot/<shot>/shot.json` (§4.1, cut D3): exact keys; `crop` integers; `focus` and every `pivot` in
  * original px inside the crop; `q` an integer in 40..100 (absent: 50); `layers` (absent: none) each a hair lock, plane or
- * figure with its mask; a non-empty `ambient` refused by name (D14: SH9's, never silently dropped). Every problem names
+ * figure with its mask; an optional RGBA flicker tile registered to an even box on the cropped plate. Every problem names
  * `<shot>/shot.json` and the key path.
  */
 export function decodeShotSource(raw: unknown, shot: BgId): Result<ShotSource, string[]> {
@@ -106,11 +110,33 @@ export function decodeShotSource(raw: unknown, shot: BgId): Result<ShotSource, s
   if (typeof q !== 'number' || !Number.isInteger(q) || q < MIN_Q || q > MAX_Q) {
     bad('q', `${JSON.stringify(q)} is not an integer in ${MIN_Q}..${MAX_Q}`);
   }
-  const ambient = raw['ambient'] ?? [];
-  if (!Array.isArray(ambient)) {
+  const rawAmbient = Object.hasOwn(raw, 'ambient') ? raw['ambient'] : [];
+  const ambient: SourceFlicker[] = [];
+  if (!Array.isArray(rawAmbient)) {
     bad('ambient', 'not an array');
-  } else if (ambient.length > 0) {
-    bad('ambient', "not supported yet (a src shot's ambient is SH9's; declare none)");
+  } else {
+    for (const [i, a] of rawAmbient.entries()) {
+      const p = `ambient.${i}`;
+      if (!isObject(a) || a['kind'] !== 'flicker') {
+        bad(`${p}.kind`, 'only flicker is supported on source shots');
+        continue;
+      }
+      if (i > 0) bad(p, 'duplicate flicker');
+      for (const k of Object.keys(a).filter((key) => !['kind', 'src', 'at'].includes(key))) {
+        bad(`${p}.${k}`, 'unknown key (expected kind, src, at)');
+      }
+      const src = a['src'];
+      if (typeof src !== 'string' || !/^ambient\.[a-z][a-z0-9_]*\.png$/.test(src)) {
+        bad(`${p}.src`, 'expected a local ambient.<name>.png tile');
+      }
+      const at = a['at'];
+      if (!Array.isArray(at) || at.length !== 4 || !at.every((n, k) => Number.isSafeInteger(n) && n % 2 === 0 && n >= (k < 2 ? 0 : 2))
+          || crop === null || at[0] + at[2] > crop[2] || at[1] + at[3] > crop[3] || Math.max(at[2], at[3]) > 2048) {
+        bad(`${p}.at`, 'expected an even, nonempty [x, y, w, h] inside the cropped plate, at most 2048 px per side');
+      } else if (typeof src === 'string') {
+        ambient.push({ kind: 'flicker', src, at: [at[0], at[1], at[2], at[3]] });
+      }
+    }
   }
   const rawLayers = raw['layers'] ?? {};
   if (!isObject(rawLayers)) {
@@ -127,7 +153,7 @@ export function decodeShotSource(raw: unknown, shot: BgId): Result<ShotSource, s
     for (const k of Object.keys(v).filter((x) => !LAYER_KEYS.includes(x))) {
       bad(`${p}.${k}`, `unknown key (expected ${LAYER_KEYS.join(', ')})`);
     }
-    for (const k of LAYER_KEYS.filter((x) => x !== 'front' && !Object.hasOwn(v, x))) {
+    for (const k of LAYER_KEYS.filter((x) => x !== 'front' && x !== 'rgba' && !Object.hasOwn(v, x))) {
       bad(`${p}.${k}`, 'missing');
     }
     const kind = LAYER_KINDS.find((x) => x === v['kind']);
@@ -142,6 +168,10 @@ export function decodeShotSource(raw: unknown, shot: BgId): Result<ShotSource, s
     if (kind !== undefined && (typeof mask !== 'string' || !MASK_RE[kind].test(mask))) {
       bad(`${p}.mask`, `${JSON.stringify(mask) ?? 'undefined'} is not mask.${kind === 'figure' ? 'fig' : kind}.<name>.png`);
     }
+    const rgba = v['rgba'];
+    if (Object.hasOwn(v, 'rgba') && (kind === 'figure' || typeof mask !== 'string' || rgba !== mask.replace(/^mask\./, 'rgba.'))) {
+      bad(`${p}.rgba`, 'expected the matching rgba.<kind>.<name>.png for a hair or plane mask');
+    }
     const pivot = inCrop(`${p}.pivot`, v['pivot']);
     const depth = v['depth'];
     if (typeof depth !== 'number' || !Number.isFinite(depth) || depth < 0 || depth > 1) {
@@ -153,13 +183,13 @@ export function decodeShotSource(raw: unknown, shot: BgId): Result<ShotSource, s
     }
     if (issues.length === before && kind !== undefined && pivot !== null) {
       // Every field checked above.
-      layers.push({ name, kind, char: char as CharId | null, mask: mask as string, pivot, depth: depth as number, front: front as boolean });
+      layers.push({ name, kind, char: char as CharId | null, mask: mask as string, pivot, depth: depth as number, front: front as boolean, ...(typeof rgba === 'string' ? { rgba } : {}) });
     }
   }
   if (issues.length > 0 || crop === null || focus === null) {
     return { ok: false, error: issues };
   }
-  return { ok: true, value: { crop, focus, q: q as number, layers } }; // q checked above
+  return { ok: true, value: { crop, focus, q: q as number, layers, ambient } }; // q checked above
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -428,6 +458,53 @@ function cutOut(mask: Raster, original: Raster, crop: Box): Layer<Raster> | null
   return { box, fill };
 }
 
+/** Rebuild the opaque shot in the renderer's order to check straight color as well as independent matte registration. */
+function recompositionProblem(cuts: ReadonlyMap<SourceLayer, Layer<Raster>>, shot: Shot, plate: Raster, original: Raster, crop: Box): string | null {
+  const layers = [...cuts.keys()];
+  const planes = layers.filter((l) => l.kind === 'plane').sort((a, b) => a.depth - b.depth);
+  const cast = shot.cast.flatMap((m) => layers.filter((l) => l.kind !== 'plane' && l.char === m.char));
+  const ordered = [...planes.filter((l) => !l.front), ...cast, ...planes.filter((l) => l.front)];
+  const rebuilt = cropRaster(plate, crop);
+  // A legacy cut has only its already-composited colors. Pixels under it cannot independently witness a new sidecar.
+  const coverage = new Uint8Array(rebuilt.w * rebuilt.h);
+  for (const l of ordered) {
+    const layer = cuts.get(l);
+    if (layer === undefined) continue;
+    const [x0, y0, w, h] = layer.box;
+    const colors = layer.fill.data;
+    const kind = l.rgba === undefined ? 1 : 2;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const from = (y * w + x) * 4;
+        const alpha = colors[from + 3] ?? 0;
+        if (alpha === 0) continue;
+        const index = (y0 + y) * rebuilt.w + x0 + x;
+        if (coverage[index] !== 0 && coverage[index] !== kind) {
+          return `recomposition: ${l.name} overlaps a cut-out with a different color representation; provide straight RGBA for both`;
+        }
+        coverage[index] = kind;
+        if (kind === 1) continue;
+        const to = index * 4;
+        for (let k = 0; k < 3; k++) {
+          rebuilt.data[to + k] = Math.round(((colors[from + k] ?? 0) * alpha + (rebuilt.data[to + k] ?? 0) * (255 - alpha)) / 255);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < coverage.length; i++) {
+    if (coverage[i] === 1) continue;
+    const x = crop[0] + i % rebuilt.w;
+    const y = crop[1] + Math.floor(i / rebuilt.w);
+    const source = (y * original.w + x) * 4;
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs((rebuilt.data[i * 4 + k] ?? 0) - (original.data[source + k] ?? 0)) > 1) {
+        return `recomposition differs from original.png by more than 1 at (${x}, ${y}), RGB channel ${k}`;
+      }
+    }
+  }
+  return null;
+}
+
 /** R7's measure: the mean, over the mask's core (value >= 128) inside the crop, of the max-channel |plate − original|. */
 function inpaintMean(mask: Raster, plate: Raster, original: Raster, crop: Box): number {
   let [sum, n] = [0, 0];
@@ -609,6 +686,10 @@ function declarationProblems(shot: Shot, source: ShotSource): string[] {
     problems.push(`${s}: a plane layer in a shot without a cast (a cast-less src shot's sheet is not listed yet)`);
   }
   for (const m of shot.cast) {
+    const hair = source.layers.filter((l) => l.kind === 'hair' && l.char === m.char);
+    if (hair.some((l) => l.rgba !== undefined) && hair.some((l) => l.rgba === undefined)) {
+      problems.push(`${s}: ${m.char}'s detached hair needs a straight RGBA sidecar for every lock`);
+    }
     const figures = source.layers.filter((l) => l.kind === 'figure' && l.char === m.char);
     if (m.figure && figures.length === 0) {
       problems.push(`${s}: ${m.char} has figure: true but no figure layer (R9: a hop / bounce member is cut out)`);
@@ -711,12 +792,23 @@ export async function extractShot(input: ExtractInput): Promise<Result<Extracted
   };
   const toPlate = (p: readonly [number, number]): readonly [number, number] => [p[0] - crop[0], p[1] - crop[1]];
 
+  const cuts = new Map<SourceLayer, Layer<Raster>>();
   const cutLayer = async (l: SourceLayer): Promise<Layer<Raster> | null> => {
     const m = await need(l.mask);
     if (m === null) {
       return null;
     }
-    const layer = cutOut(m, original, crop);
+    const color = l.rgba === undefined ? original : await need(l.rgba);
+    if (color === null) return null;
+    if (l.rgba !== undefined) {
+      for (let i = 0; i < W * H; i++) {
+        if (color.data[4 * i + 3] !== maskValue(m, i)) {
+          problems.push(`${s}/${l.rgba}: alpha differs from ${l.mask} coverage at (${i % W}, ${Math.floor(i / W)})`);
+          break;
+        }
+      }
+    }
+    const layer = cutOut(m, color, crop);
     if (layer === null) {
       problems.push(`${s}/${l.mask}: empty`);
       empty.add(l.mask);
@@ -727,6 +819,7 @@ export async function extractShot(input: ExtractInput): Promise<Result<Extracted
       // The layer stays (the run fails on this line), so R9 adds no "no hair lock" for the same cause.
       problems.push(`${s}: ${l.mask} is not inpainted in plate.png (R7: its core differs from original.png by a mean of ${mean.toFixed(1)}/255, not over 8)`);
     }
+    cuts.set(l, layer);
     return layer;
   };
 
@@ -985,6 +1078,7 @@ export async function extractShot(input: ExtractInput): Promise<Result<Extracted
         ...(moments === null ? {} : { feet: moments.feet }),
       },
       hair,
+      ...(source.layers.some((l) => l.char === m.char && l.kind === 'hair' && l.rgba !== undefined) ? { detachedHair: true as const } : {}),
       figure,
       exprs,
     });
@@ -997,11 +1091,28 @@ export async function extractShot(input: ExtractInput): Promise<Result<Extracted
       planes.push({ layer, depth: l.depth, pivot: toPlate(l.pivot), front: l.front });
     }
   }
+  if (problems.length === 0 && source.layers.some((l) => l.rgba !== undefined)) {
+    const issue = recompositionProblem(cuts, shot, plate, original, crop);
+    if (issue !== null) problems.push(`${s}: ${issue}`);
+  }
+  const ambient: AmbientLayer<Raster>[] = [];
+  for (const { kind, src, at } of source.ambient) {
+    const tile = await input.load(src);
+    if (tile === null) {
+      problems.push(`${s}: ${src} missing`);
+    } else if (tile.w !== at[2] || tile.h !== at[3]) {
+      problems.push(`${s}/${src}: ${tile.w} × ${tile.h}, expected a ${at[2]} × ${at[3]} flicker tile`);
+    } else if (!tile.data.some((v, i) => i % 4 === 3 && v > 0)) {
+      problems.push(`${s}/${src}: fully transparent flicker tile`);
+    } else {
+      ambient.push({ kind, layer: { box: at, fill: tile } });
+    }
+  }
   const depth = await input.loadDepth();
   if (depth === null) {
     problems.push(`${s}: depth.png missing`);
   }
-  const layers: ShotLayers<Raster> = { shot: s, frame: shot.frame, w: crop[2], h: crop[3], cast: members, planes, focus: toPlate(source.focus) };
+  const layers: ShotLayers<Raster> = { shot: s, frame: shot.frame, w: crop[2], h: crop[3], cast: members, planes, focus: toPlate(source.focus), ...(ambient.length ? { ambient } : {}) };
   // R9 (castProblems, shared with the placeholders), less a member's line whose mask was reported empty above.
   for (const m of members) {
     const hairEmpty = source.layers.some((l) => l.kind === 'hair' && l.char === m.char && empty.has(l.mask));

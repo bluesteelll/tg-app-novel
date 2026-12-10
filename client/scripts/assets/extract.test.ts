@@ -77,6 +77,112 @@ function pxIn(r: Raster | undefined, [x, y, w, h]: Box): number[] {
 }
 
 describe('extract', () => {
+  const glow = { kind: 'flicker', src: 'ambient.flicker.png', at: [10, 12, 4, 2] };
+
+  test('source flicker packs the registered straight RGBA pixels and its default rig', async () => {
+    const fx = syntheticShot({ crop: [2, 4, 156, 312] });
+    const bytes = Uint8Array.from([0, 0, 0, 0, 255, 180, 90, 120, 255, 200, 80, 196, 0, 0, 0, 0]);
+    const tile = { w: 4, h: 2, data: Uint8Array.from([...bytes, ...bytes]) };
+    const files = new Map(fx.files).set(glow.src, tile);
+    const need = needOf('ch1', [['neutral', false]]);
+    const layers = layersOf(await extract({ ...fx, files, json: { ...fx.json, ambient: [glow] } }, [need]));
+    const pack = packShot(layers);
+    const rig = shotRig(layers, pack, need.need, new Uint8Array(COARSE.cols * COARSE.rows));
+    const member = pack.ambient?.[0]?.member;
+    expect(rig.ambient).toEqual([{ kind: 'flicker', member, amp: 0.5, hz: 2, z: 'back' }]);
+    if (member === undefined) throw new Error('missing packed flicker');
+    expect(member.at).toEqual(glow.at);
+    expect(member.file).toBe('sheet/cafe');
+    const sheet = pack.files.get(member.file);
+    if (sheet === undefined) throw new Error('missing sheet');
+    expect(pxIn(shotFileRaster(sheet), member.frame)).toEqual([...tile.data]);
+  });
+
+  test('source flicker refuses unsupported kinds, escaping paths and off-grid registration', () => {
+    const fx = syntheticShot();
+    for (const bad of [{ kind: 'particles' }, { src: '../other/glow.png' }, { at: [2, 1, 4, 2] }, { at: [158, 20, 4, 2] }, { at: [0, 0, 0, 2] }]) {
+      expect(decodeShotSource({ ...fx.json, ambient: [{ ...glow, ...bad }] }, 'cafe' as BgId).ok).toBe(false);
+    }
+    expect(decodeShotSource({ ...fx.json, ambient: [glow] }, 'cafe' as BgId).ok).toBe(true);
+  });
+
+  test('source flicker refuses missing, mis-sized and invisible tiles', async () => {
+    const fx = syntheticShot();
+    const files = new Map(fx.files);
+    const input = { ...fx, files, json: { ...fx.json, ambient: [glow] } };
+    for (const [w, h] of [[0, 0], [2, 4], [4, 2]] as const) {
+      if (w > 0) files.set(glow.src, { w, h, data: new Uint8Array(w * h * 4) });
+      const r = await extract(input, []);
+      expect(r.ok ? [] : r.error).toEqual([expect.stringContaining(glow.src)]);
+    }
+  });
+
+  test('straight hair retains a white half-alpha edge over black or red and marks the cast rig', async () => {
+    const fx = syntheticShot();
+    const files = new Map(fx.files);
+    const plate = files.get('plate.png');
+    if (!plate) throw new Error('missing fixture plate');
+    const sidecar = { ...plate, data: new Uint8Array(plate.data.length) };
+    const mask = { ...plate, data: new Uint8Array(plate.data.length) };
+    const original = { ...plate, data: Uint8Array.from(plate.data) };
+    const pixel = (20 * fx.w + 20) * 4;
+    plate.data.set([0, 0, 0, 255], pixel);
+    for (const [file, frame] of files) {
+      if (file.startsWith('ally.')) frame.data.set([0, 0, 0, 255], pixel);
+    }
+    sidecar.data.set([255, 255, 255, 128], pixel);
+    mask.data.set([255, 255, 255, 128], pixel);
+    original.data.set([128, 128, 128, 255], pixel);
+    const rgba = 'rgba.hair.ally.0.png';
+    const hair = { kind: 'hair', char: 'ally', mask: 'mask.hair.ally.0.png', rgba, pivot: [20, 20], depth: 0.5 };
+    files.set(rgba, sidecar).set(hair.mask, mask).set('original.png', original);
+    const input = { ...fx, files, json: { ...fx.json, layers: { hair } } };
+    const need = needOf('ch1', [['neutral', false]]);
+    const r = await extract(input, [need]);
+    const layers = layersOf(r);
+    const lock = layers.cast[0]?.hair[0]?.layer.fill;
+    expect(pxIn(lock, [0, 0, 1, 1])).toEqual([255, 255, 255, 128]);
+    const pack = packShot(layers);
+    const rig = shotRig(layers, pack, need.need, new Uint8Array(COARSE.cols * COARSE.rows));
+    expect(rig.cast[0]).toHaveProperty('detachedHair', true);
+    const over = (bg: number[]) => bg.map((c, i) => Math.round(((lock?.data[i] ?? 0) * 128 + c * 127) / 255));
+    expect(over([0, 0, 0])).toEqual([128, 128, 128]);
+    expect(over([255, 0, 0])).toEqual([255, 128, 128]);
+    original.data[pixel] = 126;
+    const wrongPaint = await extract(input, [need]);
+    expect(wrongPaint.ok ? [] : wrongPaint.error).toEqual([expect.stringContaining('recomposition')]);
+    original.data[pixel] = 129;
+    expect((await extract(input, [need])).ok).toBe(true);
+    sidecar.data[pixel + 3] = 127;
+    const wrongMatte = await extract(input, [need]);
+    expect(wrongMatte.ok ? [] : wrongMatte.error).toEqual([expect.stringContaining('coverage')]);
+  });
+
+  test('a straight foreground plane retains its own color over a legacy hair source', async () => {
+    const fx = syntheticShot({ plane: true });
+    const files = new Map(fx.files);
+    const mask = files.get('mask.plane.0.png');
+    if (!mask) throw new Error('missing plane mask');
+    const rgba = 'rgba.plane.0.png';
+    const data = Uint8Array.from(mask.data, (v, i) => i % 4 === 3 ? v : [40, 90, 60][i % 4] ?? 0);
+    files.set(rgba, { ...mask, data });
+    const sourceLayers = fx.json['layers'] as Record<string, Record<string, unknown>>;
+    const plane = { ...sourceLayers['plane_0'], rgba };
+    const input = { ...fx, files, json: { ...fx.json, layers: { ...sourceLayers, plane_0: plane } } };
+    const layers = layersOf(await extract(input, []));
+    const pixels = layers.planes?.[0]?.layer.fill.data;
+    const edge = pixels?.findIndex((a, i) => i % 4 === 3 && a > 0 && a < 255) ?? -1;
+    expect(edge).toBeGreaterThan(2);
+    expect([...(pixels?.slice(edge - 3, edge) ?? [])]).toEqual([40, 90, 60]);
+    expect(layers.cast[0]).not.toHaveProperty('detachedHair');
+    files.delete(rgba);
+    const missing = await extract(input, []);
+    expect(missing.ok ? [] : missing.error).toEqual([expect.stringContaining(rgba)]);
+    files.set(rgba, { w: 1, h: 1, data: Uint8Array.of(40, 90, 60, 200) });
+    const small = await extract(input, []);
+    expect(small.ok ? [] : small.error).toEqual([expect.stringContaining("not original.png's")]);
+    expect(decodeShotSource({ ...fx.json, layers: { ...sourceLayers, plane_0: { ...plane, rgba: '../other/rgba.plane.0.png' } } }, 'cafe' as BgId).ok).toBe(false);
+  });
   test("assets: an expression's diff becomes one expression layer", async () => {
     // §4.2 step 2: smile changes the mouth and blushes both cheeks; its layer is the crop of ally.smile.png over the bbox
     // of everything it changes, dilated 4 px and evened, on the plate (the crop is the whole original here).
