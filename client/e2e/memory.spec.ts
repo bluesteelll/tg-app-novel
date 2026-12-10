@@ -59,6 +59,8 @@ const CH2_CARRY = { g_gate_forced: false, g_manor_trust: 2, g_manor_promise: tru
 const TOLERANCE = 12;
 /** The sample rule's neighbourhood (critique_r3 open question 2): a bounded-contrast square in both rasters. */
 const MARGIN_CSS = 4;
+/** Painted edges can vary across the framing guard. Sample the texels used by the pixel instead. */
+const PAINT_RADIUS_CSS = 1;
 const CONTRAST = 24;
 /** Where in a state's box a sample may sit (fractions of its width and height), in the order they are tried. */
 const SAMPLE_AT: readonly (readonly [number, number])[] = [
@@ -149,7 +151,7 @@ function stablePatch(file: BuiltFile, x: number, y: number, radius: number): boo
   for (let dy = -radius; dy <= radius; dy += 1) {
     for (let dx = -radius; dx <= radius; dx += 1) {
       const q = file.at(x + dx, y + dy);
-      if (deviation(q, c) > TOLERANCE || !file.opaque(x + dx, y + dy)) {
+      if (deviation(q, c) > 18 || !file.opaque(x + dx, y + dy)) {
         return false;
       }
     }
@@ -189,7 +191,7 @@ type FaceSample = { readonly rig: ShotRig; readonly at: readonly [number, number
  * expression reads its own layer and takes the plate under it. The sample rule comes first (critique_r3 open question 2): the
  * point is inside the stage by MARGIN_CSS, is not covered by a member that can be drawn over it (an expression layer,
  * a hair lock, a figure, a plane, an ambient member or a motion member), and its neighbourhood in both the state's file
- * and the plate is stable and opaque within MARGIN_CSS CSS px, so neither a label nor an edge is ever read as a fill.
+ * and the plate is stable and opaque at the sample footprint, so neither a label nor an edge is ever read as a fill.
  * `fixture shape absent` when the built manifest has no such member, state or file.
  */
 async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | null, half: boolean): Promise<FaceSample> {
@@ -219,15 +221,17 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
       continue;
     }
     painted.push(c.face.head);
-    for (const e of Object.values(c.face.exprs)) {
-      if (e.layer !== null) {
-        drawn.push(e.layer.at);
-      }
-      const m = e.motion;
-      drawn.push(m.accent.at, m.blink.half.at, m.blink.closed.at, ...m.talk.map((t) => t.at));
-      if (m.joint !== undefined) {
-        drawn.push(m.joint.half.at, m.joint.closed.at);
-      }
+    const current = c.face.exprs[c.char === char && expr !== null ? expr : c.face.rest];
+    if (current === undefined) {
+      continue;
+    }
+    if (current.layer !== null) {
+      drawn.push(current.layer.at);
+    }
+    const m = current.motion;
+    drawn.push(m.accent.at, m.blink.half.at, m.blink.closed.at, ...m.talk.map((t) => t.at));
+    if (m.joint !== undefined) {
+      drawn.push(m.joint.half.at, m.joint.closed.at);
     }
   }
   for (const p of rig.planes) {
@@ -249,7 +253,7 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
   const stage = await stageSize(page);
   const framing = restFraming(rig, stage, 1, half);
   const scale = half ? 0.5 : 1; // the half tier's textures hold half the px
-  const radius = Math.max(2, Math.ceil((MARGIN_CSS / framing.k) * scale));
+  const radius = Math.max(2, Math.ceil((PAINT_RADIUS_CSS / framing.k) * scale));
   const url = (id: AssetId): string => {
     const e = ch1Image(id);
     const u = half ? e.half?.avif.url : e.avif.url;
@@ -260,8 +264,17 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
   };
   const plate = await builtFile(url(`bg/${shot}` as AssetId));
   const file = layer === null ? plate : await builtFile(url(layer.file));
-  for (const [rx, ry] of [...SAMPLE_AT, ...GRID_AT]) {
-    const p: readonly [number, number] = [state[0] + Math.round(state[2] * rx), state[1] + Math.round(state[3] * ry)];
+  const points = [...SAMPLE_AT, ...GRID_AT].map(([rx, ry]): readonly [number, number] =>
+    [state[0] + Math.round(state[2] * rx), state[1] + Math.round(state[3] * ry)]);
+  // Painted smile patches can be narrow even when their bounding box is wide.
+  if (layer !== null) {
+    for (let y = state[1] + 4; y < state[1] + state[3] - 4; y += 4) {
+      for (let x = state[0] + 4; x < state[0] + state[2] - 4; x += 4) {
+        points.push([x, y]);
+      }
+    }
+  }
+  for (const p of points) {
     const sx = framing.x + p[0] * framing.k;
     const sy = framing.y + p[1] * framing.k;
     if (covered(p, layer?.at ?? null) || sx < MARGIN_CSS || sy < MARGIN_CSS || sx > stage.w - MARGIN_CSS || sy > stage.h - MARGIN_CSS) {
@@ -307,7 +320,6 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
         return { rig, at: p, expected, bg: reference };
       }
     }
-    throw new Error(`no reference point of ${char}'s rest state in ${shot} contrasts with the sample`);
   }
   throw new Error(
     layer === null

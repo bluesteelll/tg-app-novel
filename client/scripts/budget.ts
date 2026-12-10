@@ -23,6 +23,7 @@ import {
   worldHasSections,
 } from './assets/manifest.ts';
 import type { AssetUsage, RoomUsage } from './assets/manifest.ts';
+import { imageFacts } from './assets/encode.ts';
 import { imageKind } from './assets/placeholder.ts';
 import type { ImageKind } from './assets/placeholder.ts';
 import { decodeChapterList, decodeStoryUsage } from './story/emit.ts';
@@ -410,8 +411,6 @@ export function evaluate(inputs: BudgetInputs, limits: Limits): Row[] {
     ...LAZY_FAMILIES.map((family) => lazyRow(inputs, family, entryClosure, sizes, limits)),
     sumRow('all JS (br)', inputs.files, (p) => JS.test(p), limits.allJsBr),
     sumRow('CSS total (br)', inputs.files, (p) => p.endsWith('.css'), limits.cssBr),
-    ...inputs.files.filter((file) => /^assets\/item-atlas-[\w-]+\.webp$/.test(file.path))
-      .map((file) => measured('public item thumbnails', file.rawBytes, 12_000, 'lazy WebP atlas')),
     htmlRow(sizes, limits),
   ];
 }
@@ -1934,8 +1933,28 @@ function issueText(issue: unknown): string {
   return `${String(i.path)}: ${String(i.detail)}`;
 }
 
+/** The fixed public atlas is an on-demand image with five square item cells. */
+async function itemArtRows(inputs: BudgetInputs, dir: string, clientRoot: string): Promise<Row[]> {
+  const name = 'public item thumbnails';
+  const limit = 12_000;
+  const source = 'src/ui/item-art/item-atlas.webp';
+  if (!existsSync(path.join(clientRoot, source))) {
+    return [];
+  }
+  const built = inputs.files.filter((file) => /^assets\/item-atlas-[\w-]+\.webp$/.test(file.path));
+  const file = built[0];
+  if (built.length !== 1 || file === undefined || inputs.manifest?.[source]?.file !== file.path) {
+    return [failed(name, limit, 'expected one built WebP for the item atlas in the Vite manifest')];
+  }
+  const image = await imageFacts(readFileSync(path.join(dir, file.path)));
+  if (image?.format !== 'webp' || image.w !== 320 || image.h !== 64 || image.channels !== 4) {
+    return [failed(name, limit, 'item atlas must be a 320×64 RGBA WebP')];
+  }
+  return [measured(name, file.rawBytes, limit, 'lazy WebP, 80 KiB decoded')];
+}
+
 /** Runs the CLI; returns the exit code. */
-export function main(argv: readonly string[], clientRoot: string): number {
+export async function main(argv: readonly string[], clientRoot: string): Promise<number> {
   let dist = 'dist';
   let root = path.resolve(clientRoot, '..');
   for (let i = 0; i < argv.length; i++) {
@@ -1957,9 +1976,10 @@ export function main(argv: readonly string[], clientRoot: string): number {
     console.error(`budget: ${distDir} does not exist; run vite build first`);
     return 1;
   }
-  const { inputs, problems } = readInputs(distDir, path.join(root, 'client'));
+  const projectClient = path.join(root, 'client');
+  const { inputs, problems } = readInputs(distDir, projectClient);
   const assets = readAssetInputs(root);
-  const rows = [...evaluate(inputs, LIMITS), ...evaluateAssets(inputs, assets, LIMITS)];
+  const rows = [...evaluate(inputs, LIMITS), ...await itemArtRows(inputs, distDir, projectClient), ...evaluateAssets(inputs, assets, LIMITS)];
   console.log(`budget: dist ${distDir}; ${inputs.files.length} files; root ${root}; brotli q11; KB = 1000 B, MiB = 1,048,576 B`);
   for (const problem of problems) {
     console.log(`budget: ${problem}`);
@@ -1993,5 +2013,5 @@ function invokedDirectly(moduleUrl: string): boolean {
 
 if (invokedDirectly(import.meta.url)) {
   const clientRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  process.exitCode = main(process.argv.slice(2), clientRoot);
+  process.exitCode = await main(process.argv.slice(2), clientRoot);
 }

@@ -360,7 +360,10 @@ function installMockBackButton(win: Window, press: () => void): (visible: boolea
     }
   });
   doc.body.append(back);
-  return (visible) => { back.hidden = !visible; };
+  return (visible) => {
+    back.hidden = !visible;
+    doc.documentElement.style.setProperty('--mock-back-height', visible ? '44px' : '0px');
+  };
 }
 
 /** Puts the transport behind the bootstrap's proxy, answers what TWA queued at load, and exposes `window.__tgMock`. */

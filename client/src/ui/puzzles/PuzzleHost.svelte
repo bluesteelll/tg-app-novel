@@ -360,7 +360,8 @@
     box-sizing: border-box;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: calc(var(--app-inset-top, 0px) + 16px) calc(var(--app-inset-right, 0px) + 20px)
+    padding: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) + 16px)
+      calc(var(--app-inset-right, 0px) + 20px)
       calc(var(--app-inset-bottom, 0px) + 16px) calc(var(--app-inset-left, 0px) + 20px);
     /* The scene draws the puzzle's close-up. Keep the centre clear between the text bands. */
     --panel: var(--tg-theme-bg-color, #17171c);
