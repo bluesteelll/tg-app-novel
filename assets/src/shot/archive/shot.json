@@ -1,0 +1,26 @@
+{
+  "crop": [
+    0,
+    0,
+    1080,
+    2048
+  ],
+  "focus": [
+    600,
+    864
+  ],
+  "q": 45,
+  "layers": {
+    "lock_stranger": {
+      "kind": "hair",
+      "char": "stranger",
+      "mask": "mask.hair.stranger.1.png",
+      "rgba": "rgba.hair.stranger.1.png",
+      "pivot": [
+        825,
+        811
+      ],
+      "depth": 0.72
+    }
+  }
+}

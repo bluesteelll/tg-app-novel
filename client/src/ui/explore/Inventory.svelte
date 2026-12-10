@@ -5,7 +5,7 @@
   import type { Lang } from '../../i18n/index.ts';
   import type { DocId } from '../../world/types.ts';
   import type { DocView, ItemView } from '../explore-view.svelte.ts';
-  import { GLYPH_PATHS, GLYPH_VIEWBOX } from '../glyphs.ts';
+  import ItemArt from '../ItemArt.svelte';
 
   type Props = { lang: Lang; items: readonly ItemView[]; docs: readonly DocView[]; onread: (doc: DocId) => void };
 
@@ -47,7 +47,7 @@
         <ul class="rows">
           {#each items as item (item.id)}
             <li class="item">
-              <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[item.glyph]} /></svg>
+              <ItemArt item={item.id} glyph={item.glyph} size={32} />
               <span class="text">
                 <span class="name">{item.name}</span>
                 <!-- One line: the runs' texts must concatenate to the description's own text. -->
@@ -118,13 +118,6 @@
     gap: 12px;
   }
 
-  .glyph {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    fill: currentColor;
-    fill-rule: evenodd;
-  }
 
   .text {
     display: flex;

@@ -360,10 +360,20 @@
     box-sizing: border-box;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: calc(var(--app-inset-top, 0px) + 16px) calc(var(--app-inset-right, 0px) + 20px)
+    padding: calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) + 16px)
+      calc(var(--app-inset-right, 0px) + 20px)
       calc(var(--app-inset-bottom, 0px) + 16px) calc(var(--app-inset-left, 0px) + 20px);
-    background: var(--tg-theme-bg-color, #17171c);
+    /* The scene draws the puzzle's close-up. Keep the centre clear between the text bands. */
+    --panel: var(--tg-theme-bg-color, #17171c);
+    background: linear-gradient(to bottom, var(--panel) 8%, transparent 28%, transparent 47%, var(--panel) 67%);
     color: var(--tg-theme-text-color, #fff);
+  }
+
+  .wrap > h2,
+  .wrap > .prompt {
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 4px 8px;
   }
 
   h2,

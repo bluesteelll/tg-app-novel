@@ -26,8 +26,8 @@ import type { FaceTerm, MotionCommand, MotionNode, MotionProp, MotionTarget, Sce
 import type { Affine } from './motion/warp.ts';
 import type { AssetError, AssetRegistry, GeneratedId, LabelSpec, ReservationId, TextureHandle } from './registry.ts';
 import type { AmbientSource, RenderLoop, Ticker } from './render-loop.ts';
-import { CAM_MS, camFraming, driveWorld, faceLayers, faceMotion, facesOf, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
-import type { LayerPlan, MotionPlan, StageXform, WorldDelta } from './shot-view.ts';
+import { CAM_MS, camFraming, driveWorld, faceLayers, faceMotion, facesOf, hasDetachedHair, motionSlots, restFraming, shotSlots, worldOf } from './shot-view.ts';
+import type { MotionPlan, StageXform, WorldDelta } from './shot-view.ts';
 
 /** GSAP's ticker for the render loop: one clock for tweens and frames (K6); tweens update before the frame draws. */
 export const gsapTicker: Ticker = {
@@ -411,8 +411,6 @@ function unionBox(a: Box4, b: Box4): Box4 {
   return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
 }
 
-/** The same box (plate px). */
-const sameBox = (a: Box4, b: Box4): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 /**
  * The plate's lattice (05a §5.6): 25 x 47 vertices, vertex (i, j) at (i w / 24, j h / 46). Declared here, not read from
  * the kit's warp module: the mesh is asked for at a drive's registration whatever the kit carries.
@@ -449,9 +447,6 @@ const FX_MS: Readonly<Record<'shake' | 'flash', number>> = { shake: 400, flash: 
 /** The `fx: shake` jitter of the world container: a decaying oscillation, in stage px. */
 const FX_SHAKE_PX = 6;
 const FX_SHAKE_HZ = 12;
-/** The pivot of the hair lock a plan draws (`CastRig.hair[].pivot`); null for an expression layer or a figure plane. */
-const hairPivot = (rig: ShotRig, p: LayerPlan): readonly [number, number] | null =>
-  p.kind === 'hair' ? (rig.cast.find((m) => m.char === p.char)?.hair.find((k) => k.member.file === p.file && sameBox(k.member.at, p.at))?.pivot ?? null) : null;
 
 /** The same expression for the same characters. */
 function sameFaces(a: ReadonlyMap<CharId, ExprId>, b: ReadonlyMap<CharId, ExprId>): boolean {
@@ -554,7 +549,7 @@ type Hold<T> = Promise<Result<TextureHandle<T>, AssetError>>;
 type Held<T> = { readonly hold: Hold<T>; bound: TextureHandle<T> | null; failed: boolean };
 type View<T> = { readonly slot: string; readonly handle: TextureHandle<T>; readonly sprite: SpriteRef };
 /**
- * A part of a shot root (shots §5.1): a face's expression group (`expr`) or a member's figure plane (null), one node
+ * A part of a shot root (shots §5.1): a face's expression group (`expr`), its detached locks or a figure (null), one node
  * over the plate whose sprites draw frames of the records their views hold (the sheet, the face file). `area`: the
  * union of its sprites' plate boxes (a face patch covers it, S15). A plane of the shot is one too (`plane`), so it
  * lives and dies with the root exactly as a part does.
@@ -605,7 +600,7 @@ type MotionGroup<T> = {
  * A shot's drive (SH8, 05a §5.4): its source's removal from the loop and the plate mesh it writes, for the shot root
  * whose groups keep it alive. `fields`: the rig's warp fields, decoded once on the first step.
  */
-type ShotDrive<T> = { readonly root: BackdropView<T>; off: () => void; readonly mesh: MeshRef | null; fields: WarpFields | undefined };
+type ShotDrive<T> = { readonly root: BackdropView<T>; off: () => void; mesh: MeshRef | null; fields: WarpFields | undefined };
 /** The kit's warp fields, without importing the lazy motion directory for a value. */
 type WarpFields = ReturnType<NonNullable<ShotMotionKit['warp']>['warpFields']>;
 /** A group is built only with its eyes and brows (C3); the joint pair and the mouths are drawn when live. */
@@ -1118,31 +1113,27 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         dropMotion(g);
       }
     }
+    // A detached lock can keep the drive alive after its last expression animator has left.
+    dropDrive(v);
     // The backdrop's ambient sources go now, at the change's start, as its motion groups do.
     dropAmbientSources(v);
   };
 
-  // The drive (lane SH8, 05a §5.4): one source per shot whose rig carries a cast, refcounted on the shot's live motion
-  // groups. It is made with the shot's first group, after that group's own face source, and dropped with the last one;
-  // while the loop is frozen none is made, and a live -> frozen flip drops it at the next sync (H4, H8).
+  // Legacy shots own their drive through the live motion groups. A detached lock keeps it through expression changes.
   const drives = new Map<BackdropView<T>, ShotDrive<T>>();
   const hasLiveGroup = (root: BackdropView<T>): boolean => [...groups.values()].some((g) => g.root === root);
   /**
-   * The drive goes, and the plate mesh with it (RULING 85 b): the mesh exists exactly while the drive does. `restore`:
+   * A suspended or removed drive releases its plate mesh (RULING 85 b). With `restore`,
    * the plate sprite draws again and every node only the drive writes goes back to rest - not on a rebuild, whose
    * adapter's display objects are already gone.
    */
-  const dropDrive = (root: BackdropView<T>, restore = true): void => {
-    const have = drives.get(root);
-    if (have === undefined) {
-      return;
-    }
-    drives.delete(root);
-    have.off();
+  const releaseDriveMesh = (have: ShotDrive<T>, restore: boolean): void => {
+    const root = have.root;
     drift = { x: 0, y: 0 };
     pushWorld();
     if (have.mesh !== null) {
       adapter.dropMesh?.(root.node.content, have.mesh);
+      have.mesh = null;
       if (restore) {
         adapter.set(root.sprite, { alpha: 1 });
       }
@@ -1153,11 +1144,17 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       // an unwarped plate. A kit without the warp math wrote none of them.
       const w = kit?.warp;
       if (w !== undefined) {
-        for (const p of root.shot?.parts.values() ?? []) {
+        for (const [key, p] of root.shot?.parts ?? []) {
           if (p.plane !== undefined) {
             adapter.set(p.plane.shift, { x: 0, y: 0 });
           }
-          if (p.expr !== null) {
+          if (key.startsWith('hair:')) {
+            dropLocks(p.group, p.locks);
+            for (const l of p.locks) {
+              adapter.set(l.view.sprite, { alpha: 1 });
+            }
+          }
+          if (p.expr !== null || key.startsWith('hair:')) {
             adapter.matrix?.(p.group, w.IDENTITY);
           }
         }
@@ -1170,6 +1167,14 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           adapter.set(a.node.depth, { x: 0, y: 0 });
         }
       }
+    }
+  };
+  const dropDrive = (root: BackdropView<T>, restore = true): void => {
+    const have = drives.get(root);
+    if (have !== undefined) {
+      drives.delete(root);
+      have.off();
+      releaseDriveMesh(have, restore);
     }
   };
   /**
@@ -1225,7 +1230,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     drift = driveWorld(shot.rig, size, f, c, drive.g0);
     pushWorld();
     for (const [i, m] of shot.rig.cast.entries()) {
-      if (m.face === null) {
+      if (m.face === null && !m.detachedHair) {
         continue;
       }
       // The head node takes its group's affine: its part and its motion group, which hold the expression, the blink,
@@ -1234,6 +1239,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       const part = shot.parts.get(`face:${m.char}`);
       if (part !== undefined) {
         adapter.matrix?.(part.group, affine);
+      }
+      const locks = shot.parts.get(`hair:${m.char}`);
+      if (locks !== undefined) {
+        adapter.matrix?.(locks.group, affine);
       }
       const g = groups.get(m.char);
       if (g !== undefined && g.root === d.root) {
@@ -1284,25 +1293,48 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     nextChangeMs: () => null,
     setMode: () => false,
   });
-  /** The shot's drive on the stage's layer (05a §5.3): a CG's cover holds it. */
-  const driveSource = (d: ShotDrive<T>): AmbientSource => continuousSource('stage', (tc) => writeDrive(d, tc));
-  /** The refcount and the frozen flag: at 0, or under a frozen loop, the drive goes; at 1 or more without one it is made. */
+  const mountPlateMesh = (root: BackdropView<T>, rig: ShotRig): MeshRef | null => {
+    const mesh = adapter.mesh?.(root.node.content, root.handle, { cols: PLATE_COLS, rows: PLATE_ROWS, x: 0, y: 0, w: rig.w, h: rig.h }) ?? null;
+    if (mesh !== null) {
+      adapter.set(root.sprite, { alpha: 0 });
+    }
+    return mesh;
+  };
+  /** Detached locks own their drive across face fades. While frozen its mode listener remains, with no mesh. */
   const reconcileDrive = (root: BackdropView<T>): void => {
-    if (!hasLiveGroup(root) || deps.frozen?.() === true) {
+    const rig = root.shot?.rig;
+    const detached = hasDetachedHair(rig);
+    let frozen = deps.frozen?.() === true;
+    if (rig === undefined || (!detached && (!hasLiveGroup(root) || frozen))) {
       dropDrive(root);
       return;
     }
     if (!drives.has(root)) {
       // The mesh is asked for here, under the same frozen read as the drive (RULING 85 f), never in backdrop().
-      const rig = root.shot?.rig;
-      const mesh = rig === undefined ? null : (adapter.mesh?.(root.node.content, root.handle, { cols: PLATE_COLS, rows: PLATE_ROWS, x: 0, y: 0, w: rig.w, h: rig.h }) ?? null);
+      const mesh = frozen ? null : mountPlateMesh(root, rig);
       const d: ShotDrive<T> = { root, mesh, fields: undefined, off: () => {} };
-      d.off = loop.addAmbient(driveSource(d));
-      drives.set(root, d);
-      if (mesh !== null) {
-        // The plate is the mesh now (02-shot-model.md:7); the sprite under it draws again when the mesh goes.
-        adapter.set(root.sprite, { alpha: 0 });
+      const source = continuousSource('stage', (tc) => writeDrive(d, tc));
+      if (detached) {
+        source.setMode = mode => {
+          if (frozen === mode.frozen) {
+            return false;
+          }
+          frozen = mode.frozen;
+          if (frozen) {
+            releaseDriveMesh(d, true);
+          } else {
+            d.mesh = mountPlateMesh(root, rig);
+          }
+          return true;
+        };
       }
+      try {
+        d.off = loop.addAmbient(source);
+      } catch (e) {
+        releaseDriveMesh(d, true);
+        throw e;
+      }
+      drives.set(root, d);
     }
   };
   /** Every drive, with the stage it was made on (`rebind`): the new stage's sync makes the live shot's own. */
@@ -1681,7 +1713,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     };
     const drawn: LiveMember<T>[] = [];
     for (const p of faceMotion(shot.rig, char, x)) {
-      const slot = p.role === 'talk' ? `talk:${char}` : x === face.rest ? `motion:${p.file}` : `face:${char}`;
+      const motionSlot = `motion:${p.file}`;
+      const restSlot = want.has(motionSlot) ? motionSlot : 'sheet';
+      const slot = p.role === 'talk' ? `talk:${char}` : x === face.rest ? restSlot : `face:${char}`;
       const h = held(slot);
       const f = h === undefined || h.id !== p.file ? null : registry.frames(h, [p.frame]);
       const frame = f?.ok === true ? f.value[0] : undefined;
@@ -2039,16 +2073,17 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     return worldOf(restFraming(rig, adapter.size(), resolution, half), camFraming(rig, adapter.size(), resolution, half, cam));
   };
   /**
-   * One part of a shot root (shots §5.1): `char`'s figure plane (`expr` null), or its expression group at `expr` (the
-   * layer, then the member's hair locks: `faceLayers`, so only that expression's own set, RULINGS 273 O2), on top of the
+   * One part of a shot root (shots §5.1): a member's figure, detached locks, or expression (including legacy locks), on top of the
    * root's content at its member's z. Each sprite draws a frame of the record its slot holds, sized to its plate box;
    * the view keeps the record's handle (identity rule). Undefined when the face file is not live (no live record, or
    * the slot's record is another file than the member's) or nothing is drawn.
    */
-  const part = (root: BackdropView<T>, rig: ShotRig, char: CharId, expr: ExprId | null, handleOf: HandleOf<T>): Part<T> | undefined => {
+  const part = (root: BackdropView<T>, rig: ShotRig, m: ShotRig['cast'][number], kind: 'face' | 'hair' | 'figure', expr: ExprId | null, handleOf: HandleOf<T>): Part<T> | undefined => {
+    const char = m.char;
     const drawn: Array<{ slot: string; h: TextureHandle<T>; frame: T; at: Box4; pivot: readonly [number, number] | null }> = [];
     for (const p of faceLayers(rig, new Map(expr === null ? [] : [[char, expr]]))) {
-      if (p.char !== char || (p.kind === 'figure') !== (expr === null)) {
+      const owner = p.kind === 'layer' || (p.kind === 'hair' && !m.detachedHair) ? 'face' : p.kind;
+      if (p.char !== char || owner !== kind) {
         continue;
       }
       const slot = p.kind === 'layer' ? `face:${char}` : 'sheet';
@@ -2062,12 +2097,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (h === undefined || frame === undefined) {
         return undefined;
       }
-      drawn.push({ slot, h, frame, at: p.at, pivot: hairPivot(rig, p) });
+      drawn.push({ slot, h, frame, at: p.at, pivot: p.kind === 'hair' ? p.pivot : null });
     }
     if (drawn.length === 0) {
       return undefined;
     }
-    const group = adapter.node(root.node.content, expr === null ? `figure:${char}` : `face:${char}`);
+    const group = adapter.node(root.node.content, `${kind}:${char}`);
     const views: View<T>[] = [];
     const locks: HairLock<T>[] = [];
     try {
@@ -2087,7 +2122,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       throw e;
     }
     // Members back to front; a figure plane under its member's face.
-    adapter.set(group, { z: 2 * rig.cast.findIndex((m) => m.char === char) + (expr === null ? 1 : 2) });
+    const z = { figure: 1, face: 2, hair: 2.25 };
+    adapter.set(group, { z: 2 * rig.cast.indexOf(m) + z[kind] });
     return { char, expr, group, views, locks, area: drawn.map((d) => d.at).reduce(unionBox) };
   };
   /** K7: the new group fades in over the old one, or the old one out to the rest; the old one goes at the end. */
@@ -2118,7 +2154,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     }
     for (const m of shot.rig.cast) {
       const fig = `figure:${m.char}`;
-      const plane = m.figure === null || shot.parts.has(fig) ? undefined : part(v, shot.rig, m.char, null, handleOf);
+      const plane = m.figure === null || shot.parts.has(fig) ? undefined : part(v, shot.rig, m, 'figure', null, handleOf);
       if (plane !== undefined) {
         shot.parts.set(fig, plane);
       }
@@ -2134,7 +2170,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if ((old?.expr ?? null) === x) {
         continue;
       }
-      const next = x === null ? undefined : part(v, shot.rig, m.char, x, handleOf);
+      const next = x === null ? undefined : part(v, shot.rig, m, 'face', x, handleOf);
       if (next === undefined && old === undefined) {
         continue;
       }
@@ -2227,6 +2263,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     const v: BackdropView<T> = { slot: layer, handle: h, node, sprite, ...(shot && { shot: { rig: shot.rig, parts: new Map(), anims: shot.rig.cast.map(() => ({ ...REST_ANIM })) } }) };
     try {
       if (shot !== undefined) {
+        for (const m of shot.rig.cast.filter(m => m.detachedHair)) {
+          const locks = part(v, shot.rig, m, 'hair', null, shot.handleOf);
+          if (!locks) {
+            throw new Error('invariant: a detached-hair shot has its registered sheet frames');
+          }
+          v.shot?.parts.set(`hair:${m.char}`, locks);
+        }
         drawFaces(v, shot.faces, shot.handleOf, setNow, () => 0);
         drawPlanes(v, shot.handleOf);
       }
@@ -2832,10 +2875,12 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     syncMotion();
   };
 
-  /** Builds the batch's stage changes on `tl` and hands it to the batch (or ends the batch when it has no time). */
+  /** Adds the batch's available stage changes to its timeline. */
   const compose = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>, tl: Timeline): void => {
     const target = b.target;
     const want = slots(target, b.rigs, b.ambient);
+    const rig = target.bg === null ? undefined : b.rigs?.get(target.bg);
+    const detachedEntry = hasDetachedHair(rig) && bg?.handle.id !== want.get('bg');
     const sec = (ms: number): number => (b.instant ? 0 : Math.max(0, ms) / 1000);
     /** The swap point comes later than the build: at black, or when the old root retires. */
     let later = false;
@@ -2852,8 +2897,10 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
      * also at a fade's midpoint (identity rule item 1). Else the slot is built as a skipped visual.
      */
     const handleFor = (slot: string): TextureHandle<T> | undefined => {
-      const h = got.get(slot);
-      return h === undefined || ended(h) ? undefined : h;
+      const id = want.get(slot);
+      // On a retry only the failed file was taken again. Its companion plate and the other slots are still held.
+      const h = got.get(slot) ?? (detachedEntry && id !== undefined ? holds.get(holderOf(slot))?.get(id)?.bound : null);
+      return h == null || ended(h) ? undefined : h;
     };
     /** A shot part's slot: the batch's take, else the live record an earlier batch's take holds for the target's id. */
     const shotHandle: HandleOf<T> = (slot) => {
@@ -2868,9 +2915,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     };
     /** The target's shot, when its bg has a rig: the root draws its faces. */
     const shotOf = (): Parameters<typeof backdrop>[3] => {
-      const rig = target.bg === null ? undefined : b.rigs?.get(target.bg);
       return rig && { rig, faces: facesOf(target), handleOf: shotHandle };
     };
+    const ready = (): boolean => !detachedEntry || (handleFor('bg') !== undefined && shotHandle('sheet') !== undefined);
     /**
      * The faces of the shot on stage to the target's, over each face command's time (200 ms by default); with `swaps`,
      * built and listed for patchFaces.
@@ -3005,9 +3052,15 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     };
     /** Fade through black: black in over ms / 2, `atBlack` while black, black out over ms / 2. */
     const dip = (ms: number, atBlack: () => void): void => {
+      // A context loss can end the sheet's record between the take and black.
+      const swapAtBlack = (): void => {
+        if (ready()) {
+          atBlack();
+        }
+      };
       const half = sec(ms) / 2;
       if (half === 0) {
-        atBlack();
+        swapAtBlack();
         return;
       }
       const p = { a: fxAlpha };
@@ -3016,7 +3069,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         adapter.fx(p.a);
       };
       tl.to(p, { a: 1, duration: half, onUpdate: write }, 0);
-      tl.call(atBlack, undefined, half);
+      tl.call(swapAtBlack, undefined, half);
       tl.to(p, { a: 0, duration: half, onUpdate: write }, half);
     };
 
@@ -3048,12 +3101,13 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (id !== null && h === undefined) {
         return;
       }
+      const incoming = detachedEntry && h !== undefined ? backdrop('bg', h, 1, shotOf(), ambientOf()) : null;
       if (bg !== null) {
         destroyBackdrop(bg);
         bg = null;
       }
       if (h !== undefined) {
-        bg = backdrop('bg', h, 1, shotOf(), ambientOf());
+        bg = incoming ?? backdrop('bg', h, 1, shotOf(), ambientOf());
       }
     };
     /**
@@ -3180,6 +3234,30 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       drainCues();
     };
 
+    const syncCgView = (): void => {
+      const cgId = want.get('cg') ?? null;
+      if ((cg?.handle.id ?? null) === cgId) {
+        return;
+      }
+      const cgCmd = find(b.cmds, 'cg');
+      const ms = cgCmd === undefined || cgCmd.t === 'cut' ? 0 : cgCmd.ms;
+      const old = cg;
+      const h = handleFor('cg');
+      if (cgId === null && old !== null) {
+        cg = null;
+        fade(old.node.anchor, 1, 0, ms, retire([old], old.node.anchor, [], old.node.content));
+      } else if (h !== undefined) {
+        cg = backdrop('cg', h, 0);
+        fade(cg.node.anchor, 0, 1, ms, old === null ? undefined : retire([old], old.node.anchor));
+      }
+    };
+    if (!ready()) {
+      // The independent CG can cover or reveal the last complete shot while the incoming sheet is unavailable.
+      syncCgView();
+      syncCg();
+      return;
+    }
+
     const scene = find(b.cmds, 'scene');
     if (scene !== undefined) {
       camCut = sec(scene.t === 'cut' ? 0 : scene.ms) / 2;
@@ -3250,10 +3328,11 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
           flat = old !== null && b.rigs !== null && sec(bgCmd.ms) > 0 ? makeFlat('flat:dissolve', snapshotPlan(adapter.size(), resolution), { kind: 'screen' }) : null;
           if (flat !== null && old !== null) {
             const f = flat;
-            destroyBackdrop(old);
-            bg = null;
             try {
-              bg = backdrop('bg', h, 1, shotOf(), ambientOf());
+              const incoming = detachedEntry ? backdrop('bg', h, 1, shotOf(), ambientOf()) : null;
+              destroyBackdrop(old);
+              bg = null;
+              bg = incoming ?? backdrop('bg', h, 1, shotOf(), ambientOf());
             } catch (e) {
               dropFlat(f);
               throw e;
@@ -3332,20 +3411,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
       orderChars(target);
 
-      const cgId = want.get('cg') ?? null;
-      if ((cg?.handle.id ?? null) !== cgId) {
-        const cgCmd = find(b.cmds, 'cg');
-        const ms = cgCmd === undefined || cgCmd.t === 'cut' ? 0 : cgCmd.ms;
-        const old = cg;
-        const h = handleFor('cg');
-        if (cgId === null && old !== null) {
-          cg = null;
-          fade(old.node.anchor, 1, 0, ms, retire([old], old.node.anchor, [], old.node.content));
-        } else if (h !== undefined) {
-          cg = backdrop('cg', h, 0);
-          fade(cg.node.anchor, 0, 1, ms, old === null ? undefined : retire([old], old.node.anchor));
-        }
-      }
+      syncCgView();
     }
 
     syncCg();
@@ -3528,21 +3594,21 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       tl.to({}, { duration: wait.ms / 1000 }, tl.duration());
     }
 
-    if (tl.duration() === 0) {
-      tl.kill();
-      finish(b);
-      return;
-    }
-    b.tl = tl;
-    active.add(tl);
-    loop.begin();
-    tl.eventCallback('onComplete', () => finish(b));
-    tl.play();
   };
   const build = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>): void => {
     const tl = gsap.timeline({ paused: true, defaults: { ease: 'none', lazy: false } });
     try {
       compose(b, got, gotLabels, tl);
+      if (tl.duration() === 0) {
+        tl.kill();
+        finish(b);
+        return;
+      }
+      b.tl = tl;
+      active.add(tl);
+      loop.begin();
+      tl.eventCallback('onComplete', () => finish(b));
+      tl.play();
     } catch (e) {
       // A paused timeline stays in gsap's root timeline until killed; once the batch holds it, finish() kills it.
       if (b.tl !== tl) {
@@ -3640,12 +3706,17 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       retaken.clear();
     }
     const faced = target.bg !== null && rigs?.has(target.bg) === true && !sameFaces(facesOf(prev), facesOf(target));
+    const detachedEntry = target.bg !== null && bg?.handle.id !== `bg/${target.bg}` && hasDetachedHair(rigs?.get(target.bg));
     const failed = (slot: string, id: AssetId): boolean => holds.get(holderOf(slot))?.get(id)?.failed === true;
     const takes = new Map<string, Hold<T>>();
     const under = new Map<string, Hold<T>>();
     for (const [slot, id] of slots(target, rigs, ambient)) {
       const into = covered && slot !== 'cg' ? under : takes;
-      if (before.get(slot) !== id) {
+      const retryRoot = detachedEntry && (slot === 'sheet' || slot === 'bg') && failed(slot, id);
+      if (retryRoot) {
+        holds.get(holderOf(slot))?.delete(id);
+      }
+      if (before.get(slot) !== id || retryRoot) {
         takeFor(into, slot, id);
       } else if (faced && (slot === 'sheet' || slot.startsWith('face:')) && !retaken.has(slot) && failed(slot, id)) {
         // Waited on as a first take is: a face drawn from it needs it.
@@ -3804,7 +3875,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
         const views = partViews(old);
         const handleOf: HandleOf<T> = (slot) => views.find((v) => v.slot === slot && !ended(v.handle))?.handle;
         const faces = new Map([...(old.shot?.parts.values() ?? [])].flatMap((p) => (p.expr === null ? [] : [[p.char, p.expr] as const])));
-        bg = ended(old.handle) ? null : backdrop('bg', old.handle, 1, old.shot && { rig: old.shot.rig, faces, handleOf });
+        const missingSheet = hasDetachedHair(old.shot?.rig) && handleOf('sheet') === undefined;
+        bg = ended(old.handle) || missingSheet ? null : backdrop('bg', old.handle, 1, old.shot && { rig: old.shot.rig, faces, handleOf });
       }
       if (cg !== null) {
         cg = ended(cg.handle) ? null : backdrop('cg', cg.handle, 1);
@@ -3878,7 +3950,8 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       if (shownViews().some((v) => ended(v.handle))) {
         // No transition may write to a view after it is gone: every running batch ends first (its retirees with it).
         complete();
-        if (bg !== null && ended(bg.handle)) {
+        const lostSheet = bg !== null && hasDetachedHair(bg.shot?.rig) && partViews(bg).some(v => v.slot === 'sheet' && ended(v.handle));
+        if (bg !== null && (ended(bg.handle) || lostSheet)) {
           destroyBackdrop(bg);
           bg = null;
         }

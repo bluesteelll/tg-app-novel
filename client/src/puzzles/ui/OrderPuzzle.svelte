@@ -2,13 +2,13 @@
   // The `order` puzzle (PUZZLES-PLAN X17): one slot per piece; a tap selects a slot, a tap on another swaps their
   // pieces, a tap on the selected slot deselects it. Selection shows as a thicker border, a ✓ glyph and
   // `aria-pressed`, never colour alone. Each piece shows its item's world glyph beside its name (K46), drawn as the
-  // explore UI draws it (data from ui/glyphs.ts, hidden from assistive technology: the name is the button's name).
+  // explore UI draws it (the image is decorative: the button's name identifies the piece).
   // Presentational: the arrangement is the `answer` prop (the piece index per slot) and every swap leaves as a fresh
   // array through `onchange`; only the selection is held here. Params that do not decode as an order puzzle render
   // nothing actionable.
   import { t } from '../../i18n/index.ts';
-  import { GLYPH_PATHS, GLYPH_VIEWBOX } from '../../ui/glyphs.ts';
-  import type { Glyph } from '../../world/types.ts';
+  import ItemArt from '../../ui/ItemArt.svelte';
+  import type { Glyph, ItemId } from '../../world/types.ts';
   import type { PuzzleUiProps } from '../registry.ts';
   import { PUZZLE_RULES } from '../rules/index.ts';
 
@@ -24,12 +24,12 @@
    * The piece's item name in the UI language and its glyph; its id and no glyph if the world has no such item (the
    * story gate refuses that).
    */
-  function pieceOf(piece: number): { name: string; glyph: Glyph | null } {
+  function pieceOf(piece: number): { id: ItemId | null; name: string; glyph: Glyph | null } {
     const id = pieces?.[piece];
     if (id === undefined) {
-      return { name: '', glyph: null };
+      return { id: null, name: '', glyph: null };
     }
-    return item(id) ?? { name: id, glyph: null };
+    return { id, ...(item(id) ?? { name: id, glyph: null }) };
   }
 
   function tap(slot: number): void {
@@ -71,8 +71,8 @@
           disabled={busy}
           onclick={() => tap(slot)}
         >
-          {#if shown.glyph !== null}
-            <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[shown.glyph]} /></svg>
+          {#if shown.id !== null && shown.glyph !== null}
+            <ItemArt item={shown.id} glyph={shown.glyph} size={28} />
           {/if}
           <span class="name">{shown.name}</span>
           {#if selected === slot}
@@ -131,13 +131,6 @@
     opacity: 0.5;
   }
 
-  .glyph {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    fill: currentColor;
-    fill-rule: evenodd;
-  }
 
   .check {
     position: absolute;

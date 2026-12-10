@@ -12,7 +12,7 @@ import type { RoomId, WorldPublicBody } from '../../../src/world/types.ts';
 import { entries, lookahead, namesSprites } from './flow.ts';
 import type { ChapterFlow, Lookahead, RoomEvents, WindowKey } from './flow.ts';
 import { faceNeeds, usedShots } from './lint.ts';
-import { FRAMES, VIEWS } from './list.ts';
+import { FRAMES, VIEWS, needsShotSheet } from './list.ts';
 import type { EffectiveShot, Frame, LocId, View } from './list.ts';
 
 /** Where the story tool writes it, repo-relative (beside `usage.json`; build-only, never loaded by the server). */
@@ -90,7 +90,7 @@ export function shotUsage(chapters: readonly UsageChapter[], shots: ReadonlyMap<
       // A shot with a cast, or one whose OWN catalog bg lists an ambient kind (shots §5.7): its sheet holds the states
       // its rig names. Never keyed on "cast-less" or on the catalog as a whole: a paid chapter's CAST-LESS shot that
       // lists no ambient of its own gains no sheet id (the cast disjunct is the pre-existing rule, RULING 215 (e)).
-      if (shot.cast.length > 0 || (shot.ambient ?? []).length > 0) {
+      if (needsShotSheet(shot)) {
         assets.add(`sheet/${s}`);
       }
       const faces: Record<string, Array<{ expr: ExprId; talk: boolean; lines: readonly LineId[] }>> = {};

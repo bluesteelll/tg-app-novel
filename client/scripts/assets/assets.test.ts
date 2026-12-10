@@ -2486,10 +2486,16 @@ describe('assets', () => {
     const roomNeed = { ...cafeNeed([['neutral', false]], 'ch1'), frame: 'room', room: 'hall' };
     const cases: ReadonlyArray<{ name: string; repo: Readonly<Record<string, unknown>>; src: Readonly<Record<string, Uint8Array | null>>; err: readonly (string | RegExp)[] }> = [
       {
-        name: 'ambient',
+        name: 'unsupported source ambient',
         repo: SRC_REPO,
-        src: { 'shot.json': j({ ...json, ambient: [{ kind: 'flicker', mask: 'mask.flicker.0.png' }] }) },
-        err: ["assets: cafe/shot.json: ambient: not supported yet (a src shot's ambient is SH9's; declare none)"],
+        src: { 'shot.json': j({ ...json, ambient: [{ kind: 'particles' }] }) },
+        err: ['assets: cafe/shot.json: ambient.0.kind: only flicker is supported on source shots'],
+      },
+      {
+        name: 'flicker source against its header size',
+        repo: SRC_REPO,
+        src: { 'shot.json': j({ ...json, ambient: [{ kind: 'flicker', src: 'ambient.glow.png', at: [100, 100, 32, 32] }] }), 'ambient.glow.png': transparent },
+        err: ['assets: cafe/ambient.glow.png: 1080 × 2048, expected a 32 × 32 flicker tile'],
       },
       {
         name: 'planes without a cast',

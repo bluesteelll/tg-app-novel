@@ -375,7 +375,6 @@ const ENTRIES: Readonly<Record<string, ImageEntry>> = {
   'talk/lamp_cu/ally/neutral': image('talk_lamp_cu_ally_neutral', 128, 64),
   'talk/lamp_cu/ally/smile': image('talk_lamp_cu_ally_smile', 128, 64),
 };
-const urlOf = (id: string): string => ENTRIES[id]?.avif.url ?? `missing:${id}`;
 
 /** A loop on a ticker that never ticks: these tests watch the stage, not the frames. */
 const quietLoop = (): RenderLoop => createRenderLoop({ ticker: { add: () => {}, remove: () => {} }, render: () => {} });
@@ -399,7 +398,17 @@ function harness(
   const stage = recordingStage(size, freed, targets, createGpuLedger());
   const loads = new Map<string, number>();
   const released = new Map<string, number>();
-  const byUrl = new Map(Object.values(ENTRIES).map((e) => [e.avif.url, e]));
+  const tier = shots?.half() ? 'half' : 'full';
+  const entries = new Map(Object.entries(ENTRIES).map(([id, entry]) => {
+    const half = image(id.replaceAll('/', '_') + '_half', entry.w / 2, entry.h / 2);
+    return [id, tier === 'half' ? { ...entry, half } : entry] as const;
+  }));
+  const files = [...entries.values()].flatMap(e => e.half ? [e, e.half] : [e]);
+  const byUrl = new Map(files.map(e => [e.avif.url, e]));
+  const urlOf = (id: string) => {
+    const e = entries.get(id);
+    return (e?.half ?? e)?.avif.url ?? `missing:${id}`;
+  };
   let gen = 1;
   /** Per URL: every revive fails, or each waits for `settle` (held). */
   const reviveRule = new Map<string, 'fail' | 'hold'>();
@@ -494,9 +503,9 @@ function harness(
     };
     return Promise.resolve({ ok: true, value: d });
   };
-  const registry = createAssetRegistry<Tex>({ load, variant: 'avif', tier: 'full', frames, generate });
+  const registry = createAssetRegistry<Tex>({ load, variant: 'avif', tier, frames, generate });
   const resolve = (id: AssetId): Result<ImageEntry, AssetError> => {
-    const e = Object.hasOwn(ENTRIES, id) ? ENTRIES[id] : undefined;
+    const e = entries.get(id);
     return e === undefined ? { ok: false, error: { kind: 'missing-id', id } } : { ok: true, value: e };
   };
   const skipped: AssetError[] = [];
@@ -3367,6 +3376,204 @@ const MOTION_RIGS: ReadonlyMap<BgId, ShotRig> = new Map([
   ['lamp_cu' as BgId, shotRig([castMotionMember('lamp_cu', 'ally', [400, 600, 300, 380])])],
 ]);
 const MOTION: { rigs(): ReadonlyMap<BgId, ShotRig>; half(): boolean } = { rigs: () => MOTION_RIGS, half: () => false };
+
+// The registered strand sits outside the expression patch and its filter guard, as required of source artwork.
+function detachedShots(half = false) {
+  const rigs = new Map<BgId, ShotRig>();
+  for (const id of ['lamp', 'lamp_cu']) {
+    const m = castMotionMember(id, 'ally', ALLY_AT);
+    rigs.set(id as BgId, shotRig([{ ...m, detachedHair: true, hair: [
+      { member: mem(`sheet/${id}`, [10, 10, 40, 100], [140, 540, 40, 100]), pivot: [160, 540] },
+    ] }]));
+  }
+  return { rigs: () => rigs, half: () => half };
+}
+const detachedStrands = (stage: Pick<ReturnType<typeof recordingStage>, 'live'>) =>
+  stage.live('bg').filter(s => s.tex?.url.endsWith('#10,10,40,100'));
+
+test('executor: detached hair keeps one sheet frame outside both face fade paths and survives restore and rebuild', async () => {
+  for (const targets of ['draw', 'refuse'] as const) {
+    for (const half of [false, true]) {
+      const shots = detachedShots(half);
+      const loop = quietLoop();
+      loop.setAnimation({ frozen: true, reduced: true });
+      const h = harness(S390, loop, shots, undefined, targets, { frozen: () => true, reduced: true });
+      h.ex.setMotion(warpKit());
+      await h.ex.restore({ bg: 'lamp' as BgId, cg: null, chars: [], props: [] });
+      const strand = one(detachedStrands(h));
+      const held = h.registry.current(asId('sheet/lamp'));
+      expect(strand.tex?.url).toBe(`/assets/sheet_lamp${half ? '_half' : ''}.avif#10,10,40,100`);
+      expect(h.worldAlpha(strand)).toBe(1);
+      expect(h.meshes().asks).toEqual([]);
+      for (const expr of ['smile', 'neutral']) {
+        const change = h.ex.apply([face('ally', expr)], NOW);
+        await flush();
+        advance(100);
+        expect(detachedStrands(h)).toEqual([strand]);
+        expect(h.worldAlpha(strand)).toBe(1);
+        expect(h.flats()).toHaveLength(targets === 'draw' ? 1 : 0);
+        if (targets === 'draw') {
+          const rig = shots.rigs().get('lamp' as BgId);
+          if (!rig) throw new Error('invariant: the fixture has a lamp rig');
+          expect(h.plans.at(-1)).toEqual(patchPlan(ALLY_AT, restFraming(rig, S390, 2, half), 2)?.plan);
+        }
+        advance(120);
+        await change;
+        expect(detachedStrands(h)).toEqual([strand]);
+        expect(h.worldAlpha(strand)).toBe(1);
+        expect(h.registry.current(asId('sheet/lamp'))).toBe(held);
+      }
+      const fresh = recordingStage(S390, h.freed, targets, h.ledger);
+      h.ex.rebind(fresh.adapter);
+      const rebuilt = one(detachedStrands(fresh));
+      expect(rebuilt.tex).toBe(strand.tex);
+      expect(fresh.worldAlpha(rebuilt)).toBe(1);
+      expect(h.loadsOf('sheet/lamp')).toBe(1);
+      h.ex.destroy();
+      expect(h.registry.stats().live).toBe(0);
+    }
+  }
+});
+
+test('executor: detached hair withholds the first root and retries its sheet with the held plate', async () => {
+  const h = harness(S390, quietLoop(), detachedShots());
+  h.failLoad('sheet/lamp');
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  expect(h.anchors('bg')).toEqual([]);
+  expect(h.skipped.map(e => e.id)).toEqual(['sheet/lamp']);
+  h.mendLoad('sheet/lamp');
+  await h.ex.restore(h.ex.snapshot());
+  expect(one(h.anchors('bg')).key).toBe('bg/lamp');
+  expect(h.worldAlpha(one(detachedStrands(h)))).toBe(1);
+  expect(h.loadsOf('bg/lamp')).toBe(1);
+  expect(h.loadsOf('sheet/lamp')).toBe(2);
+  h.ex.destroy();
+
+  const covered = harness(S390, quietLoop(), detachedShots());
+  const landSheet = covered.deferLoad('sheet/lamp');
+  await covered.ex.restore({ bg: 'lamp' as BgId, cg: 'letter' as CgId, chars: [], props: [] });
+  expect(one(covered.anchors('cg')).key).toBe('cg/letter');
+  expect(covered.anchors('bg')).toEqual([]);
+  landSheet();
+  await flush();
+  expect(covered.worldAlpha(one(detachedStrands(covered)))).toBe(1);
+  covered.ex.destroy();
+});
+
+test('executor: detached hair preserves the complete outgoing shot on a failed replacement until retry', async () => {
+  for (const transition of ['cut', 'fade', 'crossfade'] as const) {
+    const h = harness(S390, quietLoop(), detachedShots(), undefined, 'draw');
+    await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], { instant: true });
+    const outgoing = h.live('bg');
+    h.failLoad('sheet/lamp_cu');
+    await h.ex.apply([bg('lamp_cu', transition, 300), face('ally', 'neutral')], { instant: true });
+    expect(h.live('bg'), transition).toEqual(outgoing);
+    expect(h.releasedOf('sheet/lamp')).toBe(0);
+    h.mendLoad('sheet/lamp_cu');
+    await h.ex.apply([bg('lamp_cu', transition, 300)], { instant: true });
+    expect(one(h.anchors('bg')).key).toBe('bg/lamp_cu');
+    expect(one(detachedStrands(h)).tex?.url).toContain('sheet_lamp_cu');
+    expect(h.releasedOf('sheet/lamp')).toBe(1);
+    expect(h.loadsOf('bg/lamp_cu')).toBe(1);
+    h.ex.destroy();
+  }
+});
+
+test('executor: a missing detached sheet keeps the outgoing shot while an independent CG fades in and out', async () => {
+  const h = harness(S390, quietLoop(), detachedShots());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], { instant: true });
+  const outgoing = h.live('bg');
+  h.failLoad('sheet/lamp_cu');
+  await h.ex.apply([bg('lamp_cu', 'cut')], NOW);
+
+  const showCg = h.ex.apply([cg('letter', 'fade', 200)], NOW);
+  await flush();
+  const letter = one(h.live('cg'));
+  advance(100);
+  expect(h.worldAlpha(letter)).toBeCloseTo(0.5);
+  expect(h.live('bg')).toEqual(outgoing);
+  advance(120);
+  await showCg;
+  expect(h.worldAlpha(letter)).toBe(1);
+
+  const hideCg = h.ex.apply([cg(null, 'fade', 200)], NOW);
+  await flush();
+  advance(100);
+  expect(h.worldAlpha(letter)).toBeCloseTo(0.5);
+  expect(h.releasedOf('cg/letter')).toBe(0);
+  advance(120);
+  await hideCg;
+  expect(h.releasedOf('cg/letter')).toBe(1);
+  expect(h.live('cg')).toEqual([]);
+  expect(h.live('bg')).toEqual(outgoing);
+  expect(h.releasedOf('sheet/lamp')).toBe(0);
+  expect(h.skipped.map(e => e.id)).toContain('sheet/lamp_cu');
+  expect(h.ex.snapshot().bg).toBe('lamp_cu');
+  h.mendLoad('sheet/lamp_cu');
+  await h.ex.restore(h.ex.snapshot());
+  expect(one(h.anchors('bg')).key).toBe('bg/lamp_cu');
+  expect(h.releasedOf('sheet/lamp')).toBe(1);
+  h.ex.destroy();
+  expect(h.registry.stats().live).toBe(0);
+});
+
+test('executor: detached hair drops an incomplete revived root and reassembles it after the sheet returns', async () => {
+  for (const rebuild of [true, false]) {
+    const h = harness(S390, quietLoop(), detachedShots());
+    await h.ex.apply([scene('lamp', 'cut')], NOW);
+    await failOnRevive(h, 'sheet/lamp');
+    const stage = rebuild ? recordingStage(S390, h.freed) : h;
+    if (rebuild) h.ex.rebind(stage.adapter);
+    const resume = h.deferLoad('sheet/lamp');
+    h.ex.reacquire();
+    expect(stage.anchors('bg')).toEqual([]);
+    resume();
+    await flush();
+    expect(one(stage.anchors('bg')).key).toBe('bg/lamp');
+    expect(stage.worldAlpha(one(detachedStrands(stage)))).toBe(1);
+    expect(h.loadsOf('bg/lamp')).toBe(1);
+    h.ex.destroy();
+  }
+});
+
+test('executor: detached hair rides the head on a single mesh and restores its still sprite when frozen', async () => {
+  const d = drivenLoop(1_000);
+  const shots = detachedShots();
+  let frozen = false;
+  const h = harness(S390, d.loop, shots, undefined, undefined, { frozen: () => frozen });
+  const acquire = vi.spyOn(h.registry, 'acquire');
+  h.ex.setMotion(warpKit());
+  await h.ex.apply([scene('lamp', 'cut')], NOW);
+  const strand = one(detachedStrands(h));
+  d.run(500);
+  const mesh = h.meshes().asks.filter(a => a.grid.cols === hair.HAIR_COLS);
+  expect(mesh).toHaveLength(1);
+  expect(mesh[0]?.tex.texture).toBe(strand.tex);
+  expect(mesh[0]?.parent.group).toBe(strand.parent);
+  expect(h.worldAlpha(strand)).toBe(0);
+  expect(warp.isIdentity(lastMatrix(h, 'hair:ally') ?? warp.IDENTITY)).toBe(false);
+  expectAffine(lastMatrix(h, 'hair:ally'), lastMatrix(h, 'motion:ally') ?? warp.IDENTITY);
+  expect(acquire.mock.calls.filter(([id]) => id === 'sheet/lamp').map(([, holder]) => holder)).toEqual(['scene:sheet']);
+  const expression = h.ex.apply([face('ally', 'smile')], NOW);
+  await flush();
+  advance(100);
+  expect(h.meshes().drops.some(drop => drop.mesh === mesh[0]?.id)).toBe(false);
+  expect(h.worldAlpha(strand)).toBe(0);
+  advance(120);
+  await expression;
+  frozen = true;
+  d.loop.setAnimation({ frozen });
+  expect(h.worldAlpha(strand)).toBe(1);
+  expect(h.meshes().family).toBe(0);
+  expectAffine(lastMatrix(h, 'hair:ally'), warp.IDENTITY);
+  frozen = false;
+  d.loop.setAnimation({ frozen });
+  d.run(120);
+  expect(h.worldAlpha(strand)).toBe(0);
+  expect(h.meshes().family).toBe(2);
+  h.ex.destroy();
+  expect(h.meshes().family).toBe(0);
+});
 
 /** A face the test drives: the state it shows, the talk calls and listener cues it got. */
 type FakeFace = {

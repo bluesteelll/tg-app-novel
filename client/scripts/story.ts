@@ -21,6 +21,7 @@ import type { AssetCatalog, Cast, CatalogIssue, ChapterListEntry, EndingName, St
 import type { AssetId, AssetIndex, BgId, ChapterId, KnotName, LineId, PuzzleLocalId, SectionId } from '../src/story/staging.ts';
 import { toPublic } from '../src/world/decode.ts';
 import type { RoomId, WorldPublicBody, WorldSource } from '../src/world/types.ts';
+import { decodeShotSource } from './assets/extract.ts';
 import { compileChapter } from './story/compile.ts';
 import type { CompiledChapter } from './story/compile.ts';
 import { OUT, chapterPaths, decodeLineFingerprints, decodeStoryUsage, hintIdsOf, paidLeak, planEmit, storyVersion } from './story/emit.ts';
@@ -1042,7 +1043,6 @@ export function main(argv: readonly string[], repoRoot: string): number {
   const flows = new Map<ChapterId, ChapterFlow>();
   let effective: ReadonlyMap<BgId, EffectiveShot> | null = null;
   if (shotList !== null && catalog !== null && baseCatalog !== null && assets !== null && cast !== null) {
-    effective = effectiveShots(catalog, shotList, [...publicWorlds.values()]);
     for (const ch of chapters) {
       const c = compiled.get(ch.id);
       const g = graphs.get(ch.id);
@@ -1062,6 +1062,22 @@ export function main(argv: readonly string[], repoRoot: string): number {
       const flow = flows.get(ch.id);
       return flow === undefined ? [] : [{ id: ch.id, flow, world: publicWorlds.get(ch.id) ?? null }];
     });
+    const sourceAmbient = new Map<BgId, readonly 'flicker'[]>();
+    const used = new Set(shotChapters.flatMap((ch) => [...usedShots(ch.flow, ch.world)]));
+    for (const id of used) {
+      const bg = catalog.bg[id];
+      if (bg === undefined || !('src' in bg)) continue;
+      const rel = `assets/src/${bg.src}/shot.json`;
+      const raw = readJson(root, rel, 'catalog/assets', found);
+      if (!raw.ok) continue;
+      const source = decodeShotSource(raw.value, id);
+      if (source.ok) {
+        sourceAmbient.set(id, source.value.ambient.map((a) => a.kind));
+      } else {
+        found.push(...source.error.map((message) => finding('catalog/assets', rel, message)));
+      }
+    }
+    effective = effectiveShots(catalog, shotList, [...publicWorlds.values()], sourceAmbient);
     shotFound.push(...lintShots({ chapters: shotChapters, shots: effective, catalog: baseCatalog, planes: new Map() }));
   }
 

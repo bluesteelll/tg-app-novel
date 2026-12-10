@@ -250,10 +250,10 @@ function roomBgs(worlds: readonly WorldPublicBody[]): Set<string> {
  * the list does not declare, `frame: room` when a room of some listed chapter's world names it, else `wide`; its
  * `loc` is its id (§2.4, W `shot/undeclared` when used).
  */
-export function effectiveShots(catalog: AssetCatalog, list: ShotList, worlds: readonly WorldPublicBody[]): ReadonlyMap<BgId, EffectiveShot> {
+export function effectiveShots(catalog: AssetCatalog, list: ShotList, worlds: readonly WorldPublicBody[], sourceAmbient: ReadonlyMap<BgId, readonly AmbientKind[]> = new Map()): ReadonlyMap<BgId, EffectiveShot> {
   const withAmbient = (shot: EffectiveShot): EffectiveShot => {
     const bg = Object.hasOwn(catalog.bg, shot.id) ? catalog.bg[shot.id] : undefined;
-    const ambient = bg !== undefined && 'placeholder' in bg ? bg.placeholder.ambient : undefined;
+    const ambient = bg !== undefined && 'placeholder' in bg ? bg.placeholder.ambient : sourceAmbient.get(shot.id);
     return ambient === undefined || ambient.length === 0 ? shot : { ...shot, ambient };
   };
   const out = new Map<BgId, EffectiveShot>(list.shots.map((s) => [s.id, withAmbient({ ...s, declared: true })]));
@@ -265,4 +265,9 @@ export function effectiveShots(catalog: AssetCatalog, list: ShotList, worlds: re
     }
   }
   return out;
+}
+
+/** Chapter membership, lookahead and entry windows all account for the same shot sheet. */
+export function needsShotSheet(shot: EffectiveShot): boolean {
+  return shot.cast.length > 0 || (shot.ambient?.length ?? 0) > 0;
 }

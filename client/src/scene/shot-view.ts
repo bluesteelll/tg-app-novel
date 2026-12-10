@@ -16,11 +16,10 @@ export type StageXform = { readonly x: number; readonly y: number; readonly k: n
 export type LayerPlan = {
   readonly char: CharId;
   readonly expr: ExprId | null;
-  readonly kind: 'layer' | 'hair' | 'figure';
   readonly file: AssetId;
   readonly frame: Box;
   readonly at: Box;
-};
+} & ({ readonly kind: 'layer' | 'figure' } | { readonly kind: 'hair'; readonly pivot: readonly [number, number] });
 
 /** §5.4: the rest overscan's ceiling, and the push's. */
 const MAX_OVERSCAN = 1.03;
@@ -137,7 +136,7 @@ function exprOf(face: FaceRig, x: ExprId | undefined): ExprId {
 
 /**
  * The drawn members, back to front: per cast member its figure plane (where it has one), then, for a face not at its
- * rest, that expression's own layer and the member's hair locks. A face at rest lists nothing (the plate shows it), and
+ * rest, that expression's own layer. Detached locks always draw. Legacy locks draw only over an expression layer, and
  * no member of another expression's set is ever listed (RULINGS 273 O2). Motion members are not listed here: SH7 draws
  * them from `faceMotion`, the same expression's `MotionSet`.
  */
@@ -147,17 +146,15 @@ export function faceLayers(rig: ShotRig, faces: ReadonlyMap<CharId, ExprId>): re
     if (m.figure !== null) {
       out.push({ char: m.char, expr: null, kind: 'figure', ...m.figure });
     }
-    if (m.face === null) {
-      continue;
+    const x = m.face === null ? null : exprOf(m.face, faces.get(m.char));
+    const layer = x !== null && x !== m.face?.rest ? m.face?.exprs[x]?.layer : null;
+    if (layer) {
+      out.push({ char: m.char, expr: x, kind: 'layer', file: layer.file, frame: layer.frame, at: layer.at });
     }
-    const x = exprOf(m.face, faces.get(m.char));
-    const layer = m.face.exprs[x]?.layer ?? null;
-    if (x === m.face.rest || layer === null) {
-      continue;
-    }
-    out.push({ char: m.char, expr: x, kind: 'layer', file: layer.file, frame: layer.frame, at: layer.at });
-    for (const h of m.hair) {
-      out.push({ char: m.char, expr: null, kind: 'hair', file: h.member.file, frame: h.member.frame, at: h.member.at });
+    if (m.detachedHair || layer) {
+      for (const h of m.hair) {
+        out.push({ char: m.char, expr: null, kind: 'hair', file: h.member.file, frame: h.member.frame, at: h.member.at, pivot: h.pivot });
+      }
     }
   }
   return out;
@@ -202,12 +199,13 @@ export function faceMotion(rig: ShotRig, char: CharId, expr: ExprId): readonly M
 export function motionSlots(rig: ShotRig, s: SceneSnapshot): Map<string, AssetId> {
   const out = new Map<string, AssetId>();
   const faces = facesOf(s);
+  const heldSheet = hasDetachedHair(rig) ? `sheet/${s.bg}` : null;
   for (const m of rig.cast) {
     if (m.face === null || exprOf(m.face, faces.get(m.char)) !== m.face.rest) {
       continue;
     }
     for (const p of faceMotion(rig, m.char, m.face.rest)) {
-      if (p.role !== 'talk') {
+      if (p.role !== 'talk' && p.file !== heldSheet) {
         out.set(`motion:${p.file}`, p.file);
       }
     }
@@ -218,6 +216,11 @@ export function motionSlots(rig: ShotRig, s: SceneSnapshot): Map<string, AssetId
 /** The faces a stage shows: its `chars` entries by character. */
 export function facesOf(s: SceneSnapshot): ReadonlyMap<CharId, ExprId> {
   return new Map(s.chars.map((c) => [c.char, c.expr]));
+}
+
+/** A plate that needs its sheet to form a complete still. */
+export function hasDetachedHair(rig: ShotRig | undefined): boolean {
+  return rig?.cast.some(m => m.detachedHair) === true;
 }
 
 /**
@@ -233,7 +236,7 @@ export function shotSlots(rig: ShotRig, s: SceneSnapshot): Map<string, AssetId> 
   const faces = facesOf(s);
   let sheet = rig.planes.length > 0;
   for (const m of rig.cast) {
-    sheet ||= m.figure !== null;
+    sheet ||= m.figure !== null || m.detachedHair === true;
     if (m.face === null) {
       continue;
     }
