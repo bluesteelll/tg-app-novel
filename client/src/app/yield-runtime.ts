@@ -784,12 +784,13 @@ export function createYieldRuntime(h: YieldsHost, seed: WorldState, values: Valu
         h.notice(() => openSection(section)); // D13: Retry imports again; the yield stays where it is
         return;
       }
-      c = chunk.value.create({ world: w, manifest: ch.assets, scene: h.scene, view: explore, text: h.text, stageHost });
-      controller = c;
+      const created = chunk.value.create({ world: w, manifest: ch.assets, scene: h.scene, view: explore, text: h.text, stageHost });
+      c = created;
+      controller = created;
       layerComponent = chunk.value.layer;
-      offs.push(c.onEffect((e) => {
+      offs.push(created.onEffect((e) => {
         // After a room exit the controller remains available, but a linear puzzle writes its own run.
-        world = c.state();
+        world = created.state();
         effect(e);
       }));
       offs.push(
