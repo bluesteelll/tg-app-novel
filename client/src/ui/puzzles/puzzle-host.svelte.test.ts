@@ -1389,7 +1389,9 @@ test('puzzle-host: the room-place bar is anchored to the top', () => {
   // D10: happy-dom computes no layout, so the declarations are read from the source. The bar sits under the Telegram
   // header; the device's root and parts layer take no tap (a tap beside the device reaches the room), the bar does
   // (RULINGS 366 B6, W1; the parts' own `auto` is each type UI's).
-  expect(declarationsOf(puzzleHostSource, '.bar').get('top')).toBe('calc(var(--app-inset-top, 0px) + 8px)');
+  expect(declarationsOf(puzzleHostSource, '.bar').get('top')).toBe(
+    'calc(var(--app-inset-top, 0px) + var(--mock-back-height, 0px) / var(--col-scale, 1) + 8px)',
+  );
   expect(['.device', '.parts', '.bar'].map((s) => declarationsOf(puzzleHostSource, s).get('pointer-events'))).toEqual(['none', 'none', 'auto']);
   expect(['.device', '.parts'].map((s) => declarationsOf(puzzleHostSource, s).get('position'))).toEqual(['absolute', 'absolute']);
 });
