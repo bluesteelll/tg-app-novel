@@ -2875,7 +2875,7 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
     syncMotion();
   };
 
-  /** Builds the batch's stage changes on `tl` and hands it to the batch (or ends the batch when it has no time). */
+  /** Adds the batch's available stage changes to its timeline. */
   const compose = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>, tl: Timeline): void => {
     const target = b.target;
     const want = slots(target, b.rigs, b.ambient);
@@ -3252,13 +3252,9 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       }
     };
     if (!ready()) {
-      // A covered restore can publish the CG immediately while its complete shot is still loading underneath.
-      if (b.instant && target.cg !== null) {
-        syncCgView();
-        syncCg();
-      }
-      tl.kill();
-      finish(b);
+      // The independent CG can cover or reveal the last complete shot while the incoming sheet is unavailable.
+      syncCgView();
+      syncCg();
       return;
     }
 
@@ -3598,21 +3594,21 @@ export function createExecutor<T>(deps: ExecutorDeps<T>): Executor<T> {
       tl.to({}, { duration: wait.ms / 1000 }, tl.duration());
     }
 
-    if (tl.duration() === 0) {
-      tl.kill();
-      finish(b);
-      return;
-    }
-    b.tl = tl;
-    active.add(tl);
-    loop.begin();
-    tl.eventCallback('onComplete', () => finish(b));
-    tl.play();
   };
   const build = (b: Batch<T>, got: ReadonlyMap<string, TextureHandle<T>>, gotLabels: ReadonlyMap<string, TextureHandle<T>>): void => {
     const tl = gsap.timeline({ paused: true, defaults: { ease: 'none', lazy: false } });
     try {
       compose(b, got, gotLabels, tl);
+      if (tl.duration() === 0) {
+        tl.kill();
+        finish(b);
+        return;
+      }
+      b.tl = tl;
+      active.add(tl);
+      loop.begin();
+      tl.eventCallback('onComplete', () => finish(b));
+      tl.play();
     } catch (e) {
       // A paused timeline stays in gsap's root timeline until killed; once the batch holds it, finish() kills it.
       if (b.tl !== tl) {

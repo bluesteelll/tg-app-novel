@@ -3479,6 +3479,44 @@ test('executor: detached hair preserves the complete outgoing shot on a failed r
   }
 });
 
+test('executor: a missing detached sheet keeps the outgoing shot while an independent CG fades in and out', async () => {
+  const h = harness(S390, quietLoop(), detachedShots());
+  await h.ex.apply([scene('lamp', 'cut'), face('ally', 'smile')], { instant: true });
+  const outgoing = h.live('bg');
+  h.failLoad('sheet/lamp_cu');
+  await h.ex.apply([bg('lamp_cu', 'cut')], NOW);
+
+  const showCg = h.ex.apply([cg('letter', 'fade', 200)], NOW);
+  await flush();
+  const letter = one(h.live('cg'));
+  advance(100);
+  expect(h.worldAlpha(letter)).toBeCloseTo(0.5);
+  expect(h.live('bg')).toEqual(outgoing);
+  advance(120);
+  await showCg;
+  expect(h.worldAlpha(letter)).toBe(1);
+
+  const hideCg = h.ex.apply([cg(null, 'fade', 200)], NOW);
+  await flush();
+  advance(100);
+  expect(h.worldAlpha(letter)).toBeCloseTo(0.5);
+  expect(h.releasedOf('cg/letter')).toBe(0);
+  advance(120);
+  await hideCg;
+  expect(h.releasedOf('cg/letter')).toBe(1);
+  expect(h.live('cg')).toEqual([]);
+  expect(h.live('bg')).toEqual(outgoing);
+  expect(h.releasedOf('sheet/lamp')).toBe(0);
+  expect(h.skipped.map(e => e.id)).toContain('sheet/lamp_cu');
+  expect(h.ex.snapshot().bg).toBe('lamp_cu');
+  h.mendLoad('sheet/lamp_cu');
+  await h.ex.restore(h.ex.snapshot());
+  expect(one(h.anchors('bg')).key).toBe('bg/lamp_cu');
+  expect(h.releasedOf('sheet/lamp')).toBe(1);
+  h.ex.destroy();
+  expect(h.registry.stats().live).toBe(0);
+});
+
 test('executor: detached hair drops an incomplete revived root and reassembles it after the sheet returns', async () => {
   for (const rebuild of [true, false]) {
     const h = harness(S390, quietLoop(), detachedShots());
