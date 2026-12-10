@@ -57,7 +57,7 @@ const CH2_FIRST_LINE = 'ch2.archive_cabinet.c002';
 const CH2_CARRY = { g_gate_forced: false, g_manor_trust: 2, g_manor_promise: true, g_tide_trust_keeper: 0 } as const;
 /** MEMORY-PLAN §11 commit 6: the colour tolerances, per RGB channel. */
 const TOLERANCE = 12;
-/** The sample rule's neighbourhood (critique_r3 open question 2): a uniform square of this many CSS px, in both rasters. */
+/** The sample rule's neighbourhood (critique_r3 open question 2): a bounded-contrast square in both rasters. */
 const MARGIN_CSS = 4;
 const CONTRAST = 24;
 /** Where in a state's box a sample may sit (fractions of its width and height), in the order they are tried. */
@@ -97,7 +97,7 @@ const LOW_UA =
 /** MEMORY-PLAN 4.C's smallest LOW phone (MR2's table): its screen, and the stage host Telegram leaves under its chrome. */
 const LOW_PHONE = { viewport: { width: 360, height: 740 }, screen: { width: 360, height: 800 }, deviceScaleFactor: 2, userAgent: LOW_UA };
 
-/** An expected flat fill, per RGB channel. */
+/** A decoded colour, per RGB channel. */
 type Rgb = readonly [number, number, number];
 
 /**
@@ -138,10 +138,10 @@ async function builtFile(url: string): Promise<BuiltFile> {
 }
 
 /**
- * The sample rule's uniformity: the whole `radius` square around (x, y) lies inside the file and is one opaque colour,
- * so a transparent fill (which would show what is under it) is never read as one.
+ * The sample rule's texture bound: the whole `radius` square around (x, y) lies inside the file and stays opaque
+ * with a low local colour gradient, so interpolation and pixel rounding preserve the witness.
  */
-function uniform(file: BuiltFile, x: number, y: number, radius: number): boolean {
+function stablePatch(file: BuiltFile, x: number, y: number, radius: number): boolean {
   if (x - radius < 0 || y - radius < 0 || x + radius >= file.w || y + radius >= file.h) {
     return false;
   }
@@ -149,7 +149,7 @@ function uniform(file: BuiltFile, x: number, y: number, radius: number): boolean
   for (let dy = -radius; dy <= radius; dy += 1) {
     for (let dx = -radius; dx <= radius; dx += 1) {
       const q = file.at(x + dx, y + dy);
-      if (q[0] !== c[0] || q[1] !== c[1] || q[2] !== c[2] || !file.opaque(x + dx, y + dy)) {
+      if (deviation(q, c) > TOLERANCE || !file.opaque(x + dx, y + dy)) {
         return false;
       }
     }
@@ -158,7 +158,7 @@ function uniform(file: BuiltFile, x: number, y: number, radius: number): boolean
 }
 
 /**
- * The plate's colour on the sample's row where no head box is: the nearest uniform point outside every painted head
+ * The plate's colour on the sample's row where no head box is: the nearest stable point outside every painted head
  * box, searched outward from the sample in file px. A rest face is painted into the plate (R0; the runtime plans no
  * layer for it, shot-view.ts `faceLayers`), so this is what the stage would show there without that face.
  */
@@ -168,7 +168,7 @@ function surroundOf(plate: BuiltFile, fx: number, fy: number, painted: readonly 
     !boxes.some(([bx, by, bw, bh]) => x + radius >= bx && x - radius <= bx + bw && fy + radius >= by && fy - radius <= by + bh);
   for (let d = 0; d < plate.w; d += 4) {
     for (const x of [fx - d, fx + d]) {
-      if (!clear(x) || !uniform(plate, x, fy, radius)) {
+      if (!clear(x) || !stablePatch(plate, x, fy, radius)) {
         continue;
       }
       return plate.at(x, fy);
@@ -182,14 +182,14 @@ type FaceSample = { readonly rig: ShotRig; readonly at: readonly [number, number
 
 /**
  * A cast member's drawn face state in a ch1 shot, read from the build under test: the plate point a sample takes, the
- * flat fill the build paints there and the colour the stage shows where that state is not. A face at rest draws no
+ * decoded paint colour there and the colour the stage shows where that state is not. A face at rest draws no
  * member of its own (scene/shot-view.ts `faceLayers`: a face at rest lists nothing, the plate shows it), so its sample
  * is the plate's own paint in the head box - required to differ from the plate around the head (`surroundOf`), so a
  * plate that paints no rest face fails the sampler - and its reference a plate point of another colour; any other
  * expression reads its own layer and takes the plate under it. The sample rule comes first (critique_r3 open question 2): the
  * point is inside the stage by MARGIN_CSS, is not covered by a member that can be drawn over it (an expression layer,
  * a hair lock, a figure, a plane, an ambient member or a motion member), and its neighbourhood in both the state's file
- * and the plate is one opaque colour for MARGIN_CSS CSS px, so neither a label nor an edge is ever read as a fill.
+ * and the plate is stable and opaque within MARGIN_CSS CSS px, so neither a label nor an edge is ever read as a fill.
  * `fixture shape absent` when the built manifest has no such member, state or file.
  */
 async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | null, half: boolean): Promise<FaceSample> {
@@ -271,15 +271,21 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
     const fy = layer === null ? Math.floor(p[1] * scale) : Math.round((layer.frame[1] + (p[1] - layer.at[1])) * scale);
     const px = Math.floor(p[0] * scale);
     const py = Math.floor(p[1] * scale);
-    if (!uniform(file, fx, fy, radius) || !uniform(plate, px, py, radius)) {
+    if (!stablePatch(file, fx, fy, radius) || !stablePatch(plate, px, py, radius)) {
       continue;
     }
     const box = await page.locator('canvas').boundingBox();
     const top = box === null ? null : await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName ?? null, [box.x + sx + 0.5, box.y + sy + 0.5] as const);
-    expect(top, `the canvas is the element at ${char}'s ${expr ?? 'rest'} sample in ${shot}`).toBe('CANVAS');
+    if (top !== 'CANVAS') {
+      continue;
+    }
     const expected = file.at(fx, fy);
     if (layer !== null) {
-      return { rig, at: p, expected, bg: plate.at(px, py) };
+      const bg = plate.at(px, py);
+      if (deviation(expected, bg) > CONTRAST) {
+        return { rig, at: p, expected, bg };
+      }
+      continue;
     }
     // A rest face is the plate's own paint (R0, RULING 244 Q5): the sample must sit where the plate shows something of
     // this member's head, so its colour differs from the plate's on the same row outside every head box. A plate that
@@ -293,7 +299,7 @@ async function faceSample(page: Page, shot: BgId, char: CharId, expr: ExprId | n
       const q: readonly [number, number] = [Math.round((stage.w / 2 - framing.x) / framing.k), Math.round((stage.h * ry2 - framing.y) / framing.k)];
       const qx = Math.floor(q[0] * scale);
       const qy = Math.floor(q[1] * scale);
-      if (covered(q, null) || painted.some((b) => within(b, q)) || !uniform(plate, qx, qy, radius)) {
+      if (covered(q, null) || painted.some((b) => within(b, q)) || !stablePatch(plate, qx, qy, radius)) {
         continue;
       }
       const reference = plate.at(qx, qy);

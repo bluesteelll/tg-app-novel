@@ -1,0 +1,26 @@
+{
+  "crop": [
+    0,
+    0,
+    1080,
+    2048
+  ],
+  "focus": [
+    590,
+    880
+  ],
+  "q": 45,
+  "layers": {
+    "lock_keeper": {
+      "kind": "hair",
+      "char": "keeper",
+      "mask": "mask.hair.keeper.1.png",
+      "rgba": "rgba.hair.keeper.1.png",
+      "pivot": [
+        863,
+        886
+      ],
+      "depth": 0.72
+    }
+  }
+}

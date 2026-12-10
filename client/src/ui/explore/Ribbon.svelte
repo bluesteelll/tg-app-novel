@@ -9,7 +9,7 @@
   import { mechT } from '../../i18n/mechanics.ts';
   import type { ItemId } from '../../world/types.ts';
   import type { ItemView } from '../explore-view.svelte.ts';
-  import { GLYPH_PATHS, GLYPH_VIEWBOX } from '../glyphs.ts';
+  import ItemArt from '../ItemArt.svelte';
 
   type Props = {
     lang: Lang;
@@ -34,7 +34,7 @@
       data-cue-item={item.id}
       onclick={() => (selected === item.id ? ondeselect() : selected !== null ? oncombine(selected, item.id) : onselect(item.id))}
     >
-      <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[item.glyph]} /></svg>
+      <ItemArt item={item.id} glyph={item.glyph} size={32} />
     </button>
   {/each}
 </div>
@@ -78,10 +78,4 @@
     border-color: var(--tg-theme-button-color, #5aa0ff);
   }
 
-  .glyph {
-    width: 32px;
-    height: 32px;
-    fill: currentColor;
-    fill-rule: evenodd;
-  }
 </style>

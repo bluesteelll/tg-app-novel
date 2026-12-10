@@ -598,10 +598,10 @@ const VALUE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     './LockPanel.svelte',
     './Ribbon.svelte',
   ],
-  './Inventory.svelte': ['../../i18n/index.ts', '../glyphs.ts'],
-  './LockPanel.svelte': ['../../i18n/index.ts', '../glyphs.ts'],
+  './Inventory.svelte': ['../../i18n/index.ts', '../ItemArt.svelte'],
+  './LockPanel.svelte': ['../../i18n/index.ts', '../ItemArt.svelte'],
   './DocumentReader.svelte': ['../../i18n/index.ts'],
-  './Ribbon.svelte': ['../../i18n/mechanics.ts', '../glyphs.ts'],
+  './Ribbon.svelte': ['../../i18n/mechanics.ts', '../ItemArt.svelte'],
 };
 const COMPONENTS = Object.keys(VALUE_IMPORTS);
 

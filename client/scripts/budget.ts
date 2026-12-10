@@ -410,6 +410,8 @@ export function evaluate(inputs: BudgetInputs, limits: Limits): Row[] {
     ...LAZY_FAMILIES.map((family) => lazyRow(inputs, family, entryClosure, sizes, limits)),
     sumRow('all JS (br)', inputs.files, (p) => JS.test(p), limits.allJsBr),
     sumRow('CSS total (br)', inputs.files, (p) => p.endsWith('.css'), limits.cssBr),
+    ...inputs.files.filter((file) => /^assets\/item-atlas-[\w-]+\.webp$/.test(file.path))
+      .map((file) => measured('public item thumbnails', file.rawBytes, 12_000, 'lazy WebP atlas')),
     htmlRow(sizes, limits),
   ];
 }

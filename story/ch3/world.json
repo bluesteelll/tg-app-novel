@@ -430,7 +430,7 @@
               "gives": {
                 "item": "fuse"
               },
-              "prop": null
+              "prop": "fuse"
             },
             {
               "id": "fuse_box",

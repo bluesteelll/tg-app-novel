@@ -1,16 +1,26 @@
 {
   "bg": {
-    "room": { "placeholder": { "hue": 30 } },
+    "lamp_wide": { "src": "shot/lamp_wide" },
+    "hall_gate_breach_cu": { "src": "shot/hall_gate_breach_cu" },
+    "hall_gate_ally_cu": { "src": "shot/hall_gate_ally_cu" },
+    "hall_gate_wide": { "src": "shot/hall_gate_wide" },
+    "street_ally_cu": { "src": "shot/street_ally_cu" },
+    "street_stranger_cu": { "src": "shot/street_stranger_cu" },
+    "street_wide": { "src": "shot/street_wide" },
+    "lamp_keeper_cu": { "src": "shot/lamp_keeper_cu" },
+    "lamp_lens_insert": { "src": "shot/lamp_lens_insert" },
+    "cellar_grate": { "src": "shot/cellar_grate" },
+    "room": { "src": "shot/room" },
     "street": { "placeholder": { "hue": 215 } },
     "cafe": { "placeholder": { "hue": 18 } },
-    "archive": { "placeholder": { "hue": 45 } },
-    "hall": { "placeholder": { "hue": 0 } },
-    "study": { "placeholder": { "hue": 95 } },
-    "cellar": { "placeholder": { "hue": 265 } },
-    "shore": { "placeholder": { "hue": 190 } },
-    "lighthouse": { "placeholder": { "hue": 345, "ambient": ["flicker"] } },
-    "lamp_room": { "placeholder": { "hue": 55, "ambient": ["flicker"] } },
-    "fog_gallery": { "placeholder": { "hue": 205 } }
+    "archive": { "src": "shot/archive" },
+    "hall": { "src": "shot/hall" },
+    "study": { "src": "shot/study" },
+    "cellar": { "src": "shot/cellar" },
+    "shore": { "src": "shot/shore" },
+    "lighthouse": { "src": "shot/lighthouse" },
+    "lamp_room": { "src": "shot/lamp_room" },
+    "fog_gallery": { "src": "shot/fog_gallery" }
   },
   "chars": {
     "ally": {
@@ -38,9 +48,9 @@
   },
   "cg": {
     "letter": { "src": "cg/letter.png" },
-    "reveal": { "placeholder": { "hue": 330 } },
-    "drawer": { "placeholder": { "hue": 70 } },
-    "cabinet": { "placeholder": { "hue": 25 } }
+    "reveal": { "src": "cg/reveal.png" },
+    "drawer": { "src": "cg/drawer.png" },
+    "cabinet": { "src": "cg/cabinet.png" }
   },
   "bgm": {
     "calm": { "placeholder": { "hz": 220 } },
@@ -55,16 +65,18 @@
     "steps": { "placeholder": { "hz": 330 } }
   },
   "prop": {
-    "drawer_open": { "placeholder": { "hue": 70 } },
-    "medal_sun": { "placeholder": { "hue": 50 } },
-    "medal_star": { "placeholder": { "hue": 220 } },
-    "note": { "placeholder": { "hue": 85 } },
-    "lever_up": { "placeholder": { "hue": 120 } },
-    "lever_down": { "placeholder": { "hue": 30 } },
-    "bell": { "placeholder": { "hue": 45 } },
-    "bell_lit": { "placeholder": { "hue": 60 } },
-    "dial_mark": { "placeholder": { "hue": 300 } },
-    "hearth_fire": { "loop": { "placeholder": { "hue": 25, "frames": 4 }, "fps": 6 } }
+    "diary": { "src": "prop/diary.png" },
+    "fuse": { "src": "prop/fuse.png" },
+    "drawer_open": { "src": "prop/drawer_open.png" },
+    "medal_sun": { "src": "prop/medal_sun.png" },
+    "medal_star": { "src": "prop/medal_star.png" },
+    "note": { "src": "prop/note.png" },
+    "lever_up": { "src": "prop/lever_up.png" },
+    "lever_down": { "src": "prop/lever_down.png" },
+    "bell": { "src": "prop/bell.png" },
+    "bell_lit": { "src": "prop/bell_lit.png" },
+    "dial_mark": { "src": "prop/dial_mark.png" },
+    "hearth_fire": { "loop": { "src": "loop/hearth_fire", "fps": 6 } }
   },
   "cover": {
     "manor": { "src": "cover/manor.png" },

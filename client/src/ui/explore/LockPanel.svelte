@@ -6,7 +6,7 @@
   import type { Lang } from '../../i18n/index.ts';
   import type { HotspotKey, ItemId } from '../../world/types.ts';
   import type { ItemView, LockView } from '../explore-view.svelte.ts';
-  import { GLYPH_PATHS, GLYPH_VIEWBOX } from '../glyphs.ts';
+  import ItemArt from '../ItemArt.svelte';
 
   type Props = {
     lang: Lang;
@@ -27,7 +27,7 @@
         {#if slot === null}
           <span class="empty">{t(lang, 'lock.slot_empty')}</span>
         {:else}
-          <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[slot.glyph]} /></svg>
+          <ItemArt item={slot.id} glyph={slot.glyph} size={28} />
           <span class="name">{slot.name}</span>
         {/if}
       </li>
@@ -40,7 +40,7 @@
     {#each items as item (item.id)}
       <li>
         <button type="button" class="held-item" data-cue="lock-item" data-cue-item={item.id} onclick={() => oninsert(lock.key, item.id)}>
-          <svg class="glyph" viewBox={GLYPH_VIEWBOX} aria-hidden="true"><path d={GLYPH_PATHS[item.glyph]} /></svg>
+          <ItemArt item={item.id} glyph={item.glyph} size={28} />
           <span class="name">{item.name}</span>
         </button>
       </li>
@@ -131,11 +131,4 @@
     touch-action: manipulation;
   }
 
-  .glyph {
-    flex: none;
-    width: 28px;
-    height: 28px;
-    fill: currentColor;
-    fill-rule: evenodd;
-  }
 </style>

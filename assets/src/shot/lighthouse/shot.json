@@ -1,0 +1,38 @@
+{
+  "crop": [
+    0,
+    0,
+    1080,
+    2048
+  ],
+  "focus": [
+    540,
+    950
+  ],
+  "q": 45,
+  "layers": {
+    "lock_keeper": {
+      "kind": "hair",
+      "char": "keeper",
+      "mask": "mask.hair.keeper.1.png",
+      "rgba": "rgba.hair.keeper.1.png",
+      "pivot": [
+        988,
+        1272
+      ],
+      "depth": 0.72
+    }
+  },
+  "ambient": [
+    {
+      "kind": "flicker",
+      "src": "ambient.flicker.png",
+      "at": [
+        912,
+        180,
+        164,
+        176
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 // change (worried to smile, at a017, in the close-up) is drawn from the close-up's face file over its plate; the
 // batch's ensure holds the line until that file is live (app/stage-route.ts imageIds with the stage and the chapter's
 // manifest), and a reload restores the face from the server's autosave. The colours are the asset tool's placeholder
-// fills (scripts/assets/shots.ts): an expression's layer is hsl(hue, 45%, 55%), its hue from assets/catalog.json.
+// rasters written by the shot compiler, so the same test measures placeholder and painted shots.
 // Lane SH5a (shots §5.8): the step windows in ch1, a cut whose plate the window asked for ahead and the rooms' windows.
 // Lane SH6 (shots §5.5, §5.7): the lamp knot's dissolve back to the close-up, the keeper's push and each step's window
 // bound on the live texture bytes.
@@ -174,61 +174,101 @@ function ch4Manifest(): AssetManifest {
   return m.value;
 }
 
-/** The smile's placeholder layer fill, hsl(hue, 45%, 55%) as RGB, its hue from the committed catalog. */
-function smileColour(): Rgb {
-  const text = readFileSync(path.join(CLIENT_DIR, '..', 'assets', 'catalog.json'), 'utf8');
-  const catalog = decodeAssetCatalog(JSON.parse(text.startsWith(String.fromCharCode(0xfeff)) ? text.slice(1) : text));
-  const hue = catalog.ok ? catalog.value.chars[KEEPER]?.exprs[SMILE]?.placeholder.hue : undefined;
-  if (hue === undefined) {
-    // R1c: a `src` expression is real art, which the placeholder record does not hold; say which it is, never "no
-    // keeper smile" (a placeholder shot's cast may show only placeholders, so the layer this reads is never drawn).
-    const src = catalog.ok && Object.hasOwn(catalog.value.srcs ?? {}, `char/${KEEPER}/${SMILE}`);
-    throw new Error(src
-      ? `assets/catalog.json's ${KEEPER} ${SMILE} is real art (a src entry): a placeholder shot's cast may show only placeholders`
-      : 'assets/catalog.json has no keeper smile');
+type PaidRaster = {
+  w: number;
+  h: number;
+  pixel(x: number, y: number): Rgba;
+};
+
+async function paidRaster(entry: ImageEntry, half: boolean): Promise<PaidRaster> {
+  const format = half ? entry.half : entry;
+  if (format === undefined) {
+    throw new Error('the paint witness needs the selected half tier');
   }
-  // CSS Color 4's hsl-to-rgb, s and l as fractions.
-  const [s, l] = [0.45, 0.55];
-  const channel = (n: number): number => {
-    const k = (n + hue / 30) % 12;
-    return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  const file = path.join(CLIENT_DIR, '..', 'server', 'content', 'assets', path.basename(format.avif.url));
+  const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return {
+    w: info.width,
+    h: info.height,
+    pixel(x, y) {
+      const i = (y * info.width + x) * 4;
+      return [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0, data[i + 3] ?? 0];
+    },
   };
-  return [channel(0), channel(8), channel(4)];
 }
 
-/**
- * A point of the keeper's smile layer in the close-up, in plate px: inside the layer's box, halfway from its top-left
- * corner to the nearest member of that expression's motion set, so off every motion member and off the hair locks drawn
- * over the layer, and above the face file's label band (the label is centred in its file: placeholder.ts renderPacked,
- * at most min(h / 2, 96) px high).
- */
-function smilePoint(manifest: AssetManifest): { rig: ShotRig; at: readonly [number, number] } {
+function over(fg: Rgba, bg: Rgba): Rgb {
+  const a = fg[3] / 255;
+  return [
+    Math.round(fg[0] * a + bg[0] * (1 - a)),
+    Math.round(fg[1] * a + bg[1] * (1 - a)),
+    Math.round(fg[2] * a + bg[2] * (1 - a)),
+  ];
+}
+
+/** Compare a registered smile patch to the worried plate beneath it, clear of the motion members. */
+async function smileProbe(page: Page, manifest: AssetManifest, half = false): Promise<{ x: number; y: number; smile: Rgb; rest: Rgb }> {
   const rigs = decodeShotRigs(manifest.shots);
   const rig = rigs.ok ? rigs.value.get(CLOSE_UP) : undefined;
   const member = rig?.cast.find((c) => c.char === KEEPER);
-  const smile = member?.face?.exprs[SMILE];
-  const layer = smile?.layer ?? null;
-  if (rig === undefined || member === undefined || smile === undefined || layer === null) {
-    throw new Error("ch4's manifest has no smile layer for the keeper in the close-up");
+  const face = member?.face;
+  const layer = face?.exprs[SMILE]?.layer;
+  const file = layer === null || layer === undefined ? undefined : manifest.assets[layer.file];
+  const base = manifest.assets['bg/lamp_keeper_cu' as AssetId];
+  const canvas = await page.locator('canvas').boundingBox();
+  if (rig === undefined || member === undefined || face === undefined || face === null || layer === undefined || layer === null ||
+      file?.kind !== 'image' || base?.kind !== 'image' || canvas === null) {
+    throw new Error("ch4's built keeper shot has no smile witness");
   }
-  const { motion } = smile;
-  const set: Member[] = [motion.blink.half, motion.blink.closed, motion.accent, ...motion.talk, ...(motion.joint ? [motion.joint.half, motion.joint.closed] : [])];
-  const [ax, ay] = layer.at;
-  const gap = (m: Member): number => Math.hypot(m.at[0] - ax, m.at[1] - ay);
-  const nearest = set.reduce((a, b) => (gap(b) < gap(a) ? b : a));
-  const at = [ax + (nearest.at[0] - ax) / 2, ay + (nearest.at[1] - ay) / 2] as const;
-  const inside = (b: Box): boolean => at[0] >= b[0] && at[0] < b[0] + b[2] && at[1] >= b[1] && at[1] < b[1] + b[3];
-  expect(inside(layer.at), `the point ${at.join(', ')} is on the smile layer`).toBe(true);
-  for (const m of [...set, ...member.hair.map((h) => h.member)]) {
-    expect(inside(m.at), `the point ${at.join(', ')} is off ${m.file} at ${m.at.join(', ')}`).toBe(false);
+  const blockers: Box[] = member.hair.map((h) => h.member.at);
+  for (const { motion } of Object.values(face.exprs)) {
+    blockers.push(motion.blink.half.at, motion.blink.closed.at, motion.accent.at, ...motion.talk.map((m) => m.at));
+    if (motion.joint !== undefined) {
+      blockers.push(motion.joint.half.at, motion.joint.closed.at);
+    }
   }
-  const file = manifest.assets[layer.file];
-  if (file?.kind !== 'image') {
-    throw new Error(`ch4's manifest has no image ${layer.file}`);
+  const [tile, plate] = await Promise.all([paidRaster(file, half), paidRaster(base, half)]);
+  const scale = half ? 0.5 : 1;
+  const f = restFraming(rig, { w: canvas.width, h: canvas.height }, 1, half);
+  const [ax, ay, width, height] = layer.at;
+  const [fx, fy] = layer.frame;
+  const radius = Math.max(2, Math.ceil(scale * 2 / f.k));
+  const guard = radius / scale;
+  const sample = (x: number, y: number) => {
+    const bg = plate.pixel(Math.round(x * scale), Math.round(y * scale));
+    const fg = tile.pixel(Math.round((fx + x - ax) * scale), Math.round((fy + y - ay) * scale));
+    return { fg, bg, rgb: over(fg, bg) };
+  };
+  for (let dy = Math.ceil(guard + 2); dy < height - guard - 2; dy += 3) {
+    for (let dx = Math.ceil(guard + 2); dx < width - guard - 2; dx += 3) {
+      const px = ax + dx;
+      const py = ay + dy;
+      const x = Math.round(f.x + px * f.k);
+      const y = Math.round(f.y + py * f.k);
+      if (x < 3 || y < 3 || x >= canvas.width - 3 || y >= canvas.height - 3 ||
+        blockers.some(([bx, by, bw, bh]) => px + guard >= bx && py + guard >= by && px - guard < bx + bw && py - guard < by + bh)) {
+        continue;
+      }
+      const center = sample(px, py);
+      const rest: Rgb = [center.bg[0], center.bg[1], center.bg[2]];
+      if (center.fg[3] < 235 || distance(center.bg, center.rgb) < 40) {
+        continue;
+      }
+      const stable = [-guard, 0, guard].every((v) => [-guard, 0, guard].every((u) => {
+        const { bg, rgb } = sample(px + u, py + v);
+        return distance([...rgb, 255], center.rgb) < 20 && distance(bg, rest) < 20;
+      }));
+      if (!stable) {
+        continue;
+      }
+      const visible = await page.evaluate(([sx, sy]) => document.elementFromPoint(sx, sy)?.tagName === 'CANVAS',
+        [canvas.x + x + 0.5, canvas.y + y + 0.5] as const);
+      if (visible) {
+        return { x, y, smile: center.rgb, rest };
+      }
+    }
   }
-  const fileY = layer.frame[1] + (at[1] - ay);
-  expect(fileY, "the point is above the face file's label band").toBeLessThan(file.h / 2 - Math.min(file.h / 2, 96));
-  return { rig, at };
+  throw new Error("no exposed, stable painted smile patch contrasts with the keeper's rest plate");
 }
 
 /** The plate point on the stage at the rest framing, in CSS px from the canvas's top left. */
@@ -246,6 +286,60 @@ async function stagePoint(page: Page, rig: ShotRig, at: readonly [number, number
 
 const distance = (a: Rgba, b: Rgb): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const within = (a: Rgba, b: Rgb, d: number): boolean => [0, 1, 2].every((i) => Math.abs((a[i] ?? 0) - (b[i] ?? 0)) <= d);
+
+/** Find a visible part of the detached lock whose absence leaves a different pixel on the plate. */
+async function keeperHairProbe(page: Page, manifest: AssetManifest, half = false): Promise<{ at: readonly [number, number]; rig: ShotRig; color: Rgb }> {
+  const rigs = decodeShotRigs(manifest.shots);
+  const rig = rigs.ok ? rigs.value.get(CLOSE_UP) : undefined;
+  const keeper = rig?.cast.find((item) => item.char === KEEPER);
+  const hair = keeper?.hair[0]?.member;
+  const sheet = hair === undefined ? undefined : manifest.assets[hair.file];
+  const base = manifest.assets['bg/lamp_keeper_cu' as AssetId];
+  const canvas = await page.locator('canvas').boundingBox();
+  if (rig === undefined || hair === undefined || sheet?.kind !== 'image' || base?.kind !== 'image' || canvas === null) {
+    throw new Error('the keeper close-up is missing its detached-hair witness');
+  }
+  const [tile, plate] = await Promise.all([paidRaster(sheet, half), paidRaster(base, half)]);
+  const scale = half ? 0.5 : 1;
+  const [hx, hy, width, height] = hair.at;
+  const [fx, fy] = hair.frame;
+  const f = restFraming(rig, { w: canvas.width, h: canvas.height }, 1, half);
+  const radius = Math.max(2, Math.ceil(scale * 1.5 / f.k));
+  for (let dy = radius + 1; dy < height * scale - radius; dy += 2) {
+    for (let dx = radius + 1; dx < width * scale - radius; dx += 2) {
+      const px = hx * scale + dx;
+      const py = hy * scale + dy;
+      const at = [px / scale, py / scale] as const;
+      const fg = tile.pixel(fx * scale + dx, fy * scale + dy);
+      const bg = plate.pixel(px, py);
+      const color = over(fg, bg);
+      if (fg[3] < 210 || distance(bg, color) < 48) {
+        continue;
+      }
+      const stable = [-radius, 0, radius].every((v) => [-radius, 0, radius].every((u) => {
+        const sample = over(tile.pixel(fx * scale + dx + u, fy * scale + dy + v), plate.pixel(px + u, py + v));
+        return distance([...sample, 255], color) < 30;
+      }));
+      if (!stable) {
+        continue;
+      }
+      const x = Math.round(f.x + at[0] * f.k);
+      const y = Math.round(f.y + at[1] * f.k);
+      const visible = await page.evaluate(([sx, sy]) => document.elementFromPoint(sx, sy)?.tagName === 'CANVAS',
+        [canvas.x + x + 0.5, canvas.y + y + 0.5] as const);
+      if (visible) {
+        return { at, rig, color };
+      }
+    }
+  }
+  throw new Error('no visible painterly lock patch separates the strand from its backing');
+}
+
+async function expectKeeperHair(page: Page, witness: Awaited<ReturnType<typeof keeperHairProbe>>): Promise<void> {
+  const [x, y] = await stagePoint(page, witness.rig, witness.at);
+  const actual = await stagePixel(page, x, y);
+  expect(within(actual, witness.color, 22), 'the keeper retains the registered lock over the painted plate').toBe(true);
+}
 
 /** A story card's button (tide's by default), then the session's first line (stories.spec.ts `play`). */
 async function play(page: Page, button: 'stories.start' | 'stories.continue', story: 'tide' | 'manor' = 'tide'): Promise<void> {
@@ -293,6 +387,7 @@ test.use({ reducedMotion: 'reduce' });
 
 test("shots: the keeper's face changes in the lamp-room shot", async ({ page, request }) => {
   test.setTimeout(300_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await grantChapter(request, UID_FACE, 'chapter:ch4');
   const manifest = ch4Manifest();
   const entry = manifest.assets[SMILE_FILE];
@@ -314,14 +409,15 @@ test("shots: the keeper's face changes in the lamp-room shot", async ({ page, re
   await play(page, 'stories.start');
   await toTheCloseUp(page);
 
-  const { rig, at } = smilePoint(manifest);
-  const smile = smileColour();
-  const [x, y] = await stagePoint(page, rig, at);
+  const { x, y, smile, rest: expectedRest } = await smileProbe(page, manifest);
   // The close-up at rest: its plate shows the keeper worried. The held fetch is pending by design, so this sample waits
   // for no transition only: a004's batch ensured its plate before its line was set, and the point is off every motion
   // and hair member. Every later sample follows atRest (the K7 fade is 200 ms whatever reducedMotion says).
   await stillScene(page);
   const rest = await stagePixel(page, x, y);
+  const hair = await keeperHairProbe(page, manifest);
+  await expectKeeperHair(page, hair);
+  expect(within(rest, expectedRest, 16), 'the worried plate at the smile witness').toBe(true);
   expect(distance(rest, smile), `the rest face at ${x}, ${y} (${rest.join(', ')}) is not the smile ${smile.join(', ')}`).toBeGreaterThan(40);
 
   await reachLine(page, 'ch4.lamp.a016', { 'ch4.lamp.c001': 0 });
@@ -340,11 +436,13 @@ test("shots: the keeper's face changes in the lamp-room shot", async ({ page, re
   await expect(page.locator('.dialogue[data-line-id="ch4.lamp.a017"]')).toBeVisible({ timeout: LINE_MS });
   await atRest(page);
   const after = await stagePixel(page, x, y);
-  expect(within(after, smile, 10), `the smile at ${x}, ${y}: ${after.join(', ')} against ${smile.join(', ')}`).toBe(true);
+  await expectKeeperHair(page, hair);
+  expect(within(after, smile, 16), `the smile at ${x}, ${y}: ${after.join(', ')} against ${smile.join(', ')}`).toBe(true);
 });
 
 test("shots: a reload restores the keeper's face", async ({ page, request }) => {
   test.setTimeout(300_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await grantChapter(request, UID_RELOAD, 'chapter:ch4');
   await launch(page, UID_RELOAD);
   await play(page, 'stories.start');
@@ -358,12 +456,12 @@ test("shots: a reload restores the keeper's face", async ({ page, request }) => 
   await play(page, 'stories.continue');
   // A red here is the resume, never the face.
   await expect(page.locator('.dialogue[data-line-id="ch4.lamp.a018"]')).toBeVisible({ timeout: LINE_MS });
-  const { rig, at } = smilePoint(ch4Manifest());
-  const smile = smileColour();
-  const [x, y] = await stagePoint(page, rig, at);
   await atRest(page);
+  const manifest = ch4Manifest();
+  const { x, y, smile } = await smileProbe(page, manifest);
+  await expectKeeperHair(page, await keeperHairProbe(page, manifest));
   const restored = await stagePixel(page, x, y);
-  expect(within(restored, smile, 10), `the restored smile at ${x}, ${y}: ${restored.join(', ')} against ${smile.join(', ')}`).toBe(true);
+  expect(within(restored, smile, 16), `the restored smile at ${x}, ${y}: ${restored.join(', ')} against ${smile.join(', ')}`).toBe(true);
 });
 
 test('shots: a player without ch4 gets 403 for its sheet, face and talk files', async ({ request }) => {

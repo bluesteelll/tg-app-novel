@@ -1,0 +1,26 @@
+{
+  "crop": [
+    0,
+    0,
+    1080,
+    2048
+  ],
+  "focus": [
+    425,
+    854
+  ],
+  "q": 45,
+  "layers": {
+    "lock_ally": {
+      "kind": "hair",
+      "char": "ally",
+      "mask": "mask.hair.ally.1.png",
+      "rgba": "rgba.hair.ally.1.png",
+      "pivot": [
+        542,
+        909
+      ],
+      "depth": 0.72
+    }
+  }
+}

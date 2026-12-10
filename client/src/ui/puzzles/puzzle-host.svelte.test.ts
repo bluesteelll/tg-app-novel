@@ -1208,7 +1208,7 @@ const VALUE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   '../../puzzles/ui/CodeLock.svelte': ['../../i18n/index.ts', '../rules/index.ts'],
   '../../puzzles/ui/GridPuzzle.svelte': ['../../i18n/mechanics.ts', '../play/grid.ts', '../play/reach.ts', '../rules/index.ts'],
   '../../puzzles/ui/LeverDevice.svelte': ['../../geom/cover.ts', '../../i18n/mechanics.ts', '../play/levers.ts', '../play/reach.ts', '../play/setting.ts', '../rules/index.ts'],
-  '../../puzzles/ui/OrderPuzzle.svelte': ['../../i18n/index.ts', '../../ui/glyphs.ts', '../rules/index.ts'],
+  '../../puzzles/ui/OrderPuzzle.svelte': ['../../i18n/index.ts', '../../ui/ItemArt.svelte', '../rules/index.ts'],
   '../../puzzles/ui/PathPuzzle.svelte': ['../../i18n/mechanics.ts', '../play/path.ts', '../play/reach.ts', '../rules/index.ts'],
 };
 const COMPONENTS = Object.keys(VALUE_IMPORTS);
