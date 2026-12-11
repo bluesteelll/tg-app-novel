@@ -9,7 +9,10 @@
     "add ch3.cabinet",
     "add ch3.dial",
     "add ch3.fog_bells",
-    "add ch3.shrine_bells"
+    "add ch3.shrine_bells",
+    "add ch3.paper_feed",
+    "add ch3.shutter_index",
+    "add ch3.trace_register"
   ],
-  "chain": "97ea5f515a5833ad27d75f9119e7d11a9a85ac2180c56f1503f6aa851cd350cf"
+  "chain": "8e424ea75cde6d5d7528b05c3a5815445fe8bdd1e0df68089d4eb875969daded"
 }

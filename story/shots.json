@@ -224,6 +224,18 @@
       "loc": "fog_gallery",
       "frame": "room",
       "cast": []
+    },
+    {
+      "id": "tide_recorder_close",
+      "loc": "fog_gallery",
+      "frame": "room",
+      "cast": []
+    },
+    {
+      "id": "optical_signal_close",
+      "loc": "lamp_room",
+      "frame": "room",
+      "cast": []
     }
   ]
 }

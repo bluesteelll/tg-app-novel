@@ -11,6 +11,39 @@
         "ru": "Тяжёлый керамический цилиндр. В щитке лампы не хватало именно такого."
       },
       "glyph": "gear"
+    },
+    "punched_strip": {
+      "name": {
+        "id": "ch3.punched_strip.n001",
+        "ru": "Перфорированная лента"
+      },
+      "desc": {
+        "id": "ch3.punched_strip.d001",
+        "ru": "На ленте под одним гребнем — подъём на отметке 3, под двумя — спад на 6, под тремя — ровный ход на 2. По краям — отверстия под штифты оптического ящика в ламповой."
+      },
+      "glyph": "letter"
+    },
+    "registration_comb": {
+      "name": {
+        "id": "ch3.registration_comb.n001",
+        "ru": "Латунная гребёнка"
+      },
+      "desc": {
+        "id": "ch3.registration_comb.d001",
+        "ru": "Между латунными зубцами прорезаны окошки. Зубцы точно войдут в нижнюю направляющую самописца на галерее."
+      },
+      "glyph": "key"
+    },
+    "developed_strip": {
+      "name": {
+        "id": "ch3.developed_strip.n001",
+        "ru": "Лента с оттиском"
+      },
+      "desc": {
+        "id": "ch3.developed_strip.d001",
+        "ru": "На оттиске проступило «Смена». Кто-то подшил эту вахту к приливным сводкам. Если пропустить оттиск через щель оптического ящика, можно прочесть остальное."
+      },
+      "glyph": "letter"
     }
   },
   "docs": {
@@ -43,6 +76,22 @@
         {
           "id": "ch3.song.q31p",
           "ru": "«Сначала третий колокол — он самый низкий. Потом первый, самый высокий. Потом четвёртый. И в конце второй»."
+        }
+      ]
+    },
+    "relief_watch": {
+      "title": {
+        "id": "ch3.relief_watch.t001",
+        "ru": "Запись сменного смотрителя"
+      },
+      "body": [
+        {
+          "id": "ch3.relief_watch.b001",
+          "ru": "«02:15. Керосину на самом дне. Огонь не гашу, пока не минует косу последняя рыбацкая лодка». Ниже другой рукой: «02:40. Прошла»."
+        },
+        {
+          "id": "ch3.relief_watch.b002",
+          "ru": "Матвей провёл пальцем по первой записи. «У деда у каждой двойки был длинный хвост. На моих школьных тетрадях он точно так же ставил дату»."
         }
       ]
     }
@@ -380,6 +429,120 @@
           "doc": "song"
         }
       ]
+    },
+    "paper_feed": {
+      "type": "path",
+      "title": {
+        "id": "ch3.paper_feed.t001",
+        "ru": "Подача ленты"
+      },
+      "prompt": {
+        "id": "ch3.paper_feed.p001",
+        "ru": "Протяни ленту от одного круглого наконечника к другому. Проведи её через каждую свободную направляющую ровно один раз, поворачивая только под прямым углом."
+      },
+      "closeup": null,
+      "params": {
+        "cols": 4,
+        "rows": 3,
+        "ends": [
+          1,
+          11
+        ],
+        "blocked": [
+          5
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        1,
+        0,
+        4,
+        8,
+        9,
+        10,
+        6,
+        2,
+        3,
+        7,
+        11
+      ],
+      "hints": [],
+      "clues": []
+    },
+    "shutter_index": {
+      "type": "code",
+      "title": {
+        "id": "ch3.shutter_index.t001",
+        "ru": "Поправка затворов"
+      },
+      "prompt": {
+        "id": "ch3.shutter_index.p001",
+        "ru": "Выставь по одной отметке для каждого затвора. Порядок и правило поправки выгравированы у рычага, показания остались на барабане самописца."
+      },
+      "closeup": null,
+      "params": {
+        "dials": 3
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        2,
+        4,
+        5
+      ],
+      "hints": [],
+      "clues": [
+        {
+          "examined": "signal_station.legend"
+        },
+        {
+          "has": "punched_strip"
+        }
+      ]
+    },
+    "trace_register": {
+      "type": "grid",
+      "title": {
+        "id": "ch3.trace_register.t001",
+        "ru": "Совмещение оттиска"
+      },
+      "prompt": {
+        "id": "ch3.trace_register.p001",
+        "ru": "В окошках гребёнки видны опорные цифры. Впиши остальные: в каждом ряду и в каждом столбце должны встретиться 1, 2 и 3, по одному разу."
+      },
+      "closeup": null,
+      "params": {
+        "rows": 3,
+        "cols": 3,
+        "symbols": 3,
+        "given": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          3,
+          1,
+          0,
+          0
+        ]
+      },
+      "maxAttempts": null,
+      "giveUp": false,
+      "solution": [
+        3,
+        2,
+        1,
+        2,
+        1,
+        3,
+        1,
+        3,
+        2
+      ],
+      "hints": [],
+      "clues": []
     }
   },
   "sections": {
@@ -1023,6 +1186,25 @@
                 "doc": "song"
               },
               "prop": "note"
+            },
+            {
+              "id": "instrument_hatch",
+              "kind": "exit",
+              "rect": [
+                585,
+                1420,
+                225,
+                182
+              ],
+              "label": {
+                "id": "ch3.tide_register.l001",
+                "ru": "Открыть люк в приборный ход"
+              },
+              "to": {
+                "story": "register_enter"
+              },
+              "lock": null,
+              "sfx": "steps"
             }
           ],
           "decor": [
@@ -1122,6 +1304,17 @@
                 1185,
                 125,
                 155
+              ],
+              "z": 0
+            },
+            {
+              "id": "instrument_hatch",
+              "prop": "floor_hatch",
+              "rect": [
+                585,
+                1420,
+                225,
+                182
               ],
               "z": 0
             }
@@ -1480,6 +1673,435 @@
                     }
                   },
                   "state": "lit"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "tide_register": {
+      "start": "register_gallery",
+      "bgm": "storm",
+      "rooms": {
+        "register_gallery": {
+          "bg": "fog_gallery",
+          "title": {
+            "id": "ch3.tide_register.r001",
+            "ru": "Приборная галерея"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "back_hatch",
+              "kind": "exit",
+              "rect": [
+                585,
+                1420,
+                225,
+                182
+              ],
+              "label": {
+                "id": "ch3.tide_register.l002",
+                "ru": "Вернуться к колоколам"
+              },
+              "to": {
+                "story": "register_return"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "to_lamp",
+              "kind": "exit",
+              "rect": [
+                150,
+                900,
+                175,
+                300
+              ],
+              "label": {
+                "id": "ch3.tide_register.l003",
+                "ru": "Пройти в дежурную ламповую"
+              },
+              "to": {
+                "room": "register_lamp"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "recorder",
+              "kind": "exit",
+              "rect": [
+                235,
+                665,
+                180,
+                185
+              ],
+              "label": {
+                "id": "ch3.tide_register.l004",
+                "ru": "Осмотреть приливный самописец"
+              },
+              "to": {
+                "room": "tide_station"
+              },
+              "lock": null,
+              "sfx": null
+            }
+          ],
+          "decor": [
+            {
+              "id": "back_hatch",
+              "prop": "floor_hatch",
+              "rect": [
+                585,
+                1420,
+                225,
+                182
+              ],
+              "z": 0
+            },
+            {
+              "id": "recorder",
+              "prop": "tide_recorder",
+              "rect": [
+                235,
+                665,
+                180,
+                185
+              ],
+              "z": 0
+            }
+          ]
+        },
+        "register_lamp": {
+          "bg": "lamp_room",
+          "title": {
+            "id": "ch3.tide_register.r002",
+            "ru": "Дежурная ламповая"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "to_gallery",
+              "kind": "exit",
+              "rect": [
+                300,
+                1260,
+                285,
+                240
+              ],
+              "label": {
+                "id": "ch3.tide_register.l005",
+                "ru": "Спуститься на приборную галерею"
+              },
+              "to": {
+                "room": "register_gallery"
+              },
+              "lock": null,
+              "sfx": "steps"
+            },
+            {
+              "id": "optical_box",
+              "kind": "exit",
+              "rect": [
+                342,
+                865,
+                210,
+                182
+              ],
+              "label": {
+                "id": "ch3.tide_register.l006",
+                "ru": "Осмотреть оптический ящик"
+              },
+              "to": {
+                "room": "signal_station"
+              },
+              "lock": null,
+              "sfx": null
+            }
+          ],
+          "decor": [
+            {
+              "id": "gallery_hatch",
+              "prop": "floor_hatch",
+              "rect": [
+                300,
+                1260,
+                285,
+                240
+              ],
+              "z": 0
+            },
+            {
+              "id": "optical_box",
+              "prop": "optical_signal",
+              "rect": [
+                342,
+                865,
+                210,
+                182
+              ],
+              "z": 0
+            }
+          ]
+        },
+        "tide_station": {
+          "bg": "tide_recorder_close",
+          "title": {
+            "id": "ch3.tide_register.r003",
+            "ru": "Приливный самописец"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "feed_wheel",
+              "kind": "object",
+              "rect": [
+                743,
+                935,
+                180,
+                175
+              ],
+              "label": {
+                "id": "ch3.tide_register.l007",
+                "ru": "Колесо подачи"
+              },
+              "look": {
+                "id": "ch3.tide_register.s007",
+                "ru": "Лента заправлена. Оттиски гребней остались на барабане."
+              },
+              "prop": null,
+              "lock": {
+                "slots": [],
+                "puzzle": "paper_feed",
+                "locked": {
+                  "id": "ch3.tide_register.k007",
+                  "ru": "Бумага соскочила с направляющих."
+                },
+                "onOpen": [
+                  {
+                    "give": "punched_strip"
+                  }
+                ],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "drum_sample",
+              "kind": "look",
+              "rect": [
+                303,
+                862,
+                370,
+                176
+              ],
+              "label": {
+                "id": "ch3.tide_register.l008",
+                "ru": "Отметки на барабане"
+              },
+              "look": {
+                "id": "ch3.tide_register.s008",
+                "ru": "На ленте под одним гребнем — подъём на отметке 3, под двумя — спад на 6, под тремя — ровный ход на 2."
+              },
+              "then": [],
+              "when": {
+                "open": "tide_station.feed_wheel"
+              }
+            },
+            {
+              "id": "comb_guide",
+              "kind": "object",
+              "rect": [
+                320,
+                1138,
+                480,
+                150
+              ],
+              "label": {
+                "id": "ch3.tide_register.l009",
+                "ru": "Нижняя направляющая"
+              },
+              "look": {
+                "id": "ch3.tide_register.s009",
+                "ru": "На оттиске буквы: «Смена». Эта запись затерялась среди приливных сводок."
+              },
+              "prop": null,
+              "lock": {
+                "slots": [
+                  {
+                    "accepts": "registration_comb"
+                  }
+                ],
+                "puzzle": "trace_register",
+                "locked": {
+                  "id": "ch3.tide_register.k009",
+                  "ru": "В пазу выемки под зубцы гребёнки. На бирке выбито «Из оптического ящика»."
+                },
+                "onOpen": [
+                  {
+                    "give": "developed_strip"
+                  }
+                ],
+                "onFail": []
+              },
+              "then": []
+            }
+          ],
+          "view": {
+            "of": "register_gallery"
+          }
+        },
+        "signal_station": {
+          "bg": "optical_signal_close",
+          "title": {
+            "id": "ch3.tide_register.r004",
+            "ru": "Оптический ящик"
+          },
+          "onEnter": [],
+          "hotspots": [
+            {
+              "id": "shutters",
+              "kind": "object",
+              "rect": [
+                150,
+                836,
+                780,
+                200
+              ],
+              "label": {
+                "id": "ch3.tide_register.l010",
+                "ru": "Три стеклянных затвора"
+              },
+              "look": {
+                "id": "ch3.tide_register.s010",
+                "ru": "Под затворами открылось гнездо. На внутренней стороне крышки — рисунок гребёнки в нижней направляющей самописца."
+              },
+              "prop": null,
+              "lock": {
+                "slots": [
+                  {
+                    "accepts": "punched_strip"
+                  }
+                ],
+                "puzzle": "shutter_index",
+                "locked": {
+                  "id": "ch3.tide_register.k010",
+                  "ru": "Пара штифтов под стёклами ждёт перфорированную ленту из самописца."
+                },
+                "onOpen": [
+                  {
+                    "give": "registration_comb"
+                  }
+                ],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "legend",
+              "kind": "look",
+              "rect": [
+                735,
+                1068,
+                190,
+                190
+              ],
+              "label": {
+                "id": "ch3.tide_register.l011",
+                "ru": "Надпись у рычага"
+              },
+              "look": {
+                "id": "ch3.tide_register.s011",
+                "ru": "«Порядок затворов: три гребня, один, два. При подъёме прибавь деление, при спаде вычти, при ровном ходе оставь как есть. Пример: подъём на отметке 2 — ставь 3»."
+              },
+              "then": []
+            },
+            {
+              "id": "projector",
+              "kind": "object",
+              "rect": [
+                271,
+                1119,
+                360,
+                150
+              ],
+              "label": {
+                "id": "ch3.tide_register.l012",
+                "ru": "Проекционная щель"
+              },
+              "look": {
+                "id": "ch3.tide_register.s012",
+                "ru": "Лист зажат на правом краю ящика. Себе можно взять копию."
+              },
+              "prop": null,
+              "lock": {
+                "slots": [
+                  {
+                    "accepts": "developed_strip"
+                  }
+                ],
+                "puzzle": null,
+                "locked": {
+                  "id": "ch3.tide_register.k012",
+                  "ru": "На латунной кромке виден след краски. Сюда вставляют ленту с готовым оттиском самописца."
+                },
+                "onOpen": [],
+                "onFail": []
+              },
+              "then": []
+            },
+            {
+              "id": "carbon_copy",
+              "kind": "take",
+              "rect": [
+                650,
+                1315,
+                180,
+                150
+              ],
+              "label": {
+                "id": "ch3.tide_register.l013",
+                "ru": "Взять копию вахтенной записи"
+              },
+              "gives": {
+                "doc": "relief_watch"
+              },
+              "prop": null,
+              "when": {
+                "open": "signal_station.projector"
+              }
+            }
+          ],
+          "view": {
+            "of": "register_lamp"
+          },
+          "decor": [
+            {
+              "id": "archive_slip",
+              "prop": "note",
+              "rect": [
+                650,
+                1315,
+                180,
+                150
+              ],
+              "z": 0,
+              "states": {
+                "hidden": {
+                  "prop": null
+                }
+              },
+              "is": [
+                {
+                  "when": {
+                    "not": {
+                      "open": "signal_station.projector"
+                    }
+                  },
+                  "state": "hidden"
                 }
               ]
             }
