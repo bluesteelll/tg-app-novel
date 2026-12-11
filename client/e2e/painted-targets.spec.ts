@@ -155,6 +155,7 @@ test('painted targets: tower passages and distinct lighthouse devices open by to
 
 const FEED = [1, 0, 4, 8, 9, 10, 6, 2, 3, 7, 11];
 const CALIBRATION = [3, 2, 1, 2, 1, 3, 1, 3, 2];
+const GALLERY_HATCH = [840, 1510] as const;
 const ribbon = (page: Page, item: string) => page.locator(`[data-cue="ribbon-item"][data-cue-item="${item}"]`);
 const registerHotspot = (page: Page, room: string, id: string) => hotspot(page, room, id, 'ch3');
 const registerFrame = (page: Page, id: string) => puzzleFrame(page, id, 'ch3');
@@ -168,7 +169,7 @@ async function enterRegister(page: Page, uid: number): Promise<void> {
   await expect(page.locator('[data-cue-item="fuse"]')).toBeVisible();
   await tapPainting(page, [209, 1080]);
   await expect(hotspot(page, 'fog_gallery', 'to_tower', 'ch3')).toBeVisible();
-  await tapPainting(page, [698, 1510]);
+  await tapPainting(page, GALLERY_HATCH);
   await expect(page.locator('.dialogue'), 'the painted deck hatch opens the instrument passage')
     .toHaveAttribute('data-line-id', 'ch3.register_enter.e001');
   await reachLine(page, 'ch3.register_enter.e001');
@@ -279,7 +280,9 @@ async function developStrip(page: Page): Promise<void> {
 }
 
 async function originalExit(page: Page): Promise<void> {
-  await tapPainting(page, [698, 1510]);
+  await tapPainting(page, GALLERY_HATCH);
+  await expect(page.locator('.dialogue'), 'the return hatch opens from its painted center')
+    .toHaveAttribute('data-line-id', 'ch3.register_return.e001');
   await reachLine(page, 'ch3.register_return.e001');
   await page.locator('.dialogue .tap').tap();
   await expect(registerHotspot(page, 'fog_gallery', 'to_tower')).toBeVisible();
@@ -294,19 +297,21 @@ function drawnNotes(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as E2eWindow).__novelDebug?.propRects().filter(p => p.prop === 'note').length ?? 0);
 }
 
-test('register route restores the missing watch from both instrument panels', async ({ page }) => {
-  test.setTimeout(180_000);
-  await enterRegister(page, 9823);
-  await resize(page, 320, 490);
-  await feedStrip(page);
-  await resize(page, 390, 844);
-  await setShutters(page, false);
-  await fitComb(page);
-  await developStrip(page);
+async function compactRegister(page: Page): Promise<void> {
   await resize(page, 320, 490);
   await page.evaluate(() => (window as unknown as E2eWindow).__tgMock.setSafeArea(
     { top: 0, bottom: 34, left: 0, right: 0 }, { top: 0, bottom: 0, left: 0, right: 0 },
   ));
+}
+
+test('register route restores the missing watch from both instrument panels', async ({ page }) => {
+  test.setTimeout(180_000);
+  await enterRegister(page, 9823);
+  await compactRegister(page);
+  await feedStrip(page);
+  await setShutters(page, false);
+  await fitComb(page);
+  await developStrip(page);
   await atRest(page);
   const copy = registerHotspot(page, 'signal_station', 'carbon_copy');
   await expect(copy).toBeHidden();
@@ -339,7 +344,6 @@ test('register route restores the missing watch from both instrument panels', as
   await page.locator('[data-cue="doc-close"]').tap();
   await back(page);
   await expect(page.locator('.inventory')).toBeHidden();
-  await resize(page, 390, 844);
   await opticsToGallery(page);
   await originalExit(page);
 });
@@ -358,6 +362,10 @@ test('register refuses an empty shutter mount and the wrong item, and the detour
   await expect(ribbon(page, 'fuse')).toBeVisible();
   await expect(registerHotspot(page, 'signal_station', 'carbon_copy')).toBeHidden();
   await opticsToGallery(page);
+  await compactRegister(page);
+  await feedStrip(page);
+  await expect(ribbon(page, 'fuse')).toBeVisible();
+  await expect(ribbon(page, 'punched_strip')).toBeVisible();
   await originalExit(page);
 });
 

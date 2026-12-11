@@ -1191,10 +1191,10 @@
               "id": "instrument_hatch",
               "kind": "exit",
               "rect": [
-                585,
+                747,
                 1420,
-                225,
-                182
+                186,
+                180
               ],
               "label": {
                 "id": "ch3.tide_register.l001",
@@ -1311,10 +1311,10 @@
               "id": "instrument_hatch",
               "prop": "floor_hatch",
               "rect": [
-                585,
+                747,
                 1420,
-                225,
-                182
+                186,
+                180
               ],
               "z": 0
             }
@@ -1696,10 +1696,10 @@
               "id": "back_hatch",
               "kind": "exit",
               "rect": [
-                585,
+                747,
                 1420,
-                225,
-                182
+                186,
+                180
               ],
               "label": {
                 "id": "ch3.tide_register.l002",
@@ -1755,10 +1755,10 @@
               "id": "back_hatch",
               "prop": "floor_hatch",
               "rect": [
-                585,
+                747,
                 1420,
-                225,
-                182
+                186,
+                180
               ],
               "z": 0
             },
