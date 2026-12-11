@@ -21,7 +21,9 @@
     "shore": { "src": "shot/shore" },
     "lighthouse": { "src": "shot/lighthouse" },
     "lamp_room": { "src": "shot/lamp_room" },
-    "fog_gallery": { "src": "shot/fog_gallery" }
+    "fog_gallery": { "src": "shot/fog_gallery" },
+    "tide_recorder_close": { "src": "shot/tide_recorder_close" },
+    "optical_signal_close": { "src": "shot/optical_signal_close" }
   },
   "chars": {
     "ally": {
@@ -66,6 +68,8 @@
     "steps": { "placeholder": { "hz": 330 } }
   },
   "prop": {
+    "tide_recorder": { "src": "prop/tide_recorder.png" },
+    "optical_signal": { "src": "prop/optical_signal.png" },
     "lever_housing": { "src": "prop/lever_housing.png" },
     "radio_housing": { "src": "prop/radio_housing.png" },
     "fuse_box": { "src": "prop/fuse_box.png" },

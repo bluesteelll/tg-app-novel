@@ -99,3 +99,13 @@ keeper: Ты это слышала? Скажи, что ты тоже это сл
 Матвей поморщился: придётся ждать, пока механизм остынет. #id:ch3.fog_bells_jammed.tywo
 # explore: beacon
 -> DONE
+
+=== register_enter ===
+За люком настил продолжался вдоль стены. Слева на стойке тихо скрипело колесо самописца, а из двери в ламповую падала полоска света. #id:ch3.register_enter.e001
+# explore: tide_register
+-> DONE
+
+=== register_return ===
+Я прикрыла за собой люк. Над головой снова покачивались знакомые колокола. #id:ch3.register_return.e001
+# explore: beacon
+-> DONE
